@@ -1,6 +1,8 @@
 declare const styles: {
   readonly "sider": string;
+  readonly "brandArea": string;
   readonly "top": string;
+  readonly "sectionToggle": string;
   readonly "brand": string;
   readonly "brandMark": string;
   readonly "appName": string;
@@ -24,6 +26,13 @@ declare const styles: {
   readonly "drawer": string;
   readonly "drawerMask": string;
   readonly "mobile": string;
+  readonly "moveWarning": string;
+  readonly "moveWarningTitle": string;
+  readonly "moveFolderList": string;
+  readonly "moveFolderOption": string;
+  readonly "moveFolderOptionActive": string;
+  readonly "moveFolderName": string;
+  readonly "moveFolderCheck": string;
 };
 export = styles;
 

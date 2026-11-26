@@ -53,6 +53,17 @@
   text-align: center;
 }
 
+.chatPanel,
+.codePanel {
+  position: absolute;
+  inset: 0;
+}
+
+.chatHidden,
+.codeHidden {
+  display: none;
+}
+
 @media not all and (min-width: 768px) {
   .frame {
     position: fixed;

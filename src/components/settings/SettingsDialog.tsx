@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { useRef, useState, type ReactNode } from 'react'
 import {
+  IconCheckOutline16,
   IconDarkOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
@@ -9,6 +10,7 @@ import {
   IconSettingsOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
+import { useChatMemory } from '../../services/chat/memory.js'
 import {
   BackupError,
   clearHistory,
@@ -51,21 +53,132 @@ export const SettingsDialog = () => {
   return open ? <SettingsContent key={folderId} /> : null
 }
 
+const IconModels16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 1.8 9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4 8 1.8Z"
+      stroke="currentColor" strokeWidth={1.35} strokeLinejoin="round" />
+  </svg>
+)
+
+const IconMemory16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M8 2.2 13.8 5.4 8 8.6 2.2 5.4 8 2.2Z" stroke="currentColor" strokeWidth={1.3} strokeLinejoin="round" />
+    <path d="m2.2 8.2 5.8 3.2 5.8-3.2M2.2 10.9l5.8 3.2 5.8-3.2" stroke="currentColor" strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
+
+const IconPhone16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x={4.2} y={1.6} width={7.6} height={12.8} rx={1.8} stroke="currentColor" strokeWidth={1.35} />
+    <path d="M7 12.1h2" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" />
+  </svg>
+)
+
 const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
   {
     value: 'general',
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
   },
-  { value: 'models', label: 'modelSettings', icon: <IconSettingsOutline16 /> },
+  { value: 'models', label: 'modelSettings', icon: <IconModels16 /> },
+  { value: 'memory', label: 'chatMemory', icon: <IconMemory16 /> },
+  { value: 'phone', label: 'phoneTools', icon: <IconPhone16 /> },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
-  { value: 'memory', label: 'chatMemory', icon: <IconDataOutline16 /> },
-  { value: 'phone', label: 'phoneTools', icon: <IconSettingsOutline16 /> },
 ]
+
+const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) => void }) => {
+  const t = useTranslate()
+  const apiKey = useSettings((state) => state.apiKey)
+  const providerProfiles = useSettings((state) => state.providerProfiles)
+  const memoryEnabled = useChatMemory((state) => state.enabled)
+  const hasModelKey = Boolean(
+    apiKey?.trim() || Object.values(providerProfiles).some((profile) => Boolean(profile?.apiKey?.trim()))
+  )
+  const allCoreDone = hasModelKey && memoryEnabled
+  const [expanded, setExpanded] = useState(!allCoreDone)
+
+  const steps: {
+    key: string
+    title: TranslationKey
+    desc: TranslationKey
+    done: boolean
+    target: SettingsSection
+  }[] = [
+    {
+      key: 'model',
+      title: 'settingsGuideStepModel',
+      desc: 'settingsGuideStepModelDesc',
+      done: hasModelKey,
+      target: 'models',
+    },
+    {
+      key: 'memory',
+      title: 'settingsGuideStepMemory',
+      desc: 'settingsGuideStepMemoryDesc',
+      done: memoryEnabled,
+      target: 'memory',
+    },
+    {
+      key: 'phone',
+      title: 'settingsGuideStepPhone',
+      desc: 'settingsGuideStepPhoneDesc',
+      done: false,
+      target: 'phone',
+    },
+  ]
+
+  return (
+    <section className={styles.guideCard} aria-label={t('settingsGuideTitle')}>
+      <div className={styles.guideHeader}>
+        <div className={styles.guideHeading}>
+          <strong>{t('settingsGuideTitle')}</strong>
+          <span className={styles.guideSub}>
+            {allCoreDone ? t('settingsGuideReady') : t('settingsGuideSubtitle')}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={styles.guideToggle}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {t(expanded ? 'settingsGuideCollapse' : 'settingsGuideExpand')}
+        </button>
+      </div>
+      {expanded ? (
+        <div className={styles.guideSteps}>
+          {steps.map((step) => (
+            <div key={step.key} className={clsx(styles.guideStep, step.done && styles.guideStepDone)}>
+              <div className={styles.guideStepText}>
+                <div className={styles.guideStepTitleRow}>
+                  <strong>{t(step.title)}</strong>
+                  {step.done ? (
+                    <span className={styles.guideDonePill}>
+                      <IconCheckOutline16 />
+                      {t('settingsGuideDone')}
+                    </span>
+                  ) : null}
+                </div>
+                <p>{t(step.desc)}</p>
+              </div>
+              <Button variant={step.done ? 'outlined' : 'primary'} size="s" onClick={() => onNavigate(step.target)}>
+                {t('settingsGuideAction')}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  )
+}
 
 const SettingsContent = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const apiKey = useSettings((state) => state.apiKey)
+  const providerProfiles = useSettings((state) => state.providerProfiles)
+  const hasModelKey = Boolean(
+    apiKey?.trim() || Object.values(providerProfiles).some((profile) => Boolean(profile?.apiKey?.trim()))
+  )
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
   // 切换分组不丢失正在输入的 API Key 与导入状态
@@ -98,19 +211,30 @@ const SettingsContent = () => {
               onClick={() => setSection(item.value)}
             >
               {item.icon}
-              {t(item.label)}
+              <span>{t(item.label)}</span>
+              {item.value === 'models' && !hasModelKey ? <span className={styles.navAlertDot} aria-hidden="true" /> : null}
             </button>
           ))}
         </div>
         <div role="tabpanel" className={styles.content}>
           {section === 'general' ? (
-            <>
-              <ThemeSetting />
-              <LocaleSetting />
-              <TtsVoiceSetting />
-              <LocationSetting />
-              <CompactSetting />
-            </>
+            <div className={styles.sectionStack}>
+              <SettingsGuide onNavigate={setSection} />
+              <div className={styles.groupCard}>
+                <div className={styles.groupLabel}>{t('settingsGroupAppearance')}</div>
+                <ThemeSetting />
+                <LocaleSetting />
+              </div>
+              <div className={styles.groupCard}>
+                <div className={styles.groupLabel}>{t('settingsGroupAssistant')}</div>
+                <TtsVoiceSetting />
+                <LocationSetting />
+              </div>
+              <div className={styles.groupCard}>
+                <div className={styles.groupLabel}>{t('settingsGroupContext')}</div>
+                <CompactSetting />
+              </div>
+            </div>
           ) : section === 'models' ? (
             <ModelSettings />
           ) : section === 'memory' ? (
@@ -118,7 +242,7 @@ const SettingsContent = () => {
           ) : section === 'phone' ? (
             <PhoneToolsSettings />
           ) : (
-            <>
+            <div className={styles.groupCard}>
               <ApiKeyField editor={apiKeyEditor} />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
@@ -138,7 +262,7 @@ const SettingsContent = () => {
                 }
               />
               {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
-            </>
+            </div>
           )}
         </div>
       </Modal>
@@ -155,40 +279,42 @@ const CompactSetting = () => {
   const value = Number(custom)
   const valid = Number.isSafeInteger(value) && value > 0
   return (
-    <div className={styles.memorySettings}>
-      <label>
-        <input type="checkbox" checked={settings.enabled}
+    <div className={styles.compactCard}>
+      <label className={styles.compactToggleRow}>
+        <span>{t('compactAuto')}</span>
+        <input type="checkbox" className={styles.compactSwitch} checked={settings.enabled}
           onChange={(event) => setCompactSettings({ enabled: event.target.checked })} />
-        {' '}{t('compactAuto')}
       </label>
-      <label>
-        {t('compactThreshold')}{' '}
-        <select value={settings.preset} onChange={(event) => {
-          const preset = event.target.value
-          if (preset === '200000' || preset === '967000' || preset === 'custom') {
-            setCompactSettings({ preset })
-          }
-        }}>
-          <option value="200000">200K</option>
-          <option value="967000">967K</option>
-          <option value="custom">{t('compactCustom')}</option>
-        </select>
-      </label>
-      {settings.preset === 'custom' ? (
-        <label>
-          {t('compactCustomTokens')}{' '}
-          <input type="number" min={1} step={1} value={custom} aria-invalid={!valid}
-            onChange={(event) => {
-              const raw = event.target.value
-              setCustom(raw)
-              const next = Number(raw)
-              if (Number.isSafeInteger(next) && next > 0) {
-                setCompactSettings({ custom: next })
-              }
-            }} />
+      <div className={styles.compactControls}>
+        <label className={styles.compactField}>
+          <span>{t('compactThreshold')}</span>
+          <select value={settings.preset} onChange={(event) => {
+            const preset = event.target.value
+            if (preset === '200000' || preset === '967000' || preset === 'custom') {
+              setCompactSettings({ preset })
+            }
+          }}>
+            <option value="200000">200K</option>
+            <option value="967000">967K</option>
+            <option value="custom">{t('compactCustom')}</option>
+          </select>
         </label>
-      ) : null}
-      <p>{t('compactThresholdHelp')}</p>
+        {settings.preset === 'custom' ? (
+          <label className={styles.compactField}>
+            <span>{t('compactCustomTokens')}</span>
+            <input type="number" min={1} step={1} value={custom} aria-invalid={!valid}
+              onChange={(event) => {
+                const raw = event.target.value
+                setCustom(raw)
+                const next = Number(raw)
+                if (Number.isSafeInteger(next) && next > 0) {
+                  setCompactSettings({ custom: next })
+                }
+              }} />
+          </label>
+        ) : null}
+      </div>
+      <p className={styles.description}>{t('compactThresholdHelp')}</p>
     </div>
   )
 }

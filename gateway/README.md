@@ -1,0 +1,85 @@
+# Singula Gateway
+
+Minimal local Node.js 24 service that exposes OAR-managed Codex, Kimi, Claude Code, and Antigravity sessions to the Singula App over WebSocket. It has no accounts or database. A local pairing token is the only application credential. Remote access can use either SSH port forwarding or the built-in protected Paseo Relay transport.
+
+## Run
+
+```sh
+npm install
+npm start
+```
+
+The default endpoint is `ws://127.0.0.1:8787/gateway`; `GET http://127.0.0.1:8787/health` returns `{ "ok": true }` without authentication. Keep the default loopback binding unless the surrounding network is trusted and secured.
+
+On first start, the gateway creates `.local/config.json` with a random token, host, and port. It also mirrors the same config to `~/.singula/gateway.json`, which an SSH client can read for automatic pairing without re-entering the token. The token is never printed. Environment variables override file values for one run:
+
+- `SINGULA_GATEWAY_TOKEN`
+- `SINGULA_GATEWAY_HOST`
+- `SINGULA_GATEWAY_PORT` (`0` asks the OS for an ephemeral port)
+
+## Relay pairing
+
+The gateway starts an outbound connection to `wss://relay.paseo.sh` by default. This does not open a public listening port and does not require Tailscale, router changes, or a Singula account. The hosted relay routes `Noise_NK_25519_ChaChaPoly_SHA256` protected records; prompts, tokens, workspace paths, and file contents are encrypted before they reach the relay. As with any hosted relay, the service can still observe connection metadata.
+
+Generate the private pairing code on the computer:
+
+```sh
+npm run pair
+```
+
+Paste the `sgr1.` code into **Code → Singula Relay** on the phone. The code contains the gateway token and must be treated as a password. The app stores it only through Android Keystore-backed encryption, not localStorage. Relay pairing is separate from the SSH host, username, and password fields. Set `SINGULA_RELAY_DISABLED=1` to run only the loopback/SSH transport, or set `SINGULA_RELAY_ENDPOINT` and `SINGULA_RELAY_DISABLED` appropriately for a custom deployment (the current mobile CSP allows the default Paseo endpoint).
+
+The stable relay identity is stored in `.local/relay.json`; keep its secret key private. Deleting it creates a new host identity and invalidates old pairing codes. The host reconnects automatically, and each phone receives an independent protected data channel while using the same Gateway protocol below.
+
+Codex, Kimi, and Claude Code must already be installed and authenticated to use their respective runtimes. The gateway probes each independently and reports unavailable installation and authentication states explicitly; it never substitutes another runtime. It does not run login or installation flows.
+
+## Protocol
+
+Messages are JSON objects. Send `hello` before every other WebSocket message:
+
+```json
+{ "type": "hello", "token": "LOCAL_PAIRING_TOKEN" }
+```
+
+A valid hello returns `{ "type": "welcome", "version": "0.1.0", "agents": ["codex", "kimi", "claude", "antigravity"] }`. An invalid token returns an `unauthorized` error and closes the socket with code `4001`.
+
+Requests and successful replies:
+
+- `{"type":"agents/list"}` → `agents/list/result` with all three agents' sanitized `installation`, `models`, and optional structured `error` values. One failed probe does not suppress the other agents.
+- `{"type":"sessions/list","agent":"codex"}` → `sessions/list/result` with `sessions`, an array of `{id,preview,name,cwd,updatedAt}` native sessions. `agent` is `codex` (the default), `kimi`, or `claude`; `name` and an unavailable `updatedAt` are nullable, and timestamps are Unix seconds.
+- `{"type":"session/history","agent":"kimi","nativeSessionId":"..."}` → `session/history/result` with the same `nativeSessionId` and `entries`, an ordered array of `{role:"user"|"assistant",text}` messages. `agent` defaults to `codex`. Non-message and non-text items are omitted.
+- `{"type":"session/create","agent":"codex","cwd":"/absolute/project","model":"optional","resume":"optional-native-id"}` → `session/created` with gateway `sessionId` and OAR `nativeSessionId`. Set `agent` to `codex`, `kimi`, or `claude` to select the OAR runtime.
+- `{"type":"session/prompt","sessionId":"...","text":"...","inputId":"optional-uuid"}` → `session/prompt/result` with `accepted`, `status`, and the effective `inputId`. Rejections also carry OAR's typed `code`.
+- `{"type":"session/abort","sessionId":"..."}` → `session/abort/result` with `accepted` and `status`.
+- `{"type":"session/dispose","sessionId":"..."}` → `session/disposed`.
+- `{"type":"workspace/list","sessionId":"...","path":"optional/relative/directory","includeDotfiles":false}` → `workspace/list/result` with `sessionId`, normalized `relativePath`, `entries`, and `truncated`. Entries contain `{name,relativePath,type:"directory"|"file",size,mtime}` and are sorted by name with directories first. Dotfiles are omitted unless `includeDotfiles` is true; at most 500 entries are returned. `path` defaults to the workspace root.
+- `{"type":"workspace/read","sessionId":"...","path":"relative/file.txt"}` → `workspace/read/result` with `sessionId`, `relativePath`, `name`, `mime`, and `size`. Text files up to 1 MiB include UTF-8 `text`; images up to 8 MiB and other files up to 16 MiB include `base64`. Larger files return `workspace_file_too_large`.
+- `{"type":"workspace/write","sessionId":"...","path":"relative/upload.pdf","base64":"..."}` → `workspace/write/result` with the stored path, MIME type, and size. Uploads accept arbitrary file types up to 16 MiB, create missing nested directories, and refuse to overwrite an existing file. The same workspace confinement and symlink checks apply before and after directory creation.
+
+Workspace paths always use the cwd recorded by `session/create`; clients cannot select a filesystem root. Absolute paths, `..` traversal, missing read paths, and symlinks resolving outside that root are rejected. Directory listings omit symlinks that escape the workspace. Files are only listed, read, or uploaded through the bounded protocol, never executed by the Gateway.
+
+Codex history requests each start a short-lived `codex app-server` stdio process, initialize it with `experimentalApi: true`, and issue only `thread/list` (limit 100) or `thread/resume` with `excludeTurns: false`. Kimi history requests use a fresh `kimi acp` process, initialize ACP with filesystem and terminal client capabilities disabled, authenticate with `methodId: "login"`, then issue `session/list` or `session/load`. Historical `user_message_chunk` and `agent_message_chunk` text updates become history entries; tool and other updates are ignored. `session/load` reuses the session cwd returned by `session/list`. History reads first try the native `~/.kimi-code/sessions/*/<session-id>/agents/main/wire.jsonl` event log, which remains readable even when another Kimi Code CLI has the session open; ACP `session/load` is the compatibility fallback when no native log exists. The native reader includes only user prompts and assistant text, skips hooks, system messages, thoughts, and tool events, reads at most the newest 16 MiB, and tolerates an incomplete final line while the CLI is writing.
+
+Claude Code history is read directly from native JSONL transcripts under `CLAUDE_CONFIG_DIR/projects`, or `~/.claude/projects` when `CLAUDE_CONFIG_DIR` is unset. Recursive scans return at most the 100 newest files by modification time, with scans bounded to 1,000 files and 32 MiB per file. Session previews use the first ordinary user text; history includes only ordinary user/assistant text and skips metadata, sidechains, tool results, and empty text. Missing transcripts and malformed JSONL produce explicit errors.
+
+History readers never submit a prompt or intentionally mutate a session. Codex and Kimi processes are closed after their responses and killed after an error or timeout, so history replay finishes before a client opens an OAR session with `resume`. Claude transcripts and Kimi native event logs are opened read-only and are never modified.
+
+OAR events are broadcast to every authenticated client as:
+
+```json
+{ "type": "session/event", "sessionId": "...", "event": { "kind": "text_delta", "text": "..." } }
+```
+
+The gateway subscribes with `session.events(..., { coalesceText: { maxHoldMs: 50 } })`. Control responses and OAR events describe native acknowledgements, not necessarily completed model work; watch `turn_ended` for turn completion.
+
+Protocol failures use `{ "type": "error", "code": "...", "message": "..." }`. Messages and native error details are deliberately fixed/sanitized so secrets and raw runtime failures are not reflected to clients. Errors name the selected agent. As a diagnostic exception, `session_create_failed` may append at most 300 characters of an underlying cwd/model/config error when it contains no credential-like material.
+
+A disconnected WebSocket client does **not** dispose its OAR sessions. Another paired client can continue using their gateway `sessionId`. Sessions end only after explicit `session/dispose` or gateway process shutdown. `resume` is the selected runtime's native conversation id used when opening a session, not the gateway's in-memory id.
+
+## Test
+
+```sh
+npm test
+```
+
+Tests use `@botiverse/oar/testing`'s `scriptedRuntime`; they do not invoke a real Codex, Kimi, or Claude Code prompt. Kimi history tests use fake stdio JSON-RPC processes and temporary native event-log fixtures, and Claude history tests use temporary JSONL fixtures. Relay tests use a local opaque WebSocket router to verify protected application messages, token secrecy, reconnecting clients, and stable pairing identities. The real server smoke test checks only HTTP health and WebSocket hello/welcome with Relay disabled.

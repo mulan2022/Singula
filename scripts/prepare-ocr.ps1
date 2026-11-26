@@ -16,4 +16,12 @@ foreach ($dependency in $dependencies) {
     }
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $cache 'tesseract4android-4.9.0.aar'), (Join-Path $cache 'library'), $true)
+foreach ($dependency in $dependencies) {
+    if ([IO.Path]::GetExtension($dependency.name) -ne '.aar') { continue }
+    $target = Join-Path $cache ("extracted/" + [IO.Path]::GetFileNameWithoutExtension($dependency.name))
+    $marker = Join-Path $target '.complete'
+    if (Test-Path -LiteralPath $marker) { continue }
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $cache $dependency.name), $target, $true)
+    New-Item -ItemType File -Path $marker -Force | Out-Null
+}

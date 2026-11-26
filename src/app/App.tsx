@@ -33,11 +33,14 @@ import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { Cosmos } from './Cosmos.js'
 import { setSurface } from './theme.js'
+import { CodeView } from '../components/code/CodeView.js'
+import { setAppSection, useAppSection } from '../services/code/appSection.js'
 import styles from './App.module.css'
 
 export const App = () => {
   const t = useTranslate()
   const [floating, setFloating] = useState(() => window.AndroidFloatingChat?.active() ?? false)
+  const activeTab = useAppSection((state) => state.active)
   const isMobile = useIsMobile()
   const locale = useSettings((state) => state.locale)
   // 移动端侧边栏以独立抽屉管理开合状态
@@ -59,8 +62,9 @@ export const App = () => {
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
+  const codeActive = !floating && activeTab === 'code'
   // 流光与玻璃只留给新对话页，对话中保持简洁实色
-  const welcome = !floating && ready && activeId === null
+  const welcome = !floating && activeTab === 'chat' && ready && activeId === null
 
   usePreventPageScroll(isMobile)
 
@@ -76,6 +80,7 @@ export const App = () => {
       if (status === 'open' || status === 'closed') {
         setFloating(status === 'open')
         if (status === 'open') {
+          setAppSection('chat')
           closeSettings()
           closeMobileSider()
           closeSearchPanel()
@@ -138,7 +143,7 @@ export const App = () => {
     <>
       {welcome ? <Cosmos /> : null}
       <div ref={frameRef} className={styles.frame}>
-        {floating ? null : isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
+        {floating ? null : isMobile ? <MobileSider /> : siderCollapsed && !codeActive ? null : <Sider />}
         <main className={styles.main}>
           {saveError ? (
             <div className={styles.saveError} role="alert">
@@ -154,43 +159,50 @@ export const App = () => {
             </div>
           ) : null}
           <div className={styles.content}>
-            {!floating && siderCollapsed ? <CollapsedSider /> : null}
-            {!ready || (activeId !== null && !session) ? (
-              <div className={styles.loadingView}>
-                {isMobile && !floating ? <MobileHeader /> : null}
-                <div className={styles.loadingState} role="status" aria-live="polite">
-                  <span>
-                    {(!ready ? initError : sessionLoadError)
-                      ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
-                      : t('sessionLoading')}
-                  </span>
-                  {(!ready ? initError : sessionLoadError) ? (
-                    <Button
-                      variant="outlined"
-                      size="m"
-                      onClick={() => {
-                        if (!ready) {
-                          void initChat()
-                        } else if (activeId !== null) {
-                          selectSession(activeId)
-                        }
-                      }}
-                    >
-                      {t('retry')}
-                    </Button>
-                  ) : null}
+            <div id="chat-panel" role="tabpanel" aria-labelledby="chat-tab" aria-hidden={codeActive}
+              className={codeActive ? styles.chatHidden : styles.chatPanel}>
+              {!floating && siderCollapsed ? <CollapsedSider /> : null}
+              {!ready || (activeId !== null && !session) ? (
+                <div className={styles.loadingView}>
+                  {isMobile && !floating ? <MobileHeader /> : null}
+                  <div className={styles.loadingState} role="status" aria-live="polite">
+                    <span>
+                      {(!ready ? initError : sessionLoadError)
+                        ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
+                        : t('sessionLoading')}
+                    </span>
+                    {(!ready ? initError : sessionLoadError) ? (
+                      <Button
+                        variant="outlined"
+                        size="m"
+                        onClick={() => {
+                          if (!ready) {
+                            void initChat()
+                          } else if (activeId !== null) {
+                            selectSession(activeId)
+                          }
+                        }}
+                      >
+                        {t('retry')}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ) : session ? (
-              <SessionView
-                session={session}
-                streaming={streaming}
-                siderCollapsed={siderCollapsed}
-                compact={floating}
-              />
-            ) : (
-              <Welcome compact={floating} />
-            )}
+              ) : session ? (
+                <SessionView
+                  session={session}
+                  streaming={streaming}
+                  siderCollapsed={siderCollapsed}
+                  compact={floating}
+                />
+              ) : (
+                <Welcome compact={floating} />
+              )}
+            </div>
+            <div id="code-panel" role="tabpanel" aria-labelledby="code-tab" aria-hidden={!codeActive}
+              className={codeActive ? styles.codePanel : styles.codeHidden}>
+              <CodeView active={codeActive} />
+            </div>
           </div>
         </main>
         {floating ? null : <SearchPanel />}

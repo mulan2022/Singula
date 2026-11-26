@@ -50,7 +50,7 @@ final class FloatingChatWindow {
     private boolean inputFocused, expanded, unread;
     private boolean voiceReady, voiceGesture, voiceHeld;
     private String voiceRun;
-    private FloatingVoiceRecording recording;
+    private VoiceRecording recording;
     private byte[] recordedAudio;
     private boolean recordingFinished;
     private String latestText = "", latestSession = "", latestRun = "";
@@ -238,7 +238,7 @@ final class FloatingChatWindow {
                 recording = null;
                 recordedAudio = null;
                 recordingFinished = false;
-                chat.setFloatingAudio(null, null);
+                chat.clearVoiceAudio(runId);
                 voiceRun = null;
                 voiceHeld = false;
                 break;
@@ -253,7 +253,7 @@ final class FloatingChatWindow {
     }
 
     private void startRecording(String runId) {
-        recording = new FloatingVoiceRecording();
+        recording = new VoiceRecording();
         recording.start(
             () -> main.post(() -> {
                 if (runId.equals(voiceRun) && voiceHeld) icon.setVoiceState("recording");
@@ -284,7 +284,7 @@ final class FloatingChatWindow {
         if (wav == null) {
             chat.requestFloatingVoice("empty", runId);
         } else {
-            chat.setFloatingAudio(runId, wav);
+            chat.setVoiceAudio(runId, wav);
             icon.setVoiceState("transcribing");
             chat.requestFloatingVoice("audio", runId);
         }

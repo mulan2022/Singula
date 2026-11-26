@@ -13,6 +13,7 @@
     "format": "oxfmt --write ."
   },
   "dependencies": {
+    "@getpaseo/relay": "0.17.4",
     "@types/katex": "^0.16.5",
     "@types/mdast": "~4.0.3",
     "@types/prismjs": "^1.26.1",

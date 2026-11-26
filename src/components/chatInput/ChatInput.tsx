@@ -161,8 +161,8 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
     showToast({ key: 'voiceInputSavedToDraft' })
   })
 
-  // 移动端录音时用频谱替代输入框内容
-  const recording = voice.status === 'recording'
+  // 浏览器录音时用频谱替代移动端输入框内容。
+  const showSpectrum = voice.status === 'recording' && isMobile && !voice.native
 
   // DeepSeek 草稿提前上传，其他线路在发送时读取本地文件。
   const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
@@ -219,7 +219,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
       <div className={styles.textareaWrapper}>
         <textarea
           ref={textareaRef}
-          className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
+          className={clsx(styles.textarea, showSpectrum && styles.textareaHidden)}
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}
           // 移动端不自动聚焦，避免一打开就弹出键盘
@@ -251,7 +251,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             }
           }}
         />
-        {recording && isMobile ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
+        {showSpectrum ? <Spectrum getAnalyser={voice.getAnalyser} /> : null}
         <div className={styles.mirror} aria-hidden>
           {`${text}\n`}
         </div>

@@ -1,0 +1,83 @@
+import http from 'node:http';
+import { WebSocketServer } from 'ws';
+import { loadConfig } from './config.js';
+import { Gateway } from './gateway.js';
+import { DEFAULT_RELAY_ENDPOINT, loadRelayIdentity, RelayHost } from './relay.js';
+
+function json(response, status, body) {
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  response.end(JSON.stringify(body));
+}
+
+async function main() {
+  const config = await loadConfig();
+  const gateway = new Gateway({ token: config.token });
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (request.method === 'GET' && url.pathname === '/health') {
+      json(response, 200, { ok: true });
+      return;
+    }
+    json(response, 404, { error: 'not_found' });
+  });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 24 * 1024 * 1024 });
+
+  server.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (url.pathname !== '/gateway') {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, (webSocket) => {
+      sockets.emit('connection', webSocket, request);
+    });
+  });
+  sockets.on('connection', (socket) => gateway.handleConnection(socket));
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, config.host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const address = server.address();
+  const port = typeof address === 'object' && address !== null ? address.port : config.port;
+  console.log(`Singula Gateway listening on ws://${config.host}:${port}/gateway`);
+
+  let relay = null;
+  if (process.env.SINGULA_RELAY_DISABLED !== '1') {
+    const identity = await loadRelayIdentity();
+    relay = new RelayHost({
+      gateway,
+      identity,
+      endpoint: process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT,
+    });
+    relay.start();
+    console.log('Singula Relay is enabled.');
+  }
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const closed = new Promise((resolve) => server.close(resolve));
+    for (const socket of sockets.clients) socket.terminate();
+    relay?.close();
+    await gateway.close();
+    await new Promise((resolve) => sockets.close(resolve));
+    await closed;
+  };
+  process.once('SIGINT', () => void shutdown().then(() => process.exit(0)));
+  process.once('SIGTERM', () => void shutdown().then(() => process.exit(0)));
+}
+
+main().catch(() => {
+  console.error('Singula Gateway failed to start.');
+  process.exitCode = 1;
+});

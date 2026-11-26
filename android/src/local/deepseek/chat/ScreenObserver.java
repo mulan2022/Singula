@@ -9,14 +9,15 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
-import com.googlecode.tesseract.android.TessBaseAPI;
-import com.googlecode.tesseract.android.ResultIterator;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -33,7 +34,7 @@ final class ScreenObserver {
     private final HandlerThread thread = new HandlerThread("LocalScreenOcr");
     private final AtomicBoolean closed = new AtomicBoolean();
     private Handler worker;
-    private TessBaseAPI recognizer;
+    private TextRecognizer recognizer;
     private volatile String sessionId = "";
     private final OcrTextGate gate = new OcrTextGate();
     private int reads, changes;
@@ -61,7 +62,8 @@ final class ScreenObserver {
         old.buffer.clear();
         old.worker.removeCallbacksAndMessages(null);
         old.worker.post(() -> {
-            try { if (old.recognizer != null) old.recognizer.recycle(); }
+            try { if (old.recognizer != null) old.recognizer.close(); }
+            catch (Exception ignored) { Log.d("LocalScreenOcr", "OCR recognizer close failed", ignored); }
             finally { old.thread.quitSafely(); }
         });
         MAIN.post(() -> { if (current == null) ChatWebView.observationChanged(old.context, false); });
@@ -79,29 +81,8 @@ final class ScreenObserver {
     private static int setting(Context context, String folderId, String name, int fallback) {
         return PhoneToolsBridge.prefs(context, folderId).getInt(name, fallback);
     }
-    private void init() throws Exception {
-        File root = new File(context.getFilesDir(), "offline-ocr-v4.9.0");
-        File data = new File(root, "tessdata");
-        if (!data.isDirectory() && !data.mkdirs()) throw new IllegalStateException("Cannot create OCR model directory");
-        for (String name : new String[]{"chi_sim.traineddata", "eng.traineddata"}) {
-            File target = new File(data, name);
-            long expected = name.startsWith("chi") ? 2469156 : 4113088;
-            if (target.isFile() && target.length() == expected) continue;
-            File partial = new File(data, name + ".part");
-            try (InputStream input = context.getAssets().open("ocr/" + name);
-                    FileOutputStream out = new FileOutputStream(partial)) {
-                byte[] block = new byte[65536]; int read;
-                while ((read = input.read(block)) != -1) out.write(block, 0, read);
-            }
-            if (partial.length() != expected || (target.exists() && !target.delete()) || !partial.renameTo(target))
-                throw new IllegalStateException("Incomplete offline OCR model");
-        }
-        recognizer = new TessBaseAPI();
-        if (!recognizer.init(root.getAbsolutePath(), "chi_sim+eng", TessBaseAPI.OEM_LSTM_ONLY)) {
-            recognizer.recycle(); recognizer = null;
-            throw new IllegalStateException("OCR model initialization failed");
-        }
-        recognizer.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+    private void init() {
+        recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
     }
     private void requestSample() {
         MAIN.post(() -> {
@@ -135,29 +116,22 @@ final class ScreenObserver {
             long capturedAt = System.currentTimeMillis();
             image = capture.readBitmap();
             if (image == null) { message = "等待可读取的共享画面"; return; }
-            recognizer.setImage(image);
+            Text result = Tasks.await(recognizer.process(InputImage.fromBitmap(image, 0)));
             StringBuilder reliable = new StringBuilder();
             Set<String> trusted = new HashSet<>();
-            ResultIterator lines = null;
-            try {
-                recognizer.getUTF8Text();
-                lines = recognizer.getResultIterator();
-                if (lines != null) {
-                    lines.begin();
-                    do {
-                        int level = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
-                        float confidence = lines.confidence(level);
-                        String line = OcrTextGate.cleanLine(lines.getUTF8Text(level), confidence);
-                        if (!line.isEmpty() && (overlays.isEmpty() ||
-                                !overlapsOverlay(lines.getBoundingRect(level), image, overlays))) {
-                            reliable.append(line).append('\n');
-                            if (confidence >= OcrTextGate.TRUSTED_CONFIDENCE) trusted.add(line);
-                        }
-                    } while (reliable.length() < 6000 && lines.next(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE));
+            for (Text.TextBlock block : result.getTextBlocks()) {
+                for (Text.Line row : block.getLines()) {
+                    // ML Kit does not expose line confidence; its on-device result is treated as trusted.
+                    String line = OcrTextGate.cleanLine(row.getText(), OcrTextGate.TRUSTED_CONFIDENCE);
+                    Rect bounds = row.getBoundingBox();
+                    if (!line.isEmpty() && (bounds == null || overlays.isEmpty() ||
+                            !overlapsOverlay(bounds, image, overlays))) {
+                        reliable.append(line).append('\n');
+                        trusted.add(line);
+                    }
+                    if (reliable.length() >= 6000) break;
                 }
-            } finally {
-                if (lines != null) lines.delete();
-                recognizer.clear();
+                if (reliable.length() >= 6000) break;
             }
             String text = reliable.toString().trim();
             if (text.length() > 6000) text = text.substring(0, 6000);
@@ -177,7 +151,7 @@ final class ScreenObserver {
             }
             message = "本地 OCR 观察中 · 已识别 " + reads + " 次 · 新文字 " + changes + " 次 · 缓存 " + buffer.size() + "/100 张";
         } catch (Exception | LinkageError failed) {
-            message = "离线 OCR 启动或识别失败，请检查模型文件或重新开启观察";
+            message = "ML Kit OCR 启动或识别失败，请重新开启观察";
             Log.w("LocalScreenOcr", "Offline OCR failed", failed);
         } finally {
             if (image != null) image.recycle();

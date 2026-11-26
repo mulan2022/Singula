@@ -163,6 +163,23 @@ export const clearDraft = (sessionId: string | null) => {
   updateDraft(sessionId, () => EMPTY_DRAFT)
 }
 
+export const moveDraft = (
+  fromFolderId: string,
+  sessionId: string,
+  toFolderId: string,
+  nextSessionId: string,
+) => {
+  const fromKey = draftKey(sessionId, fromFolderId)
+  const drafts = new Map(useDrafts.getState().drafts)
+  const existing = drafts.get(fromKey)
+  if (!existing) {
+    return
+  }
+  drafts.delete(fromKey)
+  drafts.set(draftKey(nextSessionId, toFolderId), existing)
+  useDrafts.setState({ drafts })
+}
+
 export const clearFolderDrafts = (folderId: string) => {
   const drafts = new Map(useDrafts.getState().drafts)
   for (const [key, draft] of drafts) {

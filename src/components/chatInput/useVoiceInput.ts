@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TranslationMessage } from '../../i18n/index.js'
 import { transcribe } from '../../services/api/speech.js'
+import { readNativeRecording } from '../../services/speech/nativeRecording.js'
 import { startRecording, type Recording } from '../../services/speech/recorder.js'
 import { getProviderKey, useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
@@ -34,6 +35,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   /** 本次录音已录秒数，只在录音中递增 */
   const [seconds, setSeconds] = useState(0)
   const recordingRef = useRef<{ recording: Recording; key: string } | null>(null)
+  const nativeRun = useRef<{ id: string; key: string } | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const operationRef = useRef(0)
   const statusRef = useRef<VoiceInputStatus>('idle')
@@ -47,6 +49,9 @@ export const useVoiceInput = (onText: (text: string) => void) => {
 
   const cancelOperation = useCallback(() => {
     operationRef.current++
+    const native = nativeRun.current
+    nativeRun.current = null
+    if (native) { window.AndroidVoiceRecording?.cancel(native.id) }
     recordingRef.current?.recording.cancel()
     recordingRef.current = null
     controllerRef.current?.abort()
@@ -58,24 +63,16 @@ export const useVoiceInput = (onText: (text: string) => void) => {
     updateStatus('idle')
   }, [cancelOperation, updateStatus])
 
-  const finish = useCallback(async () => {
-    const current = recordingRef.current
-    if (!current) {
-      if (statusRef.current === 'starting') { cancel() }
-      return
-    }
-    const { recording, key } = current
+  const submitRecording = useCallback(async (
+    key: string,
+    readAudio: (signal: AbortSignal) => Promise<Blob | null>
+  ) => {
     const operation = operationRef.current
-    recordingRef.current = null
+    const controller = new AbortController()
+    controllerRef.current = controller
     updateStatus('transcribing')
-    let controller: AbortController | null = null
     try {
-      let audio: Blob | null
-      try {
-        audio = await recording.stop()
-      } finally {
-        recording.cancel()
-      }
+      const audio = await readAudio(controller.signal)
       if (operationRef.current !== operation) {
         return
       }
@@ -83,8 +80,6 @@ export const useVoiceInput = (onText: (text: string) => void) => {
         showToast({ key: 'voiceInputEmpty' })
         return
       }
-      controller = new AbortController()
-      controllerRef.current = controller
       const text = await transcribe(key, audio, controller.signal)
       if (controller.signal.aborted || operationRef.current !== operation) {
         return
@@ -95,7 +90,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
         showToast({ key: 'voiceInputEmpty' })
       }
     } catch {
-      if (operationRef.current === operation && !controller?.signal.aborted) {
+      if (operationRef.current === operation && !controller.signal.aborted) {
         showToast({ key: 'voiceInputFailed' })
       }
     } finally {
@@ -104,14 +99,40 @@ export const useVoiceInput = (onText: (text: string) => void) => {
         updateStatus('idle')
       }
     }
-  }, [cancel, updateStatus])
+  }, [updateStatus])
+
+  const finish = useCallback(() => {
+    const native = nativeRun.current
+    if (native) {
+      updateStatus('transcribing')
+      window.AndroidVoiceRecording?.finish(native.id)
+      return
+    }
+    const current = recordingRef.current
+    if (!current) { return }
+    recordingRef.current = null
+    void submitRecording(current.key, async () => {
+      try {
+        return await current.recording.stop()
+      } finally {
+        current.recording.cancel()
+      }
+    })
+  }, [submitRecording, updateStatus])
 
   const start = useCallback(async () => {
-    if (!AVAILABLE || statusRef.current !== 'idle') { return false }
+    const native = window.AndroidVoiceRecording
+    if ((!native && !AVAILABLE) || statusRef.current !== 'idle') { return false }
     const key = getProviderKey(useSettings.getState(), 'deepseek')
     if (!key) { return false }
     const operation = ++operationRef.current
     updateStatus('starting')
+    if (native) {
+      const id = crypto.randomUUID()
+      nativeRun.current = { id, key }
+      native.start(id)
+      return true
+    }
     try {
       const recording = await startRecording(() => {
         if (operationRef.current === operation) {
@@ -146,6 +167,40 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   }, [start, finish, cancel])
 
   useEffect(() => {
+    const onNativeRecording = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; action: string }>).detail
+      const run = nativeRun.current
+      if (!run || run.id !== detail?.id) { return }
+      const { action } = detail
+      if (action === 'recording') {
+        updateStatus('recording')
+        return
+      }
+      if (action === 'limit') {
+        showToast({ key: 'voiceInputLimitReached' })
+        return
+      }
+      nativeRun.current = null
+      if (action === 'audio') {
+        void submitRecording(run.key, async (signal) => {
+          try {
+            return await readNativeRecording(run.id, signal)
+          } finally {
+            window.AndroidVoiceRecording?.cancel(run.id)
+          }
+        })
+      } else {
+        updateStatus('idle')
+        if (action === 'denied') { showToast({ key: 'voiceInputPermissionDenied' }) }
+        if (action === 'empty') { showToast({ key: 'voiceInputEmpty' }) }
+        if (action === 'failed') { showToast({ key: 'voiceInputRecordingFailed' }) }
+      }
+    }
+    window.addEventListener('android-composer-voice', onNativeRecording)
+    return () => window.removeEventListener('android-composer-voice', onNativeRecording)
+  }, [submitRecording, updateStatus])
+
+  useEffect(() => {
     if (status !== 'recording') {
       return
     }
@@ -163,5 +218,6 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   /** 当前录音的频谱分析节点，未录音时为 null */
   const getAnalyser = useCallback(() => recordingRef.current?.recording.analyser ?? null, [])
 
-  return { status, seconds, getAnalyser, toggle, cancel, available: AVAILABLE }
+  const native = typeof window !== 'undefined' && !!window.AndroidVoiceRecording
+  return { status, seconds, getAnalyser, toggle, cancel, native, available: native || AVAILABLE }
 }

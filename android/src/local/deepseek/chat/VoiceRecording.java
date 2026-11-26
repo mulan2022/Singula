@@ -8,31 +8,35 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /** Records PCM on a worker thread. The caller decides when to publish the result. */
-final class FloatingVoiceRecording {
+final class VoiceRecording {
     private static final int SAMPLE_RATE = 16000;
     private static final int BYTES_PER_SECOND = SAMPLE_RATE * 2;
     private static final int MAX_BYTES = BYTES_PER_SECOND * 120;
     private static final int CHANNEL = AudioFormat.CHANNEL_IN_MONO;
     private static final int FORMAT = AudioFormat.ENCODING_PCM_16BIT;
+    private static final Executor WORKER =
+        Executors.newSingleThreadExecutor(task -> new Thread(task, "voice-recorder"));
     private volatile boolean finished, cancelled;
 
     void start(Runnable recording, Consumer<byte[]> completed, Runnable failed) {
-        new Thread(() -> {
+        WORKER.execute(() -> {
             byte[] wav;
             try {
                 wav = capture(recording);
             } catch (RuntimeException error) {
                 if (!cancelled) {
-                    Log.w("FloatingVoiceRecording", "Could not record floating voice input", error);
+                    Log.w("VoiceRecording", "Could not record voice input", error);
                     failed.run();
                 }
                 return;
             }
             if (!cancelled) completed.accept(wav);
-        }, "floating-voice-recorder").start();
+        });
     }
 
     void finish() { finished = true; }

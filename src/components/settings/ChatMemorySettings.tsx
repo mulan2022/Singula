@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useEffect, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { useDreamState } from '../../services/chat/dream.js'
@@ -9,7 +10,7 @@ import { selectSession, useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import { DreamSessionPicker } from './DreamSessionPicker.js'
 import { closeSettings } from './settingsDialogState.js'
-import styles from './Settings.module.css'
+import styles from './ChatMemorySettings.module.css'
 
 const layers = {
   pinned: 'memoryPinned',
@@ -48,24 +49,53 @@ const EditMemory = ({ value, limit, save }: {
   const [edited, setEdited] = useState<string>()
   const draft = edited ?? value
   const [status, setStatus] = useState('')
+  const overLimit = draft.length > limit
+  const ratio = Math.min(100, Math.round((draft.length / Math.max(limit, 1)) * 100))
+
   return (
-    <>
-      <textarea rows={7} value={draft} maxLength={Math.max(limit, value.length)}
-        aria-label={t('memoryEdit')} onChange={(event) => setEdited(event.target.value)} />
-      <Button variant="outlined" size="m" disabled={value === draft || draft.length > limit}
-        onClick={() => {
-          try {
-            save(draft)
-            setEdited(undefined)
-            setStatus(t('memorySaved'))
-          } catch {
-            setStatus(t('memorySaveFailed'))
-          }
-        }}>
-        {t('memorySave')}
-      </Button>
-      {status ? <span role="status">{status}</span> : null}
-    </>
+    <div className={styles.card}>
+      <textarea
+        className={styles.editorArea}
+        rows={7}
+        value={draft}
+        maxLength={Math.max(limit, value.length)}
+        aria-label={t('memoryEdit')}
+        onChange={(event) => {
+          setEdited(event.target.value)
+          if (status) { setStatus('') }
+        }}
+      />
+      <div className={styles.editorFooter}>
+        <div className={clsx(styles.charMeta, overLimit && styles.charOver)}>
+          <div className={styles.progressTrack} aria-hidden="true">
+            <div
+              className={clsx(styles.progressFill, overLimit && styles.progressFillOver)}
+              style={{ width: `${ratio}%` }}
+            />
+          </div>
+          <span>{t('memoryCharCount', { count: draft.length, limit })}</span>
+        </div>
+        <div className={styles.editorActions}>
+          {status ? <span className={styles.saveStatus} role="status">{status}</span> : null}
+          <Button
+            variant="primary"
+            size="s"
+            disabled={value === draft || overLimit}
+            onClick={() => {
+              try {
+                save(draft)
+                setEdited(undefined)
+                setStatus(t('memorySaved'))
+              } catch {
+                setStatus(t('memorySaveFailed'))
+              }
+            }}
+          >
+            {t('memorySave')}
+          </Button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -88,17 +118,28 @@ const RecallPreview = () => {
     return () => { active = false }
   }, [folderId])
   return (
-    <>
-      <p>{t('memoryRecallDescription')}</p>
-      {error ? <p role="alert">{t('memoryRecallFailed')}</p> : null}
-      {recent?.length === 0 ? <p>{t('memoryEmpty')}</p> : null}
-      {recent?.map(({ date, title, quotes }, index) => (
-        <details key={index}>
-          <summary>{date} {title}</summary>
-          <ul>{quotes.map((quote, quoteIndex) => <li key={quoteIndex}>{quote}</li>)}</ul>
-        </details>
-      ))}
-    </>
+    <div className={styles.card}>
+      <p className={styles.heroDesc}>{t('memoryRecallDescription')}</p>
+      {error ? <p className={styles.alert} role="alert">{t('memoryRecallFailed')}</p> : null}
+      {recent?.length === 0 ? <div className={styles.emptyBox}>{t('memoryEmpty')}</div> : null}
+      {recent?.length ? (
+        <div className={styles.itemList}>
+          {recent.map(({ date, title, quotes }, index) => (
+            <details key={index} className={styles.entityCard}>
+              <summary>
+                <span className={styles.dateChip}>{date}</span>
+                <span>{title}</span>
+              </summary>
+              <div className={styles.entityBody}>
+                <ul className={styles.recallQuotes}>
+                  {quotes.map((quote, quoteIndex) => <li key={quoteIndex}>{quote}</li>)}
+                </ul>
+              </div>
+            </details>
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -119,79 +160,196 @@ export const ChatMemorySettings = () => {
     }
   }
 
+  const filledSections = SECTION_KEYS.filter((key) => Boolean(memory.sections[key]?.trim())).length
+  const layerCounts: Partial<Record<Layer, number>> = {
+    observations: memory.observations.length,
+    entities: memory.entities.length,
+  }
+
   return (
-    <section className={styles.memorySettings}>
-      <label>
-        <input type="checkbox" checked={memory.enabled}
-          onChange={(event) => toggle('enabled', event.target.checked)} />
-        {' '}{t('chatMemoryEnable')}
-      </label>
-      <p>{t('chatMemoryDescription')}</p>
-      {settingsError ? <p role="alert">{t('memorySaveFailed')}</p> : null}
-      <div className={styles.memoryActions} role="group" aria-label={t('chatMemory')}>
-        {(Object.keys(layers) as Layer[]).map((id) => (
-          <Button key={id} variant={layer === id ? 'primary' : 'outlined'} size="s"
-            aria-pressed={layer === id} onClick={() => setLayer(id)}>
-            {t(layers[id])}
-          </Button>
-        ))}
+    <section className={styles.root}>
+      <div className={styles.heroCard}>
+        <div className={styles.heroTop}>
+          <div className={styles.heroTitleGroup}>
+            <h3 className={styles.heroTitle}>{t('chatMemoryEnable')}</h3>
+            <span className={clsx(styles.statusPill, memory.enabled && styles.statusPillOn)}>
+              <span className={styles.statusDot} aria-hidden="true" />
+              {t(memory.enabled ? 'memoryStatusOn' : 'memoryStatusOff')}
+            </span>
+          </div>
+          <label className={styles.switchLabel}>
+            <input
+              type="checkbox"
+              className={styles.switchInput}
+              checked={memory.enabled}
+              aria-label={t('chatMemoryEnable')}
+              onChange={(event) => toggle('enabled', event.target.checked)}
+            />
+          </label>
+        </div>
+        <p className={styles.heroDesc}>{t('chatMemoryDescription')}</p>
+        {settingsError ? <p className={styles.alert} role="alert">{t('memorySaveFailed')}</p> : null}
+        <div className={styles.statsRow}>
+          <div className={styles.statItem}>
+            <span className={styles.statValue}>{memory.pinned.length}</span>
+            <span className={styles.statLabel}>{t('memoryStatPinned')}</span>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statValue}>{filledSections}/{SECTION_KEYS.length}</span>
+            <span className={styles.statLabel}>{t('memoryStatSections')}</span>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statValue}>{memory.observations.length}</span>
+            <span className={styles.statLabel}>{t('memoryStatObservations')}</span>
+          </div>
+          <div className={styles.statItem}>
+            <span className={styles.statValue}>{memory.entities.length}</span>
+            <span className={styles.statLabel}>{t('memoryStatEntities')}</span>
+          </div>
+        </div>
       </div>
+
+      <div className={styles.layerTabs} role="group" aria-label={t('chatMemory')}>
+        {(Object.keys(layers) as Layer[]).map((id) => {
+          const count = layerCounts[id]
+          return (
+            <button
+              key={id}
+              type="button"
+              className={clsx(styles.layerTab, layer === id && styles.layerTabActive)}
+              aria-pressed={layer === id}
+              onClick={() => setLayer(id)}
+            >
+              <span>{t(layers[id])}</span>
+              {count ? <span className={styles.tabBadge}>{count}</span> : null}
+            </button>
+          )
+        })}
+      </div>
+
       {layer === 'pinned' ? (
         <EditMemory key="pinned" value={memory.pinned} limit={PINNED_LIMIT}
           save={(pinned) => saveChatMemory({ pinned })} />
       ) : null}
+
       {layer === 'sections' ? (
         <>
-          <select aria-label={t('memorySections')} value={section}
-            onChange={(event) => setSection(event.target.value as MemorySection)}>
-            {SECTION_KEYS.map((id) => <option key={id} value={id}>{t(sectionLabels[id])}</option>)}
-          </select>
+          <div className={styles.sectionPills} role="group" aria-label={t('memorySections')}>
+            {SECTION_KEYS.map((id) => {
+              const hasContent = Boolean(memory.sections[id]?.trim())
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={clsx(styles.sectionPill, section === id && styles.sectionPillActive)}
+                  aria-pressed={section === id}
+                  onClick={() => setSection(id)}
+                >
+                  {hasContent ? <span className={styles.filledDot} aria-hidden="true" /> : null}
+                  <span>{t(sectionLabels[id])}</span>
+                </button>
+              )
+            })}
+          </div>
           <EditMemory key={section} value={memory.sections[section]} limit={SECTION_LIMIT}
             save={(value) => saveChatMemory({ sections: { ...useChatMemory.getState().sections, [section]: value } })} />
         </>
       ) : null}
+
       {layer === 'observations' ? (
         memory.observations.length ? (
-          <ul>{memory.observations.map((item, index) => (
-            <li key={index}>
-              <strong>{t(item.confidence === 'confirmed' ? 'memoryConfirmed' :
-                item.confidence === 'observed' ? 'memoryObserved' : 'memoryTentative')}</strong>
-              {' '}{item.text}
-              <div><MemorySource source={item.source} /></div>
-            </li>
-          ))}</ul>
-        ) : <p>{t('memoryEmpty')}</p>
+          <div className={styles.itemList}>
+            {memory.observations.map((item, index) => (
+              <article key={index} className={styles.obsCard}>
+                <div className={styles.obsTop}>
+                  <p className={styles.obsText}>{item.text}</p>
+                  <span
+                    className={clsx(
+                      styles.confBadge,
+                      item.confidence === 'confirmed' && styles.confConfirmed,
+                      item.confidence === 'observed' && styles.confObserved,
+                    )}
+                  >
+                    {t(item.confidence === 'confirmed' ? 'memoryConfirmed' :
+                      item.confidence === 'observed' ? 'memoryObserved' : 'memoryTentative')}
+                  </span>
+                </div>
+                <div className={styles.sourceRow}>
+                  <MemorySource source={item.source} />
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : <div className={styles.emptyBox}>{t('memoryEmpty')}</div>
       ) : null}
+
       {layer === 'entities' ? (
-        memory.entities.length ? memory.entities.map((entity, index) => (
-          <details key={entity.name + index}>
-            <summary>{[entity.name, ...entity.aliases].join(' · ')}</summary>
-            <p>{entity.text}</p>
-            <MemorySource source={entity.source} />
-          </details>
-        )) : <p>{t('memoryEmpty')}</p>
+        memory.entities.length ? (
+          <div className={styles.itemList}>
+            {memory.entities.map((entity, index) => (
+              <details key={entity.name + index} className={styles.entityCard}>
+                <summary>
+                  <span>{entity.name}</span>
+                  {entity.aliases.map((alias) => (
+                    <span key={alias} className={styles.aliasChip}>{alias}</span>
+                  ))}
+                </summary>
+                <div className={styles.entityBody}>
+                  <p>{entity.text}</p>
+                  <div className={styles.sourceRow}>
+                    <MemorySource source={entity.source} />
+                  </div>
+                </div>
+              </details>
+            ))}
+          </div>
+        ) : <div className={styles.emptyBox}>{t('memoryEmpty')}</div>
       ) : null}
+
       {layer === 'recall' ? <RecallPreview /> : null}
+
       {layer === 'dream' ? (
         <>
-          <label>
-            <input type="checkbox" checked={memory.autoDream}
-              onChange={(event) => toggle('autoDream', event.target.checked)} />
-            {' '}{t('memoryNightDream')}
-          </label>
-          <p>{t('memoryScheduleDescription')}</p>
-          <DreamSessionPicker />
-          {dream.result ? <p role="status">{t({
-            saved: 'memoryDreamSaved', empty: 'memoryNoHistory', busy: 'memoryDreamBusy',
-            failed: 'memoryConsolidationFailed',
-            selectionRequired: 'memoryDreamSelectionRequired',
-          }[dream.result] as TranslationKey)}</p> : null}
-          <strong>{t('memoryDreamLog')}</strong>
-          {memory.log.length
-            ? <ul>{memory.log.map(({ at, sessions }) =>
-                <li key={at}>{new Date(at).toLocaleString()} · {t('memoryDreamCount', { count: sessions })}</li>
-              )}</ul>
-            : <p>{t('memoryEmpty')}</p>}
+          <div className={styles.card}>
+            <div className={styles.heroTop}>
+              <h4 className={styles.sectionHeading}>{t('memoryNightDream')}</h4>
+              <label className={styles.switchLabel}>
+                <input
+                  type="checkbox"
+                  className={styles.switchInput}
+                  checked={memory.autoDream}
+                  aria-label={t('memoryNightDream')}
+                  onChange={(event) => toggle('autoDream', event.target.checked)}
+                />
+              </label>
+            </div>
+            <p className={styles.heroDesc}>{t('memoryScheduleDescription')}</p>
+          </div>
+          <div className={styles.card}>
+            <DreamSessionPicker />
+            {dream.result ? (
+              <p className={styles.saveStatus} role="status">
+                {t({
+                  saved: 'memoryDreamSaved', empty: 'memoryNoHistory', busy: 'memoryDreamBusy',
+                  failed: 'memoryConsolidationFailed',
+                  selectionRequired: 'memoryDreamSelectionRequired',
+                }[dream.result] as TranslationKey)}
+              </p>
+            ) : null}
+          </div>
+          <div className={styles.card}>
+            <h4 className={styles.sectionHeading}>{t('memoryDreamLog')}</h4>
+            {memory.log.length ? (
+              <ul className={styles.dreamLogList}>
+                {memory.log.map(({ at, sessions }) => (
+                  <li key={at} className={styles.dreamLogItem}>
+                    <span>{new Date(at).toLocaleString()}</span>
+                    <span>{t('memoryDreamCount', { count: sessions })}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : <div className={styles.emptyBox}>{t('memoryEmpty')}</div>}
+          </div>
         </>
       ) : null}
     </section>

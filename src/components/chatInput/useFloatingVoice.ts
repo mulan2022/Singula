@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { transcribe } from '../../services/api/speech.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { readNativeRecording } from '../../services/speech/nativeRecording.js'
 import { getProviderKey, useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
 
@@ -29,9 +30,7 @@ export const useFloatingVoice = (enabled: boolean, onText: (text: string) => voi
       report(hold.id, 'transcribing')
       let downloaded = false
       try {
-        const response = await fetch(`/_floating_voice/${encodeURIComponent(hold.id)}`, { signal, cache: 'no-store' })
-        if (!response.ok) { throw new Error('Missing floating recording') }
-        const recording = await response.blob()
+        const recording = await readNativeRecording(hold.id, signal)
         downloaded = true
         signal.throwIfAborted()
         const text = (await transcribe(hold.key, recording, signal)).trim()

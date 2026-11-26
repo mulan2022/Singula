@@ -336,6 +336,96 @@ export const deleteSession = async (folderId: string, sessionId: string): Promis
   ])
 }
 
+/**
+ * 将会话（含附件原件与请求留档）原子移动到目标文件夹，清除旧文件夹的 RCC 快照，
+ * 并清理原文件夹内不再被其他会话引用的本地附件原件。若目标文件夹已有同名 sessionId 则改用 fallbackSessionId。
+ */
+export const moveSession = async (
+  fromFolderId: string,
+  toFolderId: string,
+  sessionId: string,
+  fallbackSessionId: string,
+): Promise<string | null> => {
+  if (fromFolderId === toFolderId) {
+    return sessionId
+  }
+  const tx = (await getDB()).transaction(
+    ['sessions', 'sessionSummaries', 'files', 'requestJournals', 'requestPayloads'],
+    'readwrite',
+  )
+  let movedId: string | null = null
+  await Promise.all([
+    (async () => {
+      try {
+        const sessions = tx.objectStore('sessions')
+        const summaries = tx.objectStore('sessionSummaries')
+        const files = tx.objectStore('files')
+        const journals = tx.objectStore('requestJournals')
+        const payloads = tx.objectStore('requestPayloads')
+
+        const session = await sessions.get([fromFolderId, sessionId])
+        if (!session) {
+          return
+        }
+        const collision = await sessions.get([toFolderId, sessionId])
+        const nextId = collision ? fallbackSessionId : sessionId
+        const movedSession: Session = { ...session, id: nextId, folderId: toFolderId }
+        delete movedSession.rccSnapshot
+        const movedSummary = storedSummary(movedSession)
+
+        for (const fileId of movedSummary.fileIds) {
+          const existing = await files.get([fromFolderId, fileId])
+          if (existing) {
+            await files.put({ ...existing, folderId: toFolderId })
+          }
+        }
+
+        const journalMap = new Map<string, string>()
+        const sessionJournals = await journals.index('folderSession').getAll([fromFolderId, sessionId])
+        for (const journal of sessionJournals) {
+          const nextJournalId = nextId === sessionId
+            ? journal.id
+            : requestJournalId(nextId, journal.messageId)
+          journalMap.set(journal.id, nextJournalId)
+          await journals.put({ ...journal, id: nextJournalId, sessionId: nextId, folderId: toFolderId })
+          await journals.delete([fromFolderId, journal.id])
+        }
+
+        const sessionPayloads = await payloads.index('folderSession').getAll([fromFolderId, sessionId])
+        for (const payload of sessionPayloads) {
+          const nextJournalId = journalMap.get(payload.journalId) ?? payload.journalId
+          await payloads.put({
+            ...payload,
+            sessionId: nextId,
+            journalId: nextJournalId,
+            folderId: toFolderId,
+          })
+          await payloads.delete([fromFolderId, payload.id])
+        }
+
+        await sessions.put(movedSession)
+        await summaries.put(movedSummary)
+        await sessions.delete([fromFolderId, sessionId])
+        await summaries.delete([fromFolderId, sessionId])
+
+        const remaining = await summaries.index('folderId').getAll(fromFolderId)
+        const referenced = new Set(remaining.flatMap((item) => item.fileIds))
+        for (const fileId of movedSummary.fileIds) {
+          if (!referenced.has(fileId)) {
+            await files.delete([fromFolderId, fileId])
+          }
+        }
+        movedId = nextId
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+  return movedId
+}
+
 const putFiles = async (
   store: 'files' | 'filesStaging',
   folderId: string,

@@ -26,10 +26,10 @@ import java.util.Map;
 
 public final class ChatWebView {
     private static final String ORIGIN = "https://localhost";
-    private static final String FLOATING_AUDIO = "/_floating_voice/";
+    private static final String VOICE_AUDIO = "/_voice_audio/";
     private static final String CONTENT_SECURITY_POLICY =
         "script-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; "
-        + "connect-src 'self' https://api.deepseek.com";
+        + "connect-src 'self' https://api.deepseek.com wss://relay.paseo.sh";
     private static volatile ChatWebView current;
 
     final WebView view;
@@ -69,12 +69,18 @@ public final class ChatWebView {
         view.addJavascriptInterface(new HeartbeatJob.Bridge(), "AndroidHeartbeat");
         view.addJavascriptInterface(new ExportFiles(), "AndroidLocalFiles");
         view.addJavascriptInterface(new FloatingChat(), "AndroidFloatingChat");
+        view.addJavascriptInterface(new ComposerVoice(), "AndroidVoiceRecording");
+        view.addJavascriptInterface(new CodeHostBridge(this), "AndroidCodeHost");
         view.loadUrl(ORIGIN + "/index.html");
     }
 
     static ChatWebView get(Context context) {
         if (current == null) current = new ChatWebView(context);
         return current;
+    }
+
+    MainActivity activity() {
+        return activity;
     }
 
     void attach(MainActivity next) {
@@ -86,6 +92,7 @@ public final class ChatWebView {
 
     void detach(Activity owner) {
         if (activity != owner) return;
+        setVoiceAudio(null, null);
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
         activity = null;
         viewContext.setBaseContext(context);
@@ -140,19 +147,50 @@ public final class ChatWebView {
             + JSONObject.quote(action) + ",id:" + JSONObject.quote(runId) + "}}))", null);
     }
 
-    private String floatingAudioId;
-    private byte[] floatingAudio;
-
-    synchronized void setFloatingAudio(String runId, byte[] wav) {
-        floatingAudioId = runId;
-        floatingAudio = wav;
+    void notifyComposerVoice(String runId, String status) {
+        view.evaluateJavascript("window.dispatchEvent(new CustomEvent('android-composer-voice',{detail:{action:"
+            + JSONObject.quote(status) + ",id:" + JSONObject.quote(runId) + "}}))", null);
     }
 
-    private synchronized byte[] takeFloatingAudio(String runId) {
-        if (!runId.equals(floatingAudioId)) return null;
-        byte[] wav = floatingAudio;
-        setFloatingAudio(null, null);
+    private String voiceAudioId;
+    private byte[] voiceAudio;
+
+    synchronized void setVoiceAudio(String runId, byte[] wav) {
+        voiceAudioId = runId;
+        voiceAudio = wav;
+    }
+
+    synchronized void clearVoiceAudio(String runId) {
+        if (runId.equals(voiceAudioId)) setVoiceAudio(null, null);
+    }
+
+    private synchronized byte[] takeVoiceAudio(String runId) {
+        if (!runId.equals(voiceAudioId)) return null;
+        byte[] wav = voiceAudio;
+        setVoiceAudio(null, null);
         return wav;
+    }
+
+    public final class ComposerVoice {
+        @JavascriptInterface public void start(String runId) {
+            MainActivity owner = activity;
+            if (owner != null && runId != null && runId.length() <= 64)
+                owner.runOnUiThread(() -> owner.startComposerVoice(runId));
+        }
+
+        @JavascriptInterface public void finish(String runId) {
+            MainActivity owner = activity;
+            if (owner != null && runId != null)
+                owner.runOnUiThread(() -> owner.finishComposerVoice(runId));
+        }
+
+        @JavascriptInterface public void cancel(String runId) {
+            if (runId != null) {
+                clearVoiceAudio(runId);
+                MainActivity owner = activity;
+                if (owner != null) owner.runOnUiThread(() -> owner.cancelComposerVoice(runId));
+            }
+        }
     }
 
     public final class FloatingChat {
@@ -245,8 +283,8 @@ public final class ChatWebView {
                 if (path.startsWith(ProviderApi.PREFIX)) {
                     return providerApi.serve(path.substring(ProviderApi.PREFIX.length()));
                 }
-                if (path.startsWith(FLOATING_AUDIO)) {
-                    byte[] wav = takeFloatingAudio(path.substring(FLOATING_AUDIO.length()));
+                if (path.startsWith(VOICE_AUDIO)) {
+                    byte[] wav = takeVoiceAudio(path.substring(VOICE_AUDIO.length()));
                     return wav == null ? missingAsset() : new WebResourceResponse("audio/wav", null, 200, "OK",
                         Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(wav));
                 }

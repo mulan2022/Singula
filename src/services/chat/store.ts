@@ -23,6 +23,7 @@ import {
   clearFolderDrafts,
   clearSentDraft,
   getDraft,
+  moveDraft,
   prepareDraftMessage,
 } from './drafts.js'
 import {
@@ -827,6 +828,77 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 }
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
+
+/** 将现有对话移动到目标文件夹；后续轮次按目标文件夹的记忆库注入与检索。 */
+export const moveSessionToFolder = (id: string, targetFolderId: string): Promise<boolean> => {
+  const task = moveSessionData(id, targetFolderId).finally(() => deletionTasks.delete(task))
+  deletionTasks.add(task)
+  return task
+}
+
+const moveSessionData = async (id: string, targetFolderId: string): Promise<boolean> => {
+  if (get().importingHistory || get().switchingFolder || deletingSessions.has(id)) {
+    return false
+  }
+  const fromFolderId = getSession(id)?.folderId ?? get().sessions.find((session) => session.id === id)?.folderId
+  if (!fromFolderId || fromFolderId === targetFolderId) {
+    return false
+  }
+  if (!get().folders.some((folder) => folder.id === targetFolderId)) {
+    return false
+  }
+  const epoch = historyEpoch
+  deletingSessions.add(id)
+  try {
+    getStreamController(id)?.abort()
+    get().compacting[id]?.abort()
+    await waitForIdle(id)
+    if (epoch !== historyEpoch) {
+      return false
+    }
+    const cached = getSession(id)
+    if (cached && unsavedSessions.has(id)) {
+      await db.saveSession(cached, pendingFiles.get(id) ?? [])
+      unsavedSessions.delete(id)
+      pendingFiles.delete(id)
+    }
+    const movedId = await db.moveSession(fromFolderId, targetFolderId, id, createId())
+    if (!movedId) {
+      return false
+    }
+    if (epoch !== historyEpoch) {
+      return true
+    }
+    sessionLoads.delete(id)
+    sessionAccess.delete(id)
+    unsavedSessions.delete(id)
+    pendingFiles.delete(id)
+    moveDraft(fromFolderId, id, targetFolderId, movedId)
+    set((state) => ({
+      sessions: state.sessions.filter((session) => session.id !== id),
+      sessionCache: Object.fromEntries(
+        Object.entries(state.sessionCache).filter(([key]) => key !== id)
+      ),
+      sessionLoadErrors: Object.fromEntries(
+        Object.entries(state.sessionLoadErrors).filter(([key]) => key !== id)
+      ),
+      sessionSaveErrors: Object.fromEntries(
+        Object.entries(state.sessionSaveErrors).filter(([key]) => key !== id)
+      ),
+      compactErrors: Object.fromEntries(
+        Object.entries(state.compactErrors).filter(([key]) => key !== id)
+      ),
+      activeId: state.activeId === id ? null : state.activeId,
+      messageJump: state.messageJump?.sessionId === id ? null : state.messageJump,
+    }))
+    return true
+  } catch (error) {
+    db.reportStorageError('move session')(error)
+    return false
+  } finally {
+    deletingSessions.delete(id)
+  }
+}
 
 export const compactSession = async (sessionId: string, automatic = false, signal?: AbortSignal) => {
   const session = getSession(sessionId)

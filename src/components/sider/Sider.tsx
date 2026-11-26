@@ -2,13 +2,15 @@ import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  IconDataOutline16, IconPanelLeftOutline16, IconSearchOutline16, IconSettingsOutline16, NewChatIcon,
-  IconStar16,
+  IconCheckOutline16, IconDataOutline16, IconPanelLeftOutline16, IconSearchOutline16,
+  IconSettingsOutline16, NewChatIcon, IconStar16,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { searchConversations, type ConversationMatch } from '../../services/chat/searchConversations.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import {
+  moveSessionToFolder, newChat, removeSession, selectSession, useChatStore,
+} from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { BrandMark } from '../base/BrandMark.js'
 import { Button } from '../base/Button.js'
@@ -20,19 +22,49 @@ import { openFavorites, useFavorites } from '../../services/chat/favorites.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import { FolderSwitcher } from './FolderSwitcher.js'
+import { AppSectionToggle } from '../code/AppSectionToggle.js'
+import { setAppSection } from '../../services/code/appSection.js'
 import styles from './Sider.module.css'
+
+const MOVE_MEMORY_WARNED_KEY = 'chat-demo:move-folder-memory-warned'
+
+const hasSeenMoveMemoryWarning = () => {
+  try {
+    return localStorage.getItem(MOVE_MEMORY_WARNED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const markMoveMemoryWarningSeen = () => {
+  try {
+    localStorage.setItem(MOVE_MEMORY_WARNED_KEY, '1')
+  } catch {
+    // 隐私模式或存储不可用时忽略。
+  }
+}
 
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
   const favoriteCount = useFavorites(state => state.items.length)
   const sessions = useChatStore((state) => state.sessions)
+  const folders = useChatStore((state) => state.folders)
+  const activeFolderId = useChatStore((state) => state.activeFolderId)
   const activeId = useChatStore((state) => state.activeId)
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const [now, setNow] = useState(Date.now)
   const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
+  const otherFolders = useMemo(
+    () => folders.filter((folder) => folder.id !== activeFolderId),
+    [folders, activeFolderId]
+  )
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
+  const [moving, setMoving] = useState<SessionSummary | null>(null)
+  const [targetFolderId, setTargetFolderId] = useState('')
+  const [movePending, setMovePending] = useState(false)
+  const [showMoveMemoryWarning, setShowMoveMemoryWarning] = useState(false)
   const [search, setSearch] = useState('')
   const query = search.trim()
   const [matches, setMatches] = useState<ConversationMatch[] | 'error' | null>(null)
@@ -86,17 +118,24 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
-      <div className={styles.top}>
-        <div className={styles.brand}>
-          <BrandMark className={styles.brandMark} />
-          <div className={styles.appName}>{t('appName')}</div>
+      <div className={styles.brandArea} data-testid="sider-brand">
+        <div className={styles.top}>
+          <div className={styles.brand}>
+            <BrandMark className={styles.brandMark} />
+            <div className={styles.appName}>{t('appName')}</div>
+          </div>
+          <IconButton
+            size="m"
+            icon={<IconPanelLeftOutline16 />}
+            tooltip={t('collapseSiderbarButton')}
+            tooltipPlacement="bottom"
+            onClick={() => (mobile ? closeMobileSider() : setSiderCollapsed(true))}
+          />
         </div>
-        <IconButton
-          size="m"
-          icon={<IconPanelLeftOutline16 />}
-          tooltip={t('collapseSiderbarButton')}
-          tooltipPlacement="bottom"
-          onClick={() => (mobile ? closeMobileSider() : setSiderCollapsed(true))}
+        <AppSectionToggle
+          idPrefix={mobile ? 'mobile-sider-' : ''}
+          className={styles.sectionToggle}
+          onChange={mobile ? closeMobileSider : undefined}
         />
       </div>
       <FolderSwitcher />
@@ -104,6 +143,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         type="button"
         className={styles.newChat}
         onClick={() => {
+          setAppSection('chat')
           newChat()
           closeMobileSider()
         }}
@@ -165,6 +205,15 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   key={session.id}
                   session={session}
                   active={session.id === activeId}
+                  onMoveFolder={
+                    otherFolders.length > 0
+                      ? () => {
+                          setMoving(session)
+                          setTargetFolderId(otherFolders[0]?.id ?? '')
+                          setShowMoveMemoryWarning(!hasSeenMoveMemoryWarning())
+                        }
+                      : undefined
+                  }
                   onDelete={() => setDeleting(session)}
                 />
               ))}
@@ -229,6 +278,81 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           }
         >
           {t('deleteSessionWithFilesDescription')}
+        </Modal>
+      ) : null}
+      {moving ? (
+        <Modal
+          title={t('moveSessionModalTitle')}
+          onClose={() => {
+            if (!movePending) {
+              setMoving(null)
+            }
+          }}
+          footer={
+            <>
+              <Button variant="outlined" disabled={movePending} onClick={() => setMoving(null)}>
+                {t('cancel')}
+              </Button>
+              <Button
+                disabled={movePending || !targetFolderId}
+                onClick={async () => {
+                  const target = otherFolders.find((folder) => folder.id === targetFolderId)
+                  if (!target) {
+                    return
+                  }
+                  setMovePending(true)
+                  try {
+                    if (await moveSessionToFolder(moving.id, target.id)) {
+                      if (showMoveMemoryWarning) {
+                        markMoveMemoryWarningSeen()
+                      }
+                      setMoving(null)
+                      showToast({
+                        key: 'sessionMovedToFolder',
+                        params: { folder: target.name },
+                      })
+                    } else {
+                      showToast({ key: 'sessionMoveFailed', type: 'error' })
+                    }
+                  } finally {
+                    setMovePending(false)
+                  }
+                }}
+              >
+                {t('moveSessionConfirm')}
+              </Button>
+            </>
+          }
+        >
+          {showMoveMemoryWarning ? (
+            <div className={styles.moveWarning} role="note" data-testid="move-folder-memory-warning">
+              <strong className={styles.moveWarningTitle}>{t('moveSessionMemoryWarningTitle')}</strong>
+              <p>{t('moveSessionMemoryWarningBody')}</p>
+            </div>
+          ) : null}
+          <div className={styles.moveFolderList} role="radiogroup" aria-label={t('moveSessionSelectFolder')}>
+            {otherFolders.map((folder) => {
+              const selected = folder.id === targetFolderId
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={movePending}
+                  className={clsx(styles.moveFolderOption, selected && styles.moveFolderOptionActive)}
+                  onClick={() => setTargetFolderId(folder.id)}
+                >
+                  <span className={styles.moveFolderName}>{folder.name}</span>
+                  {selected ? (
+                    <span className={styles.moveFolderCheck} aria-hidden="true">
+                      <IconCheckOutline16 />
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
         </Modal>
       ) : null}
     </div>

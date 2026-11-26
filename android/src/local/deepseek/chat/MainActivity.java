@@ -3,6 +3,7 @@ package local.deepseek.chat;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
@@ -13,7 +14,6 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
-import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
@@ -26,9 +26,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.LinkedHashSet;
+
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final String AUDIO = PermissionRequest.RESOURCE_AUDIO_CAPTURE;
     private static final int PICK_FILE = 1;
     private static final int REQUEST_MICROPHONE = 2;
     private static final int SAVE_FILE = 3;
@@ -38,11 +40,20 @@ public final class MainActivity extends Activity {
     final LocalFiles localFiles = new LocalFiles();
     private ChatWebView chat;
     private FrameLayout chatContent;
+    private CodeWebView codeView;
+    private DshSshController codeController;
+    private volatile String codeBackend = "dsh";
+    private final Object gatewayLock = new Object();
+    private GatewayWsClient gatewayClient;
+    private boolean codeVisible;
     private FloatingChatWindow floatingChat;
     private boolean openAfterPermission;
     private boolean requestFloatingMicrophoneOnResume;
     private ValueCallback<Uri[]> fileChooser;
-    private PermissionRequest microphone;
+    private VoiceRecording composerRecording;
+    private String composerVoiceRun;
+    private boolean requestingComposerMicrophone;
+    private boolean finishingComposerVoice;
 
     @Override
     public void onCreate(Bundle state) {
@@ -63,6 +74,9 @@ public final class MainActivity extends Activity {
         }
         chatContent.getViewTreeObserver().addOnGlobalLayoutListener(
             () -> fitChatContent(chatContent.getRootWindowInsets()));
+        codeView = new CodeWebView(this);
+        codeView.view.setWebChromeClient(new AndroidDialogs());
+        codeController = new DshSshController(this, this::notifyCodeState);
         setContentView(chatContent);
         attachFullChat();
     }
@@ -71,6 +85,155 @@ public final class MainActivity extends Activity {
         chatContent.addView(chat.view, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         chatContent.requestApplyInsets();
+    }
+
+    void codeConnect(String config) {
+        String backend = "dsh";
+        try {
+            backend = new JSONObject(config).optString("backend", "dsh");
+        } catch (Exception ignored) {
+            // DshSshController reports malformed configuration through its normal state event.
+        }
+        codeBackend = backend;
+        closeGateway();
+        codeController.connect(config);
+    }
+
+    void codeDisconnect() {
+        codeController.disconnect();
+        closeGateway();
+        codeHide();
+    }
+
+    void codeTrustHostKey() {
+        codeController.trustHostKey();
+    }
+
+    void codeGatewayConnect(String config) {
+        final int port;
+        final String token;
+        try {
+            JSONObject options = new JSONObject(config);
+            port = options.optInt("port");
+            token = options.optString("token");
+        } catch (Exception invalid) {
+            notifyGatewayClose("Invalid gateway configuration");
+            return;
+        }
+        GatewayWsClient replacement = new GatewayWsClient(new GatewayWsClient.Listener() {
+            @Override public void onOpen() {}
+            @Override public void onMessage(String message) { dispatchGatewayEvent(message); }
+            @Override public void onClose(String message) { notifyGatewayClose(message); }
+            @Override public void onError(String message) { notifyGatewayClose(message); }
+        });
+        synchronized (gatewayLock) {
+            GatewayWsClient old = gatewayClient;
+            gatewayClient = replacement;
+            if (old != null) old.close();
+            replacement.connect(port, token);
+        }
+    }
+
+    void codeGatewayRelaySave(String pairing) {
+        codeController.saveRelayPairing(pairing);
+    }
+
+    String codeGatewayRelaySaved() {
+        return codeController.savedRelayPairing();
+    }
+
+    void codeGatewayCommand(String json) {
+        boolean sent;
+        synchronized (gatewayLock) {
+            sent = gatewayClient != null && gatewayClient.send(json);
+        }
+        if (sent) return;
+        try {
+            JSONObject event = new JSONObject();
+            event.put("type", "error");
+            event.put("code", "not_connected");
+            event.put("message", "Gateway is not connected");
+            dispatchGatewayEvent(event.toString());
+        } catch (Exception ignored) {
+            // Fixed JSON above should always be serializable.
+        }
+    }
+
+    private void closeGateway() {
+        GatewayWsClient old;
+        synchronized (gatewayLock) {
+            old = gatewayClient;
+            gatewayClient = null;
+        }
+        if (old != null) old.close();
+    }
+
+    private void notifyGatewayClose(String message) {
+        try {
+            JSONObject event = new JSONObject();
+            event.put("type", "gateway/close");
+            if (message != null && !message.isEmpty()) event.put("message", message);
+            dispatchGatewayEvent(event.toString());
+        } catch (Exception ignored) {
+            // A connection callback must not terminate the WebSocket worker.
+        }
+    }
+
+    private void dispatchGatewayEvent(String json) {
+        runOnUiThread(() -> {
+            String script = "window.dispatchEvent(new CustomEvent('android-gateway-event',{detail:"
+                + JSONObject.quote(json) + "}))";
+            chat.view.evaluateJavascript(script, null);
+        });
+    }
+
+    void codeShow(String bounds) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                JSONObject area = new JSONObject(bounds);
+                FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
+                    Math.max(1, area.optInt("width", 1)), Math.max(1, area.optInt("height", 1)));
+                layout.leftMargin = area.optInt("x");
+                layout.topMargin = area.optInt("y");
+                if (codeView.view.getParent() == null) chatContent.addView(codeView.view, layout);
+                else codeView.view.setLayoutParams(layout);
+                codeVisible = true;
+                codeView.view.setVisibility(WebView.VISIBLE);
+                codeView.view.bringToFront();
+            } catch (Exception ignored) {
+                // A stale layout event must not break the remote session.
+            }
+        });
+    }
+
+    void codeHide() {
+        runOnUiThread(() -> {
+            codeVisible = false;
+            if (codeView != null) codeView.view.setVisibility(WebView.GONE);
+        });
+    }
+
+    private void notifyCodeState(String json) {
+        runOnUiThread(() -> {
+            try {
+                JSONObject state = new JSONObject(json);
+                if (state.optString("status").equals("ready") && "dsh".equals(codeBackend)) {
+                    codeView.load(state.optString("url"));
+                }
+            } catch (Exception ignored) {
+                // The status event is still delivered to the Chat UI for diagnostics.
+            }
+            String script = "window.dispatchEvent(new CustomEvent('android-code-state',{detail:"
+                + JSONObject.quote(json) + "}))";
+            chat.view.evaluateJavascript(script, null);
+        });
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (codeVisible && codeView.goBack()) return;
+        super.onBackPressed();
     }
 
     private void fitChatContent(WindowInsets windowInsets) {
@@ -114,6 +277,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         chat.phoneTools.setResumed(this, true);
         floatingChat.restore();
+        startComposerRecordingIfReady();
         HeartbeatJob.resumeLocalSchedule(this);
         if (requestFloatingMicrophoneOnResume) {
             requestFloatingMicrophoneOnResume = false;
@@ -127,12 +291,18 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (!requestingComposerMicrophone) cancelComposerVoice();
         chat.phoneTools.setResumed(this, false);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        cancelComposerVoice();
+        codeHide();
+        codeController.disconnect();
+        closeGateway();
+        codeView.destroy();
         floatingChat.remove();
         chat.detach(this);
         super.onDestroy();
@@ -140,7 +310,9 @@ public final class MainActivity extends Activity {
 
     void openFloatingChat() {
         if (isFinishing() || isDestroyed()) return;
+        codeHide();
         if (Settings.canDrawOverlays(this)) {
+            cancelComposerVoice();
             floatingChat.show();
             return;
         }
@@ -164,6 +336,70 @@ public final class MainActivity extends Activity {
     void floatingReply(String session, String run, String text, boolean currentChat) { floatingChat.receive(session, run, text, currentChat); }
     void refreshFloatingObservation() { floatingChat.refreshObservation(); }
     void floatingVoiceState(String runId, String status) { floatingChat.voiceState(runId, status); }
+
+    void startComposerVoice(String runId) {
+        if (!ChatWebView.isFullChatVisible() || composerVoiceRun != null ||
+                requestingComposerMicrophone || isFinishing() || isDestroyed()) {
+            chat.notifyComposerVoice(runId, "cancel");
+            return;
+        }
+        composerVoiceRun = runId;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestingComposerMicrophone = true;
+            requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQUEST_MICROPHONE);
+        } else {
+            startComposerRecordingIfReady();
+        }
+    }
+
+    private void startComposerRecordingIfReady() {
+        String runId = composerVoiceRun;
+        if (runId == null || composerRecording != null || requestingComposerMicrophone ||
+                !ChatWebView.isFullChatVisible()) return;
+        composerRecording = new VoiceRecording();
+        composerRecording.start(
+            () -> runOnUiThread(() -> {
+                if (runId.equals(composerVoiceRun)) chat.notifyComposerVoice(runId, "recording");
+            }),
+            wav -> runOnUiThread(() -> {
+                if (!runId.equals(composerVoiceRun)) return;
+                if (wav == null) {
+                    completeComposerVoice(runId, "empty");
+                    return;
+                }
+                if (!finishingComposerVoice) chat.notifyComposerVoice(runId, "limit");
+                chat.setVoiceAudio(runId, wav);
+                completeComposerVoice(runId, "audio");
+            }),
+            () -> runOnUiThread(() -> {
+                if (runId.equals(composerVoiceRun)) completeComposerVoice(runId, "failed");
+            }));
+    }
+
+    private void completeComposerVoice(String runId, String status) {
+        composerVoiceRun = null;
+        composerRecording = null;
+        finishingComposerVoice = false;
+        chat.notifyComposerVoice(runId, status);
+    }
+
+    void finishComposerVoice(String runId) {
+        if (runId.equals(composerVoiceRun) && composerRecording != null) {
+            finishingComposerVoice = true;
+            composerRecording.finish();
+        }
+    }
+
+    void cancelComposerVoice(String runId) {
+        chat.clearVoiceAudio(runId);
+        if (runId.equals(composerVoiceRun)) cancelComposerVoice();
+    }
+
+    private void cancelComposerVoice() {
+        if (composerVoiceRun == null) return;
+        if (composerRecording != null) composerRecording.cancel();
+        completeComposerVoice(composerVoiceRun, "cancel");
+    }
 
     void requestFloatingMicrophone() {
         if (chat.phoneTools.isResumed()) {
@@ -195,7 +431,7 @@ public final class MainActivity extends Activity {
             if (fileChooser != null) fileChooser.onReceiveValue(null);
             fileChooser = callback;
             try {
-                startActivityForResult(params.createIntent(), PICK_FILE);
+                openFileChooser(params);
             } catch (ActivityNotFoundException error) {
                 fileChooser = null;
                 callback.onReceiveValue(null);
@@ -203,29 +439,25 @@ public final class MainActivity extends Activity {
             return true;
         }
 
-        @Override
-        public void onPermissionRequest(PermissionRequest request) {
-            boolean requestsAudio = false;
-            for (String resource : request.getResources()) {
-                requestsAudio |= AUDIO.equals(resource);
+        private void openFileChooser(FileChooserParams params) {
+            Intent intent = params.createIntent();
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                if (Intent.ACTION_GET_CONTENT.equals(intent.getAction())) {
+                    // Prefer the system document picker over a gallery that may handle only one item.
+                    Intent documents = new Intent(intent).setAction(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE);
+                    try {
+                        startActivityForResult(documents, PICK_FILE);
+                        return;
+                    } catch (ActivityNotFoundException unavailable) {
+                        // Fall back to the WebView's picker on devices without a document picker.
+                    }
+                }
             }
-            if (!ChatWebView.isLocal(request.getOrigin()) || !requestsAudio) {
-                request.deny();
-            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    == PackageManager.PERMISSION_GRANTED) {
-                request.grant(new String[] { AUDIO });
-            } else if (microphone == null) {
-                microphone = request;
-                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQUEST_MICROPHONE);
-            } else {
-                request.deny();
-            }
+            startActivityForResult(intent, PICK_FILE);
         }
 
-        @Override
-        public void onPermissionRequestCanceled(PermissionRequest request) {
-            if (microphone == request) microphone = null;
-        }
     }
 
     @Override
@@ -239,13 +471,13 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (code == REQUEST_MICROPHONE && microphone != null) {
-            PermissionRequest request = microphone;
-            microphone = null;
+        if (code == REQUEST_MICROPHONE) {
+            requestingComposerMicrophone = false;
+            if (composerVoiceRun == null) return;
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-                request.grant(new String[] { AUDIO });
+                startComposerRecordingIfReady();
             } else {
-                request.deny();
+                completeComposerVoice(composerVoiceRun, "denied");
             }
         }
     }
@@ -261,11 +493,25 @@ public final class MainActivity extends Activity {
         if (code == PICK_FILE && fileChooser != null) {
             ValueCallback<Uri[]> callback = fileChooser;
             fileChooser = null;
-            callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            callback.onReceiveValue(fileChooserResult(result, data));
         }
         if (code == SAVE_FILE) {
             localFiles.writeTo(result == RESULT_OK && data != null ? data.getData() : null);
         }
+    }
+
+    private static Uri[] fileChooserResult(int result, Intent data) {
+        if (result != RESULT_OK || data == null) return null;
+        ClipData picked = data.getClipData();
+        if (picked != null) {
+            LinkedHashSet<Uri> uris = new LinkedHashSet<>();
+            for (int index = 0; index < picked.getItemCount(); index++) {
+                Uri uri = picked.getItemAt(index).getUri();
+                if (uri != null) uris.add(uri);
+            }
+            if (!uris.isEmpty()) return uris.toArray(new Uri[0]);
+        }
+        return WebChromeClient.FileChooserParams.parseResult(result, data);
     }
 
     public final class LocalFiles {

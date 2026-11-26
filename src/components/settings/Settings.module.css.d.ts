@@ -37,6 +37,26 @@ declare const styles: {
   readonly "importConfirmText": string;
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
+  readonly "navAlertDot": string;
+  readonly "sectionStack": string;
+  readonly "groupCard": string;
+  readonly "groupLabel": string;
+  readonly "guideCard": string;
+  readonly "guideHeader": string;
+  readonly "guideHeading": string;
+  readonly "guideSub": string;
+  readonly "guideToggle": string;
+  readonly "guideSteps": string;
+  readonly "guideStep": string;
+  readonly "guideStepDone": string;
+  readonly "guideStepText": string;
+  readonly "guideStepTitleRow": string;
+  readonly "guideDonePill": string;
+  readonly "compactCard": string;
+  readonly "compactToggleRow": string;
+  readonly "compactSwitch": string;
+  readonly "compactControls": string;
+  readonly "compactField": string;
 };
 export = styles;
 

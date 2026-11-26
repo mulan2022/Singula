@@ -30,13 +30,14 @@ const supportsWebP = (provider: ModelSelection['provider']) =>
   provider === 'openai' || provider === 'claude' || provider === 'gemini' ||
   provider === 'qwen' || provider === 'hunyuan'
 
-const LOCAL_TEXT_EXTS = ['txt', 'md', 'markdown', 'py', 'csv']
+const LOCAL_TEXT_EXTS = ['txt', 'md', 'markdown', 'csv']
+export const PYTHON_MIME = 'text/x-python'
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-export type LocalTextMime = 'text/plain' | typeof DOCX_MIME | typeof XLSX_MIME
+export type LocalTextMime = 'text/plain' | typeof PYTHON_MIME | typeof DOCX_MIME | typeof XLSX_MIME
 
 export const isLocalTextMime = (mime: string | undefined): mime is LocalTextMime =>
-  mime === 'text/plain' || mime === DOCX_MIME || mime === XLSX_MIME
+  mime === 'text/plain' || mime === PYTHON_MIME || mime === DOCX_MIME || mime === XLSX_MIME
 
 export const localAttachmentType = (selection: ModelSelection, name: string) => {
   const ext = getFileExt(name)
@@ -44,6 +45,8 @@ export const localAttachmentType = (selection: ModelSelection, name: string) => 
     return 'text/plain'
   }
   switch (ext) {
+    case 'py':
+      return PYTHON_MIME
     case 'pdf':
       return 'application/pdf'
     case 'docx':
@@ -66,7 +69,7 @@ export const acceptsChatAttachment = (selection: ModelSelection, name: string) =
   usesDeepSeekWebTools(selection) || (supportsLocalAttachments(selection) && !!localAttachmentType(selection, name))
 
 export const localAttachmentAccept = ({ provider }: ModelSelection) =>
-  ['pdf', 'docx', 'xlsx', ...LOCAL_TEXT_EXTS, 'jpg', 'jpeg', 'png', ...(supportsWebP(provider) ? ['webp'] : [])]
+  ['pdf', 'docx', 'xlsx', 'py', ...LOCAL_TEXT_EXTS, 'jpg', 'jpeg', 'png', ...(supportsWebP(provider) ? ['webp'] : [])]
     .map((ext) => `.${ext}`).join(',')
 
 /** 需要服务端做版面解析的文档；其余非图片文件（纯文本、代码、表格、电子书）无需解析 */
