@@ -51,6 +51,7 @@ export interface AndroidCodeHost {
   gatewayCommand(commandJson: string): void
   gatewayRelaySave?(pairing: string): void
   gatewayRelaySaved?(): string
+  notifyCodeDone?(title: string, body: string): void
 }
 
 type StoredCodeConfig = Pick<CodeConfig,
@@ -187,3 +188,10 @@ export const showAndroidCode = (bounds: AndroidCodeBounds) => {
   requireHost().show(JSON.stringify(bounds))
 }
 export const hideAndroidCode = () => window.AndroidCodeHost?.hide()
+export const notifyAndroidCodeDone = (title: string, body: string) => {
+  try {
+    window.AndroidCodeHost?.notifyCodeDone?.(title, body)
+  } catch {
+    // Notification delivery is best-effort and must not disrupt the session stream.
+  }
+}

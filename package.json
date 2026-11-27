@@ -1,7 +1,7 @@
 {
-  "name": "chat-demo",
+  "name": "singula",
   "version": "0.2.0",
-  "description": "基于 DeepSeek API 的静态聊天示例。",
+  "description": "Singula — Local-first all-in-one AI assistant for Android & Web with multi-model chat, cross-chat memory, native phone tools, and remote coding agents.",
   "license": "MIT",
   "private": true,
   "type": "module",

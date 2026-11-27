@@ -36,6 +36,7 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { CosmosCustomizer } from '../session/CosmosCustomizer.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { ChatMemorySettings } from './ChatMemorySettings.js'
 import { ModelSettings } from './ModelSettings.js'
@@ -74,12 +75,27 @@ const IconPhone16 = () => (
   </svg>
 )
 
+const IconPalette16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M8 1.8a6.2 6.2 0 1 0 0 12.4h1.1a1.7 1.7 0 0 0 1.2-2.9 1.3 1.3 0 0 1 .9-2.2h1.2A1.8 1.8 0 0 0 14.2 7.3 6.2 6.2 0 0 0 8 1.8Z"
+      stroke="currentColor"
+      strokeWidth={1.3}
+      strokeLinejoin="round"
+    />
+    <circle cx={5.3} cy={6.2} r={0.9} fill="currentColor" />
+    <circle cx={8} cy={4.6} r={0.9} fill="currentColor" />
+    <circle cx={10.7} cy={6.2} r={0.9} fill="currentColor" />
+  </svg>
+)
+
 const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
   {
     value: 'general',
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
   },
+  { value: 'ui', label: 'uiSettings', icon: <IconPalette16 /> },
   { value: 'models', label: 'modelSettings', icon: <IconModels16 /> },
   { value: 'memory', label: 'chatMemory', icon: <IconMemory16 /> },
   { value: 'phone', label: 'phoneTools', icon: <IconPhone16 /> },
@@ -235,6 +251,8 @@ const SettingsContent = () => {
                 <CompactSetting />
               </div>
             </div>
+          ) : section === 'ui' ? (
+            <CosmosCustomizer />
           ) : section === 'models' ? (
             <ModelSettings />
           ) : section === 'memory' ? (

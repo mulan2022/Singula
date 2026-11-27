@@ -7,13 +7,17 @@ import {
   sendGatewayCommand,
   subscribeGatewayMessages,
   type GatewayAgent,
+  type GatewayGitFile,
   type GatewaySessionEvent,
   type GatewaySessionSummary,
   type GatewayWorkspaceEntry,
   type GatewayWorkspaceFile,
 } from '../../services/code/gatewayClient.js'
 import { saveLocalFile } from '../../services/download.js'
+import { notifyAndroidCodeDone } from '../../services/code/androidCode.js'
+import { useAppSection } from '../../services/code/appSection.js'
 import { Button } from '../base/Button.js'
+import { showToast } from '../base/toastState.js'
 import {
   IconCheckOutline16,
   IconChevronRightOutline14,
@@ -30,6 +34,15 @@ type PanelPhase = 'loading' | 'selection' | 'historyLoading' | 'history' | 'crea
   'backfilling' | 'historyError' | 'chat' | 'disposing'
 type HistoryOperation = 'list' | 'create' | 'history'
 type WorkspaceOperation = { kind: 'list' | 'read' | 'write'; path: string; directory?: string }
+type GitOperation = { kind: 'status' } | { kind: 'diff'; path: string }
+type LiveSessionRecord = {
+  sessionId: string
+  agent: string
+  cwd: string
+  entries: ChatEntry[]
+  running: boolean
+  notice: string
+}
 type ToolState = 'running' | 'done' | 'failed'
 type ChatEntry = {
   id: string
@@ -218,7 +231,15 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [notice, setNotice] = useState('')
   const [copiedId, setCopiedId] = useState('')
   const [atBottom, setAtBottom] = useState(true)
-  const [chatView, setChatView] = useState<'conversation' | 'files'>('conversation')
+  const [chatView, setChatView] = useState<'conversation' | 'files' | 'changes'>('conversation')
+  const [liveSessions, setLiveSessions] = useState<LiveSessionRecord[]>([])
+  const [gitBranch, setGitBranch] = useState('')
+  const [gitFiles, setGitFiles] = useState<GatewayGitFile[]>([])
+  const [gitLoading, setGitLoading] = useState(false)
+  const [gitError, setGitError] = useState('')
+  const [gitDiff, setGitDiff] = useState('')
+  const [gitDiffPath, setGitDiffPath] = useState('')
+  const [gitDiffTruncated, setGitDiffTruncated] = useState(false)
   const [workspacePath, setWorkspacePath] = useState('.')
   const [workspaceEntries, setWorkspaceEntries] = useState<GatewayWorkspaceEntry[]>([])
   const [workspaceFile, setWorkspaceFile] = useState<GatewayWorkspaceFile | null>(null)
@@ -231,11 +252,20 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const sessionRef = useRef('')
   const agentRef = useRef('')
   agentRef.current = agentId
+  const cwdRef = useRef(cwd)
+  cwdRef.current = cwd
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
+  const runningRef = useRef(running)
+  runningRef.current = running
+  const noticeRef = useRef(notice)
+  noticeRef.current = notice
   const historyAgent = useRef('')
   const resumeRef = useRef('')
   const resumeConfig = useRef({ agent: '', cwd: '', model: '' })
   const historyOperation = useRef<HistoryOperation | null>(null)
   const workspaceOperation = useRef<WorkspaceOperation | null>(null)
+  const gitOperation = useRef<GitOperation | null>(null)
   const loadWorkspaceRef = useRef<(path: string) => void>(() => {})
   const nextId = useRef(0)
   const activeAssistant = useRef('')
@@ -270,6 +300,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const newId = (prefix: string) => `${prefix}-${++nextId.current}`
   const resetWorkspace = () => {
     workspaceOperation.current = null
+    gitOperation.current = null
     setChatView('conversation')
     setWorkspacePath('.')
     setWorkspaceEntries([])
@@ -280,6 +311,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setUploadPath('.')
     setUploading(false)
     setDownloading(false)
+    setGitBranch('')
+    setGitFiles([])
+    setGitLoading(false)
+    setGitError('')
+    setGitDiff('')
+    setGitDiffPath('')
+    setGitDiffTruncated(false)
   }
 
   const copyText = (id: string, text: string) => {
@@ -359,6 +397,25 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         setNotice('')
       } else {
         setNotice(outcome ? tRef.current('gatewayTurnStatus', { status: outcome }) : '')
+      }
+      const awayFromCode = document.hidden || useAppSection.getState().active !== 'code'
+      if (awayFromCode && outcome !== 'aborted') {
+        const failed = outcome === 'failed'
+        const titleKey = failed ? 'gatewayNotifyFailedTitle' : 'gatewayNotifyDoneTitle'
+        const agentLabel = agentRef.current || 'Code'
+        const title = tRef.current(titleKey, { agent: agentLabel })
+        const lastAssistant = [...entriesRef.current].reverse().find((item) => item.role === 'assistant' && item.text.trim())
+        const snippet = lastAssistant
+          ? lastAssistant.text.replace(/\s+/gu, ' ').trim().slice(0, 140)
+          : tRef.current('gatewayNotifyDoneBody', { project: projectName(cwdRef.current) })
+        notifyAndroidCodeDone(title, snippet)
+        if (!document.hidden) {
+          showToast({
+            key: titleKey,
+            params: { agent: agentLabel },
+            ...(failed ? { type: 'error' as const } : {}),
+          })
+        }
       }
     }
   }
@@ -445,6 +502,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'error') {
+      if (gitOperation.current) {
+        gitOperation.current = null
+        setGitLoading(false)
+        setGitError(message.message)
+        return
+      }
       if (workspaceOperation.current) {
         workspaceOperation.current = null
         setWorkspaceLoading(false)
@@ -494,6 +557,18 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setError('')
       stickToBottom.current = true
       const nativeSessionId = message.nativeSessionId || resumeRef.current
+      const restoredEntries = historyOperation.current === 'create' && nativeSessionId ? entriesRef.current : []
+      setLiveSessions((current) => [
+        ...current.filter((item) => item.sessionId !== message.sessionId),
+        {
+          sessionId: message.sessionId,
+          agent: agentRef.current,
+          cwd: cwdRef.current,
+          entries: restoredEntries,
+          running: false,
+          notice: tRef.current('gatewaySessionReady'),
+        },
+      ])
       if (historyOperation.current === 'create' && nativeSessionId) {
         historyOperation.current = null
         resumeRef.current = ''
@@ -508,18 +583,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setPhase('chat')
       return
     }
-    if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
-    if (message.type === 'session/event') {
-      applySessionEvent(message.event)
-    } else if (message.type === 'session/prompt/result') {
-      setRunning(message.accepted)
-      if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayPromptRejected')) }
-    } else if (message.type === 'session/abort/result') {
-      setAborting(false)
-      setRunning(false)
-      setNotice(message.accepted ? tRef.current('gatewayAborted') : '')
-      if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayAbortRejected')) }
-    } else if (message.type === 'session/disposed') {
+    if (message.type === 'session/disposed') {
+      setLiveSessions((current) => current.filter((item) => item.sessionId !== message.sessionId))
+      if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
       sessionRef.current = ''
       resumeRef.current = ''
       historyOperation.current = null
@@ -534,6 +600,78 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setNotice(tRef.current('gatewayDisposed'))
       setError('')
       resetWorkspace()
+      return
+    }
+    if (message.type === 'sessions/active/result') {
+      setLiveSessions((current) => {
+        const byId = new Map(current.map((item) => [item.sessionId, item]))
+        return message.sessions.map((item) => byId.get(item.sessionId) ?? {
+          sessionId: item.sessionId,
+          agent: item.agent,
+          cwd: item.cwd,
+          entries: [],
+          running: false,
+          notice: tRef.current('gatewaySessionReady'),
+        })
+      })
+      return
+    }
+    if (!sessionRef.current || message.sessionId !== sessionRef.current) {
+      if (message.type === 'session/event' && message.event.kind === 'turn_ended') {
+        const bgOutcome = message.event.outcome && typeof message.event.outcome.kind === 'string'
+          ? message.event.outcome.kind : ''
+        setLiveSessions((current) => {
+          const match = current.find((item) => item.sessionId === message.sessionId)
+          if (match && bgOutcome !== 'aborted') {
+            const failed = bgOutcome === 'failed'
+            const titleKey = failed ? 'gatewayNotifyFailedTitle' : 'gatewayNotifyDoneTitle'
+            const title = tRef.current(titleKey, { agent: match.agent })
+            const body = tRef.current('gatewayNotifyDoneBody', { project: projectName(match.cwd) })
+            notifyAndroidCodeDone(title, body)
+            if (!document.hidden) {
+              showToast({
+                key: titleKey,
+                params: { agent: match.agent },
+                ...(failed ? { type: 'error' as const } : {}),
+              })
+            }
+          }
+          return current.map((item) =>
+            item.sessionId === message.sessionId ? { ...item, running: false } : item,
+          )
+        })
+      }
+      return
+    }
+    if (message.type === 'git/status/result') {
+      if (gitOperation.current?.kind !== 'status') { return }
+      gitOperation.current = null
+      setGitBranch(message.branch)
+      setGitFiles(message.files)
+      setGitLoading(false)
+      setGitError('')
+      return
+    }
+    if (message.type === 'git/diff/result') {
+      if (gitOperation.current?.kind !== 'diff') { return }
+      gitOperation.current = null
+      setGitDiffPath(message.path)
+      setGitDiff(message.diff)
+      setGitDiffTruncated(message.truncated)
+      setGitLoading(false)
+      setGitError('')
+      return
+    }
+    if (message.type === 'session/event') {
+      applySessionEvent(message.event)
+    } else if (message.type === 'session/prompt/result') {
+      setRunning(message.accepted)
+      if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayPromptRejected')) }
+    } else if (message.type === 'session/abort/result') {
+      setAborting(false)
+      setRunning(false)
+      setNotice(message.accepted ? tRef.current('gatewayAborted') : '')
+      if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayAbortRejected')) }
     }
   }), [])
 
@@ -730,6 +868,89 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     loadWorkspace('.')
   }
 
+  const loadGitStatus = () => {
+    if (!sessionId) { return }
+    gitOperation.current = { kind: 'status' }
+    setGitLoading(true)
+    setGitError('')
+    try {
+      sendGatewayCommand({ type: 'git/status', sessionId })
+    } catch (cause) {
+      gitOperation.current = null
+      setGitLoading(false)
+      setGitError(nativeError(cause))
+    }
+  }
+
+  const openChanges = () => {
+    setChatView('changes')
+    setGitDiff('')
+    setGitDiffPath('')
+    setGitDiffTruncated(false)
+    loadGitStatus()
+  }
+
+  const loadGitDiff = (path: string) => {
+    if (!sessionId) { return }
+    gitOperation.current = { kind: 'diff', path }
+    setGitLoading(true)
+    setGitError('')
+    try {
+      sendGatewayCommand({ type: 'git/diff', sessionId, path })
+    } catch (cause) {
+      gitOperation.current = null
+      setGitLoading(false)
+      setGitError(nativeError(cause))
+    }
+  }
+
+  const parkCurrentSession = () => {
+    if (sessionRef.current) {
+      const snapshot: LiveSessionRecord = {
+        sessionId: sessionRef.current,
+        agent: agentRef.current,
+        cwd: cwdRef.current,
+        entries: entriesRef.current,
+        running: runningRef.current,
+        notice: noticeRef.current,
+      }
+      setLiveSessions((current) => [
+        ...current.filter((item) => item.sessionId !== snapshot.sessionId),
+        snapshot,
+      ])
+    }
+    sessionRef.current = ''
+    activeAssistant.current = ''
+    activeMessage.current = ''
+    setSessionId('')
+    setRunning(false)
+    setAborting(false)
+    setError('')
+    setNotice('')
+    resetWorkspace()
+    setSelectionView('new')
+    setPhase('selection')
+  }
+
+  const attachLiveSession = (record: LiveSessionRecord) => {
+    sessionRef.current = record.sessionId
+    agentRef.current = record.agent
+    cwdRef.current = record.cwd
+    activeAssistant.current = ''
+    activeMessage.current = ''
+    setSessionId(record.sessionId)
+    setAgentId(record.agent)
+    setCwd(record.cwd)
+    setEntries(record.entries)
+    setRunning(record.running)
+    setAborting(false)
+    setNotice(record.notice)
+    setError('')
+    resetWorkspace()
+    stickToBottom.current = true
+    setPhase('chat')
+  }
+
   const readWorkspace = (path: string) => {
     if (!sessionId) { return }
     workspaceOperation.current = { kind: 'read', path }
@@ -808,6 +1029,21 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     }
   }
 
+  const liveSessionsBar = liveSessions.length > 0 ? (
+    <div className={styles.liveBar} data-testid="gateway-live-sessions">
+      <span className={styles.liveBarLabel}>{t('gatewayLiveSessions')}</span>
+      <div className={styles.liveChips}>
+        {liveSessions.map((item) => (
+          <button key={item.sessionId} type="button" className={styles.liveChip}
+            onClick={() => attachLiveSession(item)}>
+            <span className={clsx(styles.liveDot, item.running && styles.liveDotRunning)} aria-hidden="true" />
+            <span>{item.agent} · {projectName(item.cwd)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null
+
   const viewTabs = (
     <div className={styles.viewSwitch} aria-label={t('gatewaySessionView')}>
       <Button size="s" variant={selectionView === 'new' ? 'primary' : 'outlined'}
@@ -845,12 +1081,24 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           <div className={styles.controls}>
             {running ? <Button variant="dangerOutlined" size="s" disabled={aborting || phase === 'disposing'}
               onClick={abort}>{aborting ? t('gatewayAborting') : t('gatewayAbort')}</Button> : null}
+            <Button variant={chatView === 'changes' ? 'primary' : 'outlined'} size="s"
+              data-testid="gateway-changes-btn"
+              disabled={!sessionId || phase === 'disposing'}
+              onClick={chatView === 'changes' ? () => setChatView('conversation') : openChanges}>
+              {chatView === 'changes' ? t('gatewayBackToChat') : t('gatewayChanges')}
+            </Button>
             <Button variant={chatView === 'files' ? 'primary' : 'outlined'} size="s"
               disabled={!sessionId || phase === 'disposing'}
               onClick={chatView === 'files' ? () => setChatView('conversation') : openWorkspace}>
               <IconFilesTab14 />
               {chatView === 'files' ? t('gatewayBackToChat') : t('gatewayProjectFiles')}
             </Button>
+            {sessionId ? (
+              <Button variant="outlined" size="s" data-testid="gateway-switch-session"
+                disabled={phase === 'disposing'} onClick={parkCurrentSession}>
+                {t('gatewaySwitchSession')}
+              </Button>
+            ) : null}
             <Button variant="outlined" size="s" disabled={phase === 'disposing'}
               onClick={sessionId ? dispose : showNew}>
               {!sessionId ? t('gatewayBackToNew') : phase === 'disposing'
@@ -866,7 +1114,80 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             </Button>
           </div>
         ) : null}
-        {chatView === 'files' ? (
+        {chatView === 'changes' ? (
+          <section className={styles.workspace} aria-label={t('gatewayChanges')} data-testid="git-changes-panel">
+            <div className={styles.workspaceHeader}>
+              <div className={styles.workspaceLocation}>
+                <strong>{t('gatewayChanges')}</strong>
+                {gitBranch ? <span className={styles.diffBranch}>{gitBranch}</span> : null}
+              </div>
+              <Button variant="outlined" size="s" disabled={gitLoading} onClick={loadGitStatus}>
+                {t('gatewayRefresh')}
+              </Button>
+            </div>
+            {gitError ? <p className={`${styles.error} ${styles.workspaceError}`} role="alert">{gitError}</p> : null}
+            {gitLoading ? <p className={styles.workspaceStatus} role="status">{t('gatewayChangesLoading')}</p> : null}
+            {!gitLoading && !gitError && gitFiles.length === 0 ? (
+              <p className={styles.workspaceStatus}>{t('gatewayChangesClean')}</p>
+            ) : null}
+            {gitFiles.length > 0 ? (
+              <div className={styles.workspaceList}>
+                {gitFiles.map((file) => (
+                  <button key={file.path} type="button" className={styles.workspaceEntry}
+                    disabled={gitLoading} onClick={() => loadGitDiff(file.path)}>
+                    <span className={clsx(
+                      styles.diffBadge,
+                      file.status === 'M' && styles.diffBadgeM,
+                      (file.status === 'A' || file.status === '?') && styles.diffBadgeA,
+                      file.status === 'D' && styles.diffBadgeD,
+                      file.status === 'R' && styles.diffBadgeR,
+                    )}>{file.status}</span>
+                    <span className={styles.workspaceEntryName}>
+                      <strong>{file.path}</strong>
+                    </span>
+                    <span className={styles.workspaceEntryEnd}><IconChevronRightOutline14 /></span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {gitDiffPath ? (
+              <section className={styles.workspacePreview} aria-label={gitDiffPath} data-testid="git-diff-preview">
+                <div className={styles.workspacePreviewHeader}>
+                  <div className={styles.workspacePreviewMeta}>
+                    <strong>{gitDiffPath}</strong>
+                    {gitDiffTruncated ? <span className={styles.historyMeta}>{t('gatewayDiffTruncated')}</span> : null}
+                  </div>
+                  <div className={styles.workspacePreviewActions}>
+                    {gitDiff ? (
+                      <Button variant="outlined" size="s" onClick={() => copyText(`diff:${gitDiffPath}`, gitDiff)}>
+                        {copiedId === `diff:${gitDiffPath}` ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
+                        {copiedId === `diff:${gitDiffPath}` ? t('gatewayCopied') : t('gatewayCopy')}
+                      </Button>
+                    ) : null}
+                    <button type="button" className={styles.iconActionBtn}
+                      aria-label={t('gatewayClosePreview')} title={t('gatewayClosePreview')}
+                      onClick={() => { setGitDiffPath(''); setGitDiff('') }}>
+                      <IconCloseOutline16 />
+                    </button>
+                  </div>
+                </div>
+                {gitDiff.trim() ? (
+                  <div className={styles.diffViewer}>
+                    {gitDiff.split('\n').map((line, index) => (
+                      <div key={index} className={clsx(
+                        styles.diffLine,
+                        line.startsWith('+') && !line.startsWith('+++') && styles.diffAdd,
+                        line.startsWith('-') && !line.startsWith('---') && styles.diffDel,
+                        line.startsWith('@@') && styles.diffHunk,
+                        (line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('---') || line.startsWith('+++')) && styles.diffMeta,
+                      )}>{line || ' '}</div>
+                    ))}
+                  </div>
+                ) : <p className={styles.workspaceStatus}>{t('gatewayDiffEmpty')}</p>}
+              </section>
+            ) : null}
+          </section>
+        ) : chatView === 'files' ? (
           <section className={styles.workspace} aria-label={t('gatewayProjectFiles')}
             data-testid="workspace-browser">
             <div className={styles.workspaceHeader}>
@@ -1033,6 +1354,19 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                   if (scroll) { scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' }) }
                 }}>↓</Button> : null}
             </div>
+            {phase === 'chat' && !running && !draft.trim() ? (
+              <div className={styles.quickChips}>
+                {(['gatewayQuickStatus', 'gatewayQuickSummary', 'gatewayQuickTests', 'gatewayQuickFix'] as const).map((key) => (
+                  <button key={key} type="button" className={styles.quickChip}
+                    onClick={() => {
+                      setDraft(t(key))
+                      promptRef.current?.focus()
+                    }}>
+                    {t(key)}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <form className={styles.composer} onSubmit={(event) => {
               event.preventDefault()
               send()
@@ -1060,6 +1394,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     return (
       <div className={styles.selectionShell}>
         <div className={styles.selection}>
+          {liveSessionsBar}
           {viewTabs}
           <div className={styles.selectionHeader}>
             <h3>{t('gatewayHistory')}</h3>
@@ -1115,6 +1450,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         event.preventDefault()
         if (phase === 'selection') { load() }
       }}>
+        {liveSessionsBar}
         {viewTabs}
         <div className={styles.selectionHeader}>
           <h3>{t('gatewayHarnessTitle')}</h3>

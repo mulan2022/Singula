@@ -63,4 +63,10 @@ final class CodeHostBridge {
         MainActivity activity = owner.activity();
         if (activity != null) activity.codeHide();
     }
+
+    @JavascriptInterface
+    public void notifyCodeDone(String title, String body) {
+        MainActivity activity = owner.activity();
+        if (activity != null) activity.codeNotifyDone(title, body);
+    }
 }

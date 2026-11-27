@@ -2,6 +2,10 @@ package local.deepseek.chat;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
@@ -36,6 +40,8 @@ public final class MainActivity extends Activity {
     private static final int SAVE_FILE = 3;
     private static final int OVERLAY_PERMISSION = 4;
     private static final int FLOATING_MICROPHONE = 5;
+    private static final String CODE_NOTIFY_CHANNEL = "code_tasks";
+    private static final int CODE_NOTIFY_ID = 1843;
 
     final LocalFiles localFiles = new LocalFiles();
     private ChatWebView chat;
@@ -212,6 +218,37 @@ public final class MainActivity extends Activity {
             codeVisible = false;
             if (codeView != null) codeView.view.setVisibility(WebView.GONE);
         });
+    }
+
+    void codeNotifyDone(String title, String body) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        String safeTitle = title == null || title.trim().isEmpty() ? "Singula Code" : title.trim();
+        String safeBody = body == null ? "" : body.trim();
+        if (safeTitle.length() > 120) safeTitle = safeTitle.substring(0, 120);
+        if (safeBody.length() > 400) safeBody = safeBody.substring(0, 400);
+        NotificationChannel channel = new NotificationChannel(
+                CODE_NOTIFY_CHANNEL, "Singula Code", NotificationManager.IMPORTANCE_HIGH);
+        channel.enableVibration(true);
+        manager.createNotificationChannel(channel);
+        Intent open = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pending = PendingIntent.getActivity(this, CODE_NOTIFY_ID, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder builder = new Notification.Builder(this, CODE_NOTIFY_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new Notification.BigTextStyle().bigText(safeBody))
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(pending)
+                .setAutoCancel(true);
+        manager.notify(CODE_NOTIFY_ID, builder.build());
     }
 
     private void notifyCodeState(String json) {

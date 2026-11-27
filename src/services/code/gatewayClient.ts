@@ -46,9 +46,23 @@ export type GatewayWorkspaceFile = {
   base64?: string
 }
 
+export type GatewayGitFile = {
+  path: string
+  status: 'M' | 'A' | 'D' | 'R' | '?' | 'U'
+  staged: boolean
+}
+
+export type GatewayActiveSession = {
+  sessionId: string
+  agent: string
+  cwd: string
+  nativeSessionId?: string
+}
+
 export type GatewayMessage =
   | { type: 'agents/list/result'; agents: GatewayAgent[] }
   | { type: 'sessions/list/result'; agent: string; sessions: GatewaySessionSummary[] }
+  | { type: 'sessions/active/result'; sessions: GatewayActiveSession[] }
   | { type: 'session/created'; sessionId: string; nativeSessionId?: string }
   | { type: 'session/history/result'; agent: string; nativeSessionId: string; entries: GatewayHistoryEntry[] }
   | { type: 'session/prompt/result'; sessionId: string; accepted: boolean; status: string; code?: string; message?: string }
@@ -58,12 +72,15 @@ export type GatewayMessage =
   | { type: 'workspace/list/result'; entries: GatewayWorkspaceEntry[] }
   | ({ type: 'workspace/read/result' } & GatewayWorkspaceFile)
   | { type: 'workspace/write/result'; relativePath: string; name: string; mime: string; size: number }
+  | { type: 'git/status/result'; sessionId: string; branch: string; files: GatewayGitFile[]; truncated: boolean }
+  | { type: 'git/diff/result'; sessionId: string; path: string; diff: string; truncated: boolean }
   | { type: 'error'; code: string; message: string }
   | { type: 'gateway/close'; code?: number; reason?: string; message?: string }
 
 export type GatewayCommand =
   | { type: 'agents/list' }
   | { type: 'sessions/list'; agent: string }
+  | { type: 'sessions/active' }
   | { type: 'session/create'; agent: string; cwd: string; model?: string; resume?: string }
   | { type: 'session/history'; agent: string; nativeSessionId: string }
   | { type: 'session/prompt'; sessionId: string; text: string }
@@ -72,6 +89,8 @@ export type GatewayCommand =
   | { type: 'workspace/list'; sessionId: string; path: string }
   | { type: 'workspace/read'; sessionId: string; path: string }
   | { type: 'workspace/write'; sessionId: string; path: string; base64: string }
+  | { type: 'git/status'; sessionId: string }
+  | { type: 'git/diff'; sessionId: string; path?: string }
 
 let relayPairing: RelayPairing | null = null
 let relayOffer = ''
@@ -326,6 +345,23 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         size: value.size,
       }
     }
+    if (type === 'sessions/active/result') {
+      if (!Array.isArray(value.sessions)) { return null }
+      const sessions = value.sessions.flatMap((session): GatewayActiveSession[] => {
+        if (!session || typeof session !== 'object' || Array.isArray(session)) { return [] }
+        const record = session as Record<string, unknown>
+        if (typeof record.sessionId !== 'string' || typeof record.agent !== 'string' || typeof record.cwd !== 'string') {
+          return []
+        }
+        return [{
+          sessionId: record.sessionId,
+          agent: record.agent,
+          cwd: record.cwd,
+          nativeSessionId: typeof record.nativeSessionId === 'string' ? record.nativeSessionId : undefined,
+        }]
+      })
+      return { type, sessions }
+    }
     if (type === 'error') {
       return typeof value.code === 'string' && typeof value.message === 'string'
         ? { type, code: value.code, message: value.message } : null
@@ -359,6 +395,22 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     if (type === 'session/event' && value.event && typeof value.event === 'object' &&
       !Array.isArray(value.event) && typeof (value.event as Record<string, unknown>).kind === 'string') {
       return { type, sessionId, event: value.event as GatewaySessionEvent }
+    }
+    if (type === 'git/status/result' && typeof value.branch === 'string' && Array.isArray(value.files)) {
+      const files = value.files.flatMap((item): GatewayGitFile[] => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) { return [] }
+        const record = item as Record<string, unknown>
+        const status = record.status
+        if (typeof record.path !== 'string' ||
+          (status !== 'M' && status !== 'A' && status !== 'D' && status !== 'R' && status !== '?' && status !== 'U')) {
+          return []
+        }
+        return [{ path: record.path, status, staged: record.staged === true }]
+      })
+      return { type, sessionId, branch: value.branch, files, truncated: value.truncated === true }
+    }
+    if (type === 'git/diff/result' && typeof value.path === 'string' && typeof value.diff === 'string') {
+      return { type, sessionId, path: value.path, diff: value.diff, truncated: value.truncated === true }
     }
     return null
   } catch {

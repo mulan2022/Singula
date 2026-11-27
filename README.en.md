@@ -1,65 +1,53 @@
-# Local DeepSeek
+# Singula
 
-## [⬇️ Download the Android APK](https://github.com/mulan2022/local-deepseek/releases/latest/download/DeepSeek-Local-Chat.apk)
+**Local-first all-in-one AI assistant for Android & Web** · **v0.2.0 · Android 8.0+** · [Changelog](CHANGELOG.md) · [简体中文](README.md)
 
-**v0.1.12 · Android 8.0 or later** · [This release](https://github.com/mulan2022/local-deepseek/releases/tag/v0.1.12) · [Changelog](CHANGELOG.md) · [简体中文](README.md)
+Singula is a local-first AI client with no required application backend, available as an Android app and a static web app. It combines **multi-model chat**, **folder-isolated cross-chat memory**, **native Android phone tools (floating orb, offline OCR, Heartbeat wakeups)**, a **remote coding workspace (Codex, Claude Code, Kimi, Antigravity)**, and a **real-time WebGL Gargantua cosmic interface**.
 
-A community-maintained Android and static web client based on [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo). No application backend is required. Conversations, attachments, and memory are stored on the current device. Bring your own API keys for DeepSeek, Kimi, Claude, OpenAI, Gemini, GLM, Qwen, or a custom compatible API.
+Conversations, attachments, favorites, and memory stay on your device, connecting directly to your chosen model providers using your own API keys. Remote coding connects to your computer through **Singula Gateway** over an end-to-end encrypted Relay or SSH.
 
-Chat, attachments, voice, Dream, compaction, and screen analysis send required content to the corresponding API providers and may incur charges. Switching providers sends the context needed for subsequent requests to the new provider. Local storage does not mean local model inference.
+> Note: Chat, attachments, speech, Dream consolidation, compaction, and image analysis send required content to your configured API providers and may incur charges. Local storage does not mean local LLM inference.
 
-## What's new in v0.1.12
+## Highlights in v0.2.0
 
-- Fix a blank chat screen after closing API settings on WebViews without dynamic viewport unit support.
-- Configure and switch models; fetch model lists or enter model IDs. Search local titles and message snippets, then jump to a matching message.
-- Use a compact floating chat window on Android, preview captured screens, and request delayed screenshots. Fix screen capture dimensions and image tool results alongside DeepSeek search.
-- Let the AI schedule its next Heartbeat in seconds, at a clock time, or on a repeating schedule. Wakeups continue the same conversation with its context, memory, and enabled tools.
-- Display API token usage and compact conversations manually with confirmation or automatically at 200K, 967K, or a custom threshold. Original user messages and local history are preserved.
-- Share tools between ordinary chats and Heartbeat when memory is enabled. Treat recalled messages as historical material; after compaction, keep recall tools without reinjecting the original memory context.
+- **Real-time WebGL Gargantua Home & UI Settings**: Pitch-black cosmic welcome screen powered by a Schwarzschild gravitational-lensing fragment shader with smooth spacecraft-flyby camera interaction. Customize 6 cosmic presets, custom colors (Primary / Highlight / Rim Glow), spin speed, tilt, glow, and scale under **Settings → UI Settings**.
+- **Remote Coding Workspace (Code + Singula Gateway)**:
+  - Drive **Codex, Claude Code, Kimi, and Antigravity** running on your computer over **Singula Relay (E2EE, no public IP needed)** or **SSH**.
+  - Includes native session history & search, workspace file browsing/preview/upload, **live Git Diff review**, **multi-session switching**, quick-prompt chips, and **Android heads-up completion notifications**.
+- **Multi-Model Local-First Chat**: Supports DeepSeek, Claude, OpenAI, Gemini, Kimi, GLM, Qwen, and custom OpenAI-compatible APIs with streaming, branching, Markdown, syntax highlighting, KaTeX, Mermaid, local search, favorites, token accounting, and manual/automatic compaction.
+- **Cross-Chat Memory & Folder Isolation**: Pinned memory, sections, observations, entities, BM25 recent recall, nightly Dream consolidation, and cross-folder conversation moving.
+- **Native Android Phone Tools**: Floating chat orb, offline ML Kit OCR screen observation, AI-scheduled Heartbeat wakeups, and system shortcuts.
 
-See the [changelog](CHANGELOG.md) for details.
+## Getting Started
 
-## Getting started
+1. Install `Singula-0.2.0.apk` (Android 8.0 / API 26+; same-key builds update in place without losing local data).
+2. Open **Settings → Models & API** to configure your API keys, and **Settings → UI Settings** to customize the cosmic theme.
+3. Enable memory under **Settings → Chat memory** and Android capabilities under **Settings → Phone tools**.
+4. For remote coding, run `npm start` and `npm run pair` inside `gateway/` on your computer, then paste the `sgr1.` pairing code into **Code → Singula Relay** on your phone.
 
-1. Install the APK. Update an existing version signed with the same key in place, without uninstalling.
-2. Open **Settings → Models & API**, configure your provider and key, and choose a model. The DeepSeek key can also be entered in **Data** settings.
-3. Select **Import chat history** and choose a ZIP exported by DeepSeek. Successful import replaces local conversations and attachments.
-4. Manage memory from the sidebar and enable Android capabilities individually under **Settings → Phone tools**.
+## Run Locally & Build
 
-The APK requires Android 8.0 / API 26 or later. Keep the system WebView updated; actual behavior also depends on permissions and device background policies.
-
-## Features and limitations
-
-Streaming, prompt edits and resends, regeneration, message branches, Markdown, code highlighting, math, and Mermaid are supported. DeepSeek Flash uses dedicated web search and attachment APIs; other capabilities depend on each provider.
-
-Memory includes pinned instructions, sections, observations, entities, and Dream. The first Dream after importing history lets you select up to 10 conversations. Nightly Dream requires the app to remain running and online. Existing conversations keep their memory injection snapshot; provider cache hits still depend on provider policy.
-
-Compaction runs a separate summary request. User messages are joined by code using `////`; subsequent requests use the summary, user messages, and new turns, with tools available for recall. Original local history stays readable. Token displays use API-reported usage; cumulative usage differs from the latest request's context size.
-
-Optional Android phone tools:
-
-- Screen capture requires Android screen-sharing consent. Screenshots can be delayed by 0–60 seconds and previewed locally. Image-capable models receive images; other models require a DeepSeek key for Flash to describe the screen.
-- Shortcuts open URLs, maps, dialer, SMS, email, alarms, calendar, and the share sheet. Users complete calls, sending, and saving in the system UI.
-- Heartbeat supports one-off delays, one-off clock times, intervals, daily schedules, and cancellation, starting at one second. Wakeups continue the original conversation. Android scheduling, connectivity, and battery policies may delay background execution.
-- Floating chat requires overlay permission and preserves the same conversation when moved or expanded.
-
-Web builds expose the same switches and schedule settings; screen sharing, shortcuts, overlays, and background wakeups execute in the Android client. Protected screen content may be unavailable.
-
-ZIP exports include conversations and locally available image originals. API keys, settings, memory, and original non-image attachments need separate backup. See the [archive format](src/services/chat/history/README.md).
-
-## Run locally
-
-Requires Node.js 22.12+ and pnpm.
+Requires Node.js 22.12+ (Node.js 24+ for Gateway) and pnpm:
 
 ```sh
-git clone https://github.com/mulan2022/local-deepseek.git
-cd local-deepseek
 pnpm install
 pnpm dev
 ```
 
-Open [http://localhost:8090](http://localhost:8090). Use `pnpm build` to build `dist/`, `pnpm type` for type checks, and `pnpm lint` for linting. Browser access to external APIs depends on their CORS policies. Browser and Android installations store data separately.
+Open [http://localhost:8090](http://localhost:8090). Use `pnpm build` for `dist/`, `pnpm type` for TypeScript checks, and `pnpm lint` for linting.
 
-See the [Android build instructions](README.md#本地运行网页版) for Windows. Output: `build/DeepSeek-Local-Chat.apk`. Reuse your signing key for in-place updates; signing keys are not published.
+On Windows, build the Android APK with JDK 21, Android SDK Platform 35, and Android SDK Build Tools:
 
-Memory and Dream prompts are adapted from the user-provided DSH plugin. The blue whale illustration was generated with AI for this project. This project is unaffiliated with DeepSeek. See the [MIT license](LICENSE).
+```powershell
+./scripts/build-android.ps1 -Jdk 'C:/path/to/jdk' -BuildTools 'C:/path/to/build-tools' -AndroidJar 'C:/path/to/android-35/android.jar'
+```
+
+Output: `build/Singula-0.2.0.apk`.
+
+## Credits, References & License
+
+- Originally evolved from [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo); unaffiliated with DeepSeek.
+- End-to-end encrypted relay transport powered by [Paseo Relay](https://github.com/getpaseo/paseo) (Apache-2.0).
+- Remote coding workflow UX (Git diff review, multi-session switching, completion alerts) inspired by [T3 Code](https://github.com/pingdotgg/t3code).
+- Real-time WebGL Gargantua shader references Schwarzschild null-geodesic raymarching approaches from [rinDBeans/gargantua](https://github.com/rinDBeans/gargantua) and [Gargantua-Web-Based-Graphics-Engine](https://github.com/borhanihesam10-beep/Gargantua-Web-Based-Graphics-Engine).
+- See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled Android/Java/OCR notices and [LICENSE](LICENSE) for the MIT License.

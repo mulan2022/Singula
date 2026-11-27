@@ -126,9 +126,11 @@ export const applyCosmosAppearance = (appearance = useCosmosAppearance.getState(
   body.style.setProperty('--bh-highlight-rgb', rgbCss(hRgb))
   body.style.setProperty('--bh-accent-rgb', rgbCss(aRgb))
   body.style.setProperty('--bh-tilt', `${appearance.tilt}deg`)
+  body.style.setProperty('--bh-tilt-scale', Math.max(0.12, Math.cos((appearance.tilt * Math.PI) / 180)).toFixed(3))
   body.style.setProperty('--bh-spin-base', `${(16 / appearance.spinSpeed).toFixed(2)}s`)
   body.style.setProperty('--bh-spin-fast', `${(6.5 / appearance.spinSpeed).toFixed(2)}s`)
   body.style.setProperty('--bh-glow', String(appearance.glow))
+  body.style.setProperty('--bh-glow-opacity', String(clamp(appearance.glow * 0.72, 0.25, 1)))
   body.style.setProperty('--bh-scale', String(appearance.scale))
 
   const isDefaultColors =

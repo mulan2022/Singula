@@ -1,13 +1,11 @@
 declare const styles: {
-  readonly wrap: string
-  readonly trigger: string
-  readonly triggerOpen: string
-  readonly triggerSwatch: string
-  readonly panel: string
-  readonly panelHeader: string
-  readonly closeBtn: string
+  readonly stack: string
+  readonly previewCard: string
+  readonly previewStage: string
+  readonly previewHole: string
   readonly hint: string
-  readonly section: string
+  readonly card: string
+  readonly cardHeader: string
   readonly sectionLabel: string
   readonly presetGrid: string
   readonly presetBtn: string
@@ -18,6 +16,5 @@ declare const styles: {
   readonly sliders: string
   readonly sliderField: string
   readonly sliderHead: string
-  readonly panelFooter: string
 }
 export = styles

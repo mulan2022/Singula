@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_BUFFERED_STDOUT = 16 * 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+const SAFE_SESSION_ID = /^[a-zA-Z0-9._-]+$/;
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -197,7 +200,82 @@ export async function runAntigravityAcp(method, params, {
   }
 }
 
-function mapSession(session) {
+export function normalizeAntigravityCwd(rawCwd, platform = process.platform) {
+  if (typeof rawCwd !== 'string' || rawCwd === '') return '';
+  let decoded = rawCwd;
+  if (decoded.includes('%')) {
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // Keep raw value when percent-encoding is malformed.
+    }
+  }
+  if (platform === 'win32') {
+    const winMatch = decoded.match(/^\/([a-zA-Z]:\/.*)$/);
+    if (winMatch) {
+      return winMatch[1].replace(/\//g, '\\');
+    }
+  }
+  return decoded;
+}
+
+function extractUserRequestText(content) {
+  const match = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+  if (match) return match[1].trim();
+  return content.trim();
+}
+
+export async function readNativeAntigravityTranscript(sessionId, { env = process.env, homeDir = os.homedir() } = {}) {
+  if (typeof sessionId !== 'string' || !SAFE_SESSION_ID.test(sessionId)) return null;
+  const geminiHome = env.GEMINI_HOME?.trim() || path.join(homeDir, '.gemini');
+  const transcriptPath = path.join(geminiHome, 'antigravity', 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  let info;
+  try {
+    info = await stat(transcriptPath);
+  } catch {
+    return null;
+  }
+  if (!info.isFile()) return null;
+
+  const start = Math.max(0, info.size - MAX_TRANSCRIPT_BYTES);
+  const length = info.size - start;
+  const buffer = Buffer.alloc(length);
+  const handle = await open(transcriptPath, 'r');
+  try {
+    await handle.read(buffer, 0, length, start);
+  } finally {
+    await handle.close();
+  }
+
+  let raw = buffer.toString('utf8');
+  if (start > 0) {
+    const firstNewline = raw.indexOf('\n');
+    raw = firstNewline === -1 ? '' : raw.slice(firstNewline + 1);
+  }
+
+  const entries = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let record;
+    try {
+      record = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (record?.type === 'USER_INPUT' && record?.source === 'USER_EXPLICIT' && typeof record.content === 'string') {
+      const text = extractUserRequestText(record.content);
+      if (text) entries.push({ role: 'user', text });
+    } else if (record?.type === 'PLANNER_RESPONSE' && record?.source === 'MODEL' && typeof record.content === 'string') {
+      const text = record.content.trim();
+      if (text) entries.push({ role: 'assistant', text });
+    }
+  }
+  return entries;
+}
+
+function mapSession(session, platform = process.platform) {
   const updatedAt = typeof session.updatedAt === 'string'
     ? Date.parse(session.updatedAt)
     : typeof session.updatedAt === 'number' ? session.updatedAt * 1_000 : Number.NaN;
@@ -205,7 +283,7 @@ function mapSession(session) {
     id: session.sessionId,
     preview: session.title ?? '',
     name: session.title ?? null,
-    cwd: session.cwd ?? '',
+    cwd: normalizeAntigravityCwd(session.cwd ?? '', platform),
     updatedAt: Number.isFinite(updatedAt) ? Math.floor(updatedAt / 1_000) : null,
   };
 }
@@ -224,18 +302,30 @@ function mapEntries(updates) {
 
 export class AntigravityHistory {
   #cwd;
+  #env;
+  #homeDir;
+  #platform;
   #runner;
   #sessionCwds = new Map();
 
-  constructor({ runner = runAntigravityAcp, cwd = process.cwd() } = {}) {
+  constructor({
+    runner = runAntigravityAcp,
+    cwd = process.cwd(),
+    env = process.env,
+    homeDir = os.homedir(),
+    platform = process.platform,
+  } = {}) {
     this.#runner = runner;
     this.#cwd = cwd;
+    this.#env = env;
+    this.#homeDir = homeDir;
+    this.#platform = platform;
   }
 
   async listThreads(limit = 100) {
     const result = await this.#runner('session/list', {});
     if (!Array.isArray(result?.sessions)) throw new Error('Antigravity returned an invalid session list.');
-    const sessions = result.sessions.slice(0, limit).map(mapSession);
+    const sessions = result.sessions.slice(0, limit).map((session) => mapSession(session, this.#platform));
     for (const session of sessions) {
       if (typeof session.cwd === 'string' && session.cwd !== '') this.#sessionCwds.set(session.id, session.cwd);
     }
@@ -243,6 +333,13 @@ export class AntigravityHistory {
   }
 
   async readThread(nativeSessionId) {
+    const nativeEntries = await readNativeAntigravityTranscript(nativeSessionId, {
+      env: this.#env,
+      homeDir: this.#homeDir,
+    });
+    if (nativeEntries !== null) {
+      return nativeEntries;
+    }
     const updates = [];
     await this.#runner('session/load', {
       sessionId: nativeSessionId,

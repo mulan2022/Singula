@@ -358,6 +358,7 @@
     max-width: none;
     height: calc(100% - 64px);
     max-height: 800px;
+    padding: 16px 16px 18px;
     border-radius: 24px 24px 0 0;
   }
 
@@ -368,17 +369,20 @@
   .navigation {
     flex-direction: row;
     width: auto;
-    margin: 6px -4px;
+    margin: 4px -4px 0;
     padding: 4px 0;
     overflow-x: auto;
+    scrollbar-width: none;
   }
 
   .navItem {
-    flex: 1 0 auto;
+    flex: 0 0 auto;
     justify-content: center;
     width: auto;
-    min-width: 108px;
+    min-width: auto;
+    min-height: 36px;
     margin: 0;
+    padding: 7px 12px;
     white-space: nowrap;
 
     &:first-child {
@@ -391,9 +395,19 @@
   }
 
   .content {
-    padding-top: 24px;
-    padding-left: 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    margin-right: 0;
+    padding: 12px 0 env(safe-area-inset-bottom);
+  }
+
+  .themeOptions {
+    gap: 8px;
+  }
+
+  .themeOption {
+    min-width: 0;
+    height: 74px;
+    padding: 14px 10px;
+    font-size: 13px;
   }
 
   .text {

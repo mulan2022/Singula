@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   AntigravityHistory,
   antigravityHistoryArgs,
+  normalizeAntigravityCwd,
   resolveAntigravityCommand,
 } from '../src/antigravity-history.js';
 
@@ -77,4 +81,53 @@ test('AntigravityHistory lists sessions and replays text updates via ACP', async
     method: 'session/load',
     params: { sessionId: 'agy-1', cwd: '/workspace/singula', mcpServers: [] },
   });
+});
+
+test('normalizeAntigravityCwd decodes Windows file-URI paths cleanly', () => {
+  assert.equal(normalizeAntigravityCwd('/d%3A/demo/%E6%89%8B%E6%9C%BA', 'win32'), 'd:\\demo\\手机');
+  assert.equal(normalizeAntigravityCwd('/workspace/singula', 'linux'), '/workspace/singula');
+});
+
+test('AntigravityHistory reads native transcript.jsonl before falling back to ACP session/load', async () => {
+  const tempHome = await mkdtemp(path.join(os.tmpdir(), 'agy-hist-'));
+  try {
+    const logsDir = path.join(tempHome, '.gemini', 'antigravity', 'brain', 'conv-123', '.system_generated', 'logs');
+    await mkdir(logsDir, { recursive: true });
+    await writeFile(path.join(logsDir, 'transcript.jsonl'), [
+      JSON.stringify({
+        type: 'USER_INPUT',
+        source: 'USER_EXPLICIT',
+        content: '<USER_REQUEST>\n帮我看看黑洞\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+      }),
+      JSON.stringify({
+        type: 'GENERIC',
+        source: 'MODEL',
+        content: 'tool output ignored',
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        content: '好的，马上帮你看看！',
+      }),
+      '{"incomplete": true',
+    ].join('\n'), 'utf8');
+
+    let runnerCalled = false;
+    const history = new AntigravityHistory({
+      homeDir: tempHome,
+      env: {},
+      runner: async () => {
+        runnerCalled = true;
+        throw new Error('Should not call ACP when native transcript exists');
+      },
+    });
+    const entries = await history.readThread('conv-123');
+    assert.equal(runnerCalled, false);
+    assert.deepEqual(entries, [
+      { role: 'user', text: '帮我看看黑洞' },
+      { role: 'assistant', text: '好的，马上帮你看看！' },
+    ]);
+  } finally {
+    await rm(tempHome, { recursive: true, force: true });
+  }
 });

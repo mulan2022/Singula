@@ -4,6 +4,7 @@ import { defaultRuntimes } from '@botiverse/oar';
 import { AntigravityHistory } from './antigravity-history.js';
 import { ClaudeHistory } from './claude-history.js';
 import { CodexHistory } from './codex-history.js';
+import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
 import { listWorkspace, readWorkspace, writeWorkspace, WorkspaceError } from './workspace.js';
 
@@ -223,6 +224,9 @@ export class Gateway {
       case 'sessions/list':
         await this.#listSessions(client, message);
         break;
+      case 'sessions/active':
+        this.#listActiveSessions(client);
+        break;
       case 'session/history':
         await this.#sessionHistory(client, message);
         break;
@@ -246,6 +250,12 @@ export class Gateway {
         break;
       case 'workspace/write':
         await this.#workspaceWrite(client, message);
+        break;
+      case 'git/status':
+        await this.#gitStatus(client, message);
+        break;
+      case 'git/diff':
+        await this.#gitDiff(client, message);
         break;
       default:
         fail('unknown_type', 'Unknown message type.');
@@ -340,6 +350,18 @@ export class Gateway {
     this.#send(client, { type: 'sessions/list/result', agent, sessions });
   }
 
+  #listActiveSessions(client) {
+    const sessions = [...this.#sessions.values()]
+      .filter((record) => !record.disposing)
+      .map((record) => ({
+        sessionId: record.sessionId,
+        agent: record.agent,
+        cwd: record.cwd,
+        nativeSessionId: record.nativeSessionId,
+      }));
+    this.#send(client, { type: 'sessions/active/result', sessions });
+  }
+
   async #sessionHistory(client, message) {
     const agent = selectedAgent(message.agent, DEFAULT_AGENT);
     const nativeSessionId = optionalString(message.nativeSessionId, 'nativeSessionId');
@@ -396,6 +418,22 @@ export class Gateway {
           });
         } catch (forkError) {
           throw sessionCreateError(forkError, agent);
+        }
+      } else if (
+        agent === 'antigravity'
+        && resume !== undefined
+        && /resumes it only there|session not found|not found/iu.test(error?.message ?? '')
+      ) {
+        // Antigravity IDE sessions on Windows report URI-encoded cwds that OAR's resume-cwd check
+        // rejects, and IDE-owned sessions cannot be loaded by a separate ACP worker. Fall back to a
+        // fresh Antigravity session in the same workspace while keeping the replayed history.
+        try {
+          session = await runtime.session(installation, {
+            cwd: workspaceRoot,
+            ...(model === undefined ? {} : { model }),
+          });
+        } catch (fallbackError) {
+          throw sessionCreateError(fallbackError, agent);
         }
       } else {
         throw sessionCreateError(error, agent);
@@ -467,6 +505,26 @@ export class Gateway {
     const result = await writeWorkspace(record.cwd, message.path, message.base64);
     this.#send(client, {
       type: 'workspace/write/result',
+      sessionId: record.sessionId,
+      ...result,
+    });
+  }
+
+  async #gitStatus(client, message) {
+    const record = this.#session(message.sessionId);
+    const result = await getGitStatus(record.cwd);
+    this.#send(client, {
+      type: 'git/status/result',
+      sessionId: record.sessionId,
+      ...result,
+    });
+  }
+
+  async #gitDiff(client, message) {
+    const record = this.#session(message.sessionId);
+    const result = await getGitDiff(record.cwd, message.path);
+    this.#send(client, {
+      type: 'git/diff/result',
       sessionId: record.sessionId,
       ...result,
     });

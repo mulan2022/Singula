@@ -12,7 +12,6 @@ import {
   moveSessionToFolder, newChat, removeSession, selectSession, useChatStore,
 } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
-import { BrandMark } from '../base/BrandMark.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
@@ -120,10 +119,11 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.brandArea} data-testid="sider-brand">
         <div className={styles.top}>
-          <div className={styles.brand}>
-            <BrandMark className={styles.brandMark} />
-            <div className={styles.appName}>{t('appName')}</div>
-          </div>
+          <AppSectionToggle
+            idPrefix={mobile ? 'mobile-sider-' : ''}
+            className={styles.sectionToggle}
+            onChange={mobile ? closeMobileSider : undefined}
+          />
           <IconButton
             size="m"
             icon={<IconPanelLeftOutline16 />}
@@ -132,11 +132,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             onClick={() => (mobile ? closeMobileSider() : setSiderCollapsed(true))}
           />
         </div>
-        <AppSectionToggle
-          idPrefix={mobile ? 'mobile-sider-' : ''}
-          className={styles.sectionToggle}
-          onChange={mobile ? closeMobileSider : undefined}
-        />
       </div>
       <FolderSwitcher />
       <button

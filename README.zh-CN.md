@@ -1,3 +1,3 @@
-# Local DeepSeek
+# Singula
 
-[阅读简体中文 README](README.md) · [Android APK 下载](https://github.com/mulan2022/local-deepseek/releases/latest/download/DeepSeek-Local-Chat.apk)
+[阅读简体中文 README](README.md) · [English README](README.en.md) · [更新日志](CHANGELOG.md)

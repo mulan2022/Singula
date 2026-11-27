@@ -82,5 +82,23 @@ declare const classes: {
   readonly iconActionBtn: string
   readonly workspaceText: string
   readonly workspaceImage: string
+  readonly liveBar: string
+  readonly liveBarLabel: string
+  readonly liveChips: string
+  readonly liveChip: string
+  readonly quickChips: string
+  readonly quickChip: string
+  readonly diffBranch: string
+  readonly diffBadge: string
+  readonly diffBadgeM: string
+  readonly diffBadgeA: string
+  readonly diffBadgeD: string
+  readonly diffBadgeR: string
+  readonly diffViewer: string
+  readonly diffLine: string
+  readonly diffAdd: string
+  readonly diffDel: string
+  readonly diffHunk: string
+  readonly diffMeta: string
 }
 export = classes

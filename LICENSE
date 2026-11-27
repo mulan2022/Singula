@@ -1,7 +1,7 @@
 MIT License
 
 Copyright (c) 2026 DeepSeek
-Copyright (c) 2026 mulan2022 (adapted chat memory prompts, recall and BM25)
+Copyright (c) 2026 mulan2022 (Singula)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -20,3 +20,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+---
+
+Upstream & Reference Projects:
+- DeepSeek chat-demo (https://github.com/deepseek-ai/chat-demo) — Base web chat client (MIT License)
+- Paseo Relay (https://github.com/getpaseo/paseo) — End-to-end encrypted relay transport (Apache-2.0 License)
+- Open Agent Runtime (@botiverse/oar) — Unified runtime interface for Codex, Claude Code, Kimi, and Antigravity
+- T3 Code (https://github.com/pingdotgg/t3code) — Workflow inspiration for remote Git diff review, multi-session switching, and completion notifications
+- Gargantua WebGL Shaders (https://github.com/rinDBeans/gargantua, https://github.com/borhanihesam10-beep/Gargantua-Web-Based-Graphics-Engine) — Schwarzschild null-geodesic raymarching reference for the cosmic home screen
+- Additional third-party Android/Java/OCR components are listed in THIRD_PARTY_NOTICES.md.
