@@ -79,6 +79,8 @@ export async function startTestGateway(t, turn, {
   claudeInstallation,
   antigravitySession,
   antigravityInstallation,
+  dshSession,
+  dshInstallation,
 } = {}) {
   const runtime = scriptedRuntime({
     id: 'codex',
@@ -99,6 +101,10 @@ export async function startTestGateway(t, turn, {
     id: 'antigravity',
     turn: ({ input, say }) => say(`Antigravity: ${input}`),
   });
+  const dshRuntime = scriptedRuntime({
+    id: 'dsh',
+    turn: ({ input, say }) => say(`DSH: ${input}`),
+  });
   if (session !== undefined) runtime.session = session;
   if (kimiSession !== undefined) kimiRuntime.session = kimiSession;
   if (kimiInstallation !== undefined) kimiRuntime.installation = kimiInstallation;
@@ -106,9 +112,11 @@ export async function startTestGateway(t, turn, {
   if (claudeInstallation !== undefined) claudeRuntime.installation = claudeInstallation;
   if (antigravitySession !== undefined) antigravityRuntime.session = antigravitySession;
   if (antigravityInstallation !== undefined) antigravityRuntime.installation = antigravityInstallation;
+  if (dshSession !== undefined) dshRuntime.session = dshSession;
+  if (dshInstallation !== undefined) dshRuntime.installation = dshInstallation;
   const gateway = new Gateway({
     token: TEST_TOKEN,
-    runtimes: createRuntimeRegistry([runtime, kimiRuntime, claudeRuntime, antigravityRuntime]),
+    runtimes: createRuntimeRegistry([runtime, kimiRuntime, claudeRuntime, antigravityRuntime, dshRuntime]),
     ...(history === undefined ? {} : { history }),
     ...(histories === undefined ? {} : { histories }),
   });

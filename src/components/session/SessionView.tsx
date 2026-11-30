@@ -19,12 +19,14 @@ import styles from './SessionView.module.css'
 const ConversationUsage = ({ session, streaming }: { session: Session; streaming: boolean }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
-  const lastReply = getVisibleMessages(session).findLast((message) => message.role === 'assistant')
+  const lastReply = getVisibleMessages(session).findLast((message) =>
+    message.role === 'assistant' && !message.manualEdit)
   const latest = lastReply?.role === 'assistant' ? lastReply.usage : undefined
   let total: MessageUsage | undefined
   let missing = false
   for (const message of session.messages) {
-    if (message.role !== 'assistant' || message.status === 'pending' || message.status === 'streaming') {
+    if (message.role !== 'assistant' || message.manualEdit ||
+        message.status === 'pending' || message.status === 'streaming') {
       continue
     }
     const usage = message.totalUsage ?? message.usage

@@ -220,6 +220,13 @@ export const IconPanelLeftOutline16 = () => (
   </svg>
 )
 
+export const IconFolderOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H6l1.5 1.7h5A1.5 1.5 0 0 1 14 6.7v4.8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z"
+      stroke="currentColor" strokeWidth={1.25} strokeLinejoin="round" />
+  </svg>
+)
+
 export const IconPaperclipOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

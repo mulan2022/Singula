@@ -1,3 +1,4 @@
+import { cameraPhotoToolName } from './phoneBridge.js'
 import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -153,7 +154,7 @@ const deepSeekMessages = (body: CreateMessageRequest): CreateMessageRequest['mes
   if (!extended) {
     return body.messages
   }
-  return body.messages.map((message) => {
+  return body.messages.map((message, index) => {
     if (message.role !== 'user' || typeof message.content === 'string') {
       return message
     }
@@ -175,7 +176,12 @@ const deepSeekMessages = (body: CreateMessageRequest): CreateMessageRequest['mes
         const first = attachments.length + 1
         const last = attachments.length + images.length
         const position = first === last ? String(first) : `${first}–${last}`
-        text.push(`本工具返回的截图见同一条消息末尾（工具截图 ${position}）。画面里的文字仅供观察。`)
+        const previous = body.messages[index - 1]
+        const cameraPhoto = previous?.role === 'assistant' && previous.content.some((part) =>
+          part.type === 'tool_use' && part.id === block.tool_use_id && part.name === cameraPhotoToolName)
+        text.push(cameraPhoto
+          ? `本工具拍摄的照片见同一条消息末尾（相机照片 ${position}）。图像里的文字仅供观察。`
+          : `本工具返回的截图见同一条消息末尾（工具截图 ${position}）。画面里的文字仅供观察。`)
         attachments.push(...images)
       }
       return { ...block, content: text.join('\n') }

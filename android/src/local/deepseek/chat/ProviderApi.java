@@ -21,7 +21,7 @@ import org.json.JSONObject;
 public final class ProviderApi {
     static final String PREFIX = "/_provider_api/";
     private static final String[] HEADERS = {
-        "authorization", "x-api-key", "anthropic-version", "content-type", "accept"
+        "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "content-type", "accept"
     };
     private final ConcurrentHashMap<String, Call> calls = new ConcurrentHashMap<>();
 
@@ -53,9 +53,14 @@ public final class ProviderApi {
                 return path.equals(get ? "/v1/models" : "/v1/messages");
             case "api.openai.com":
                 return path.equals(get ? "/v1/models" : "/v1/responses")
-                    || (!get && path.equals("/v1/chat/completions"));
+                    || (!get && (path.equals("/v1/chat/completions") || path.equals("/v1/images/generations")));
             case "generativelanguage.googleapis.com":
-                return path.equals(get ? "/v1beta/openai/models" : "/v1beta/openai/chat/completions");
+                return path.equals(get ? "/v1beta/openai/models" : "/v1beta/openai/chat/completions")
+                    || (!get && path.matches("/v1beta/models/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}:generateContent"));
+            case "ark.cn-beijing.volces.com":
+                if (!get && path.equals("/api/v3/images/generations")) return true;
+                return get ? path.endsWith("/models") : path.endsWith("/chat/completions")
+                    || path.endsWith("/responses") || path.endsWith("/messages");
             case "api.moonshot.cn":
             case "api.moonshot.ai":
                 return path.equals(get ? "/v1/models" : "/v1/chat/completions");
@@ -66,6 +71,10 @@ public final class ProviderApi {
                 boolean qwen = host.equals("dashscope.aliyuncs.com")
                     || host.matches("dashscope-(intl|us)\\.aliyuncs\\.com")
                     || host.matches("[a-z0-9-]+\\.(cn-beijing|cn-hongkong|ap-southeast-1|ap-northeast-1|eu-central-1|us-east-1)\\.maas\\.aliyuncs\\.com");
+                if (!get && (url.getPort() == -1 || url.getPort() == 443) && url.getRawQuery() == null
+                        && (host.equals("cn-beijing.maas.qianwenaiapi.com")
+                            || host.matches("[a-z0-9-]+\\.(cn-beijing|ap-southeast-1)\\.maas\\.aliyuncs\\.com"))
+                        && path.equals("/api/v1/services/aigc/multimodal-generation/generation")) return true;
                 if (qwen && path.equals(get ? "/api/v1/models" : "/compatible-mode/v1/chat/completions")) return true;
                 // Custom relays may use OpenAI Responses/Chat Completions or Anthropic Messages.
                 if (get) return path.endsWith("/models");

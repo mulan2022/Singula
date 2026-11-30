@@ -231,6 +231,7 @@ const message: Read<ChatMessage> = (value) => {
     accumulated_token_usage: count(item.accumulated_token_usage),
     ...(usage ? { local_token_usage: { latest: tokenUsage(usage.latest), total: tokenUsage(usage.total) } } : {}),
     ...(compact ? { local_compact: { summary: string(compact.summary), created_at: time(compact.created_at) } } : {}),
+    ...(item.role === 'ASSISTANT' && item.local_edited === true ? { local_edited: true as const } : {}),
     inserted_at: time(item.inserted_at),
     ...(wake ? { local_heartbeat: {
       local_time: string(wake.local_time), note: string(wake.note),

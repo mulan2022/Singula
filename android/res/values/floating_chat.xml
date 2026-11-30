@@ -18,4 +18,5 @@
     <string name="floating_chat_stop_ocr">Stop OCR</string>
     <string name="floating_chat_start_ocr">Start OCR</string>
     <string name="floating_chat_collapse">Collapse to ball</string>
+    <string name="chat_reply_title">Singula · AI reply</string>
 </resources>

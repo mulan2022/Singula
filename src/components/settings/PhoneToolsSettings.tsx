@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   getPhoneBridge, phoneSettingsChangeEvent, readPhoneTools, savePhoneSchedule, setPhoneFeature, validHeartbeatTime,
-  heartbeatSeconds, isHeartbeatDuration, maxHeartbeatSeconds,
+  heartbeatSeconds, isHeartbeatDuration, maxHeartbeatSeconds, requestPhoneCameraPermission,
   type HeartbeatSchedule, type PhoneFeature,
   saveOcrSettings, type OcrSettings, type PhoneToolsState,
 } from '../../services/api/phoneBridge.js'
@@ -67,6 +67,27 @@ export const PhoneToolsSettings = () => {
             {t('floatingChatOpen')}
           </Button>
         </div>
+      ) : null}
+      {bridge ? <Button variant="outlined" size="s" onClick={() => bridge.requestNotifications()}>
+        {t('phoneHeartbeatNotifications')}
+      </Button> : null}
+      {bridge?.requestCameraPermission ? (
+        <>
+          <label>
+            <input type="checkbox" checked={state.camera} onChange={(e) => toggle('camera', e.target.checked)} />
+            {' '}{t('phoneCamera')}
+          </label>
+          <p>{t('phoneCameraDescription')}</p>
+          {state.camera && (state.cameraAuthorized ? (
+            <span role="status">{t('phoneCameraAuthorized')}</span>
+          ) : (
+            <div className={styles.memoryActions}>
+              <Button variant="outlined" size="s" onClick={requestPhoneCameraPermission}>
+                {t('phoneCameraAuthorize')}
+              </Button>
+            </div>
+          ))}
+        </>
       ) : null}
       <OcrSettingsPanel state={state} activeId={activeId} sessions={sessions}
         refresh={() => setState(readPhoneTools())} />
@@ -155,9 +176,11 @@ export const PhoneToolsSettings = () => {
             <Button variant="outlined" size="s"
               disabled={schedule.mode !== 'off' && (!validSession || !validHeartbeatTime(schedule.mode, schedule.value))}
               onClick={() => save(schedule)}>{t('phoneHeartbeatSave')}</Button>
-            {bridge ? <Button variant="outlined" size="s" onClick={() => bridge.requestNotifications()}>
-              {t('phoneHeartbeatNotifications')}
-            </Button> : null}
+            {bridge?.canScheduleExactHeartbeat?.() === false ? (
+              <Button variant="outlined" size="s" onClick={() => bridge.requestExactHeartbeat?.()}>
+                {t('phoneHeartbeatExact')}
+              </Button>
+            ) : null}
           </div>
           {state.nextAt > 0 ? <p>{t('phoneHeartbeatNext', { time: new Date(state.nextAt).toLocaleString() })}</p> : null}
           {state.lastAt > 0 ? (

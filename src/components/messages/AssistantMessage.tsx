@@ -1,23 +1,25 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo } from 'react'
-import { IconRefreshOutline16, IconWarningOutline16, IconStar16 } from '../base/icons.js'
+import { memo, useState } from 'react'
+import { IconEditOutline16, IconRefreshOutline16, IconWarningOutline16, IconStar16 } from '../base/icons.js'
 import { favoriteId } from '../../services/chat/favoriteTypes.js'
 import { toggleFavorite, useFavorites } from '../../services/chat/favorites.js'
 import { showToast } from '../base/toastState.js'
 import { describeReply } from '../../services/chat/describe.js'
-import { canContinueReply } from '../../services/chat/reply.js'
-import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
+import { canContinueReply, getEditableReplyText } from '../../services/chat/reply.js'
+import { continueReply, editAssistantReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
+import { Modal } from '../base/Modal.js'
 import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
+import { MessageFile } from './MessageFile.js'
 import { ReplyArea } from './ReplyArea.js'
 import { useReplyView } from './useReplyView.js'
 import {
@@ -33,6 +35,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
   message,
   isLast,
+  hasQuestion,
   streaming,
   busy,
   compact = false,
@@ -42,6 +45,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   sessionId: string
   message: AssistantMessageType
   isLast: boolean
+  hasQuestion: boolean
   streaming: boolean
   busy: boolean
   compact?: boolean
@@ -66,8 +70,12 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
+  const [draft, setDraft] = useState<string | null>(null)
+  const editableText = hasQuestion && !compact ? getEditableReplyText(message) : null
+  const closeEditor = () => setDraft(null)
   return (
     <div className={styles.message} data-chat-message-id={message.id}>
+      {message.manualEdit && !compact ? <div className={styles.manualEdit}>{t('replyManuallyEdited')}</div> : null}
       {refused || compact ? null : (
         <ReplyArea
           message={message}
@@ -85,6 +93,13 @@ export const AssistantMessage = memo(function AssistantMessage({
           disableLink={false}
           sources={view.sources}
         />
+      ) : null}
+      {!refused && message.files?.length ? (
+        <div className={styles.artifacts}>
+          {message.files.map((file) => (
+            <MessageFile key={file.id} file={file} folderId={folderId} onRetry={null} generated />
+          ))}
+        </div>
       ) : null}
       {waiting || (compact && streaming && !answer) ? (
         <div className={styles.waiting}>
@@ -153,6 +168,15 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
           <div className={clsx(styles.actions, (isLast || saved) && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
+            {editableText !== null ? (
+              <IconButton
+                icon={<IconEditOutline16 />}
+                tooltip={t('editReply')}
+                tooltipPlacement="bottom"
+                disabled={busy}
+                onClick={() => setDraft(editableText)}
+              />
+            ) : null}
             {responseText && !refused ? <IconButton
               icon={<IconStar16 filled={saved} />}
               tooltip={t(saved ? 'favoriteRemove' : 'favoriteAdd')}
@@ -196,6 +220,39 @@ export const AssistantMessage = memo(function AssistantMessage({
           ) : null}
         </div>
       )}
+      {draft !== null ? (
+        <Modal
+          title={t('editReply')}
+          onClose={closeEditor}
+          className={styles.editDialog}
+          footer={
+            <>
+              <Button size="s" variant="outlined" onClick={closeEditor}>{t('cancel')}</Button>
+              <Button
+                size="s"
+                disabled={busy || !draft.trim() || draft === editableText}
+                onClick={() => {
+                  if (editAssistantReply(sessionId, message.id, draft)) {
+                    stopReadAloud()
+                    closeEditor()
+                  }
+                }}
+              >
+                {t('saveReplyVersion')}
+              </Button>
+            </>
+          }
+        >
+          <p className={styles.editHint}>{t(isLast ? 'editReplyContext' : 'editReplyBranch')}</p>
+          <textarea
+            className={styles.editTextarea}
+            aria-label={t('editReply')}
+            autoFocus
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </Modal>
+      ) : null}
     </div>
   )
 })

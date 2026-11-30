@@ -1,8 +1,37 @@
 # Singula Gateway
 
-Minimal local Node.js 24 service that exposes OAR-managed Codex, Kimi, Claude Code, and Antigravity sessions to the Singula App over WebSocket. It has no accounts or database. A local pairing token is the only application credential. Remote access can use either SSH port forwarding or the built-in protected Paseo Relay transport.
+Minimal local Node.js 24 service that exposes OAR-managed **Codex**, **Claude Code**, **Kimi Code**, **Antigravity**, and **DSH** sessions to the Singula Android app over end-to-end encrypted **Singula Relay** (and local WebSocket). It has no accounts or database — a local pairing token is the only credential.
 
-## Run
+## One-Command Setup (Recommended)
+
+Windows (PowerShell):
+
+```powershell
+.\gateway\start-singula.ps1
+```
+
+macOS / Linux:
+
+```sh
+./gateway/start-singula.sh
+```
+
+Or inside `gateway/`:
+
+```sh
+npm install
+npm run setup
+```
+
+`npm run setup` automatically:
+1. Detects all installed & authenticated coding harnesses on your PC (`Codex`, `Claude Code`, `Kimi Code`, `Antigravity`, `DSH`) and reports any that need login.
+2. Initializes `.local/config.json` and `.local/relay.json` on first run.
+3. Prints your private `sgr1.` Relay pairing code and automatically copies it to your clipboard.
+4. Starts Singula Gateway + Relay immediately so you can paste the code into **Singula → Code** on your phone and start coding.
+
+Use `npm run setup -- --pair-only` (or `npm run pair`) if you only want to print the pairing code without starting the server.
+
+## Run Manually
 
 ```sh
 npm install
@@ -41,7 +70,7 @@ Messages are JSON objects. Send `hello` before every other WebSocket message:
 { "type": "hello", "token": "LOCAL_PAIRING_TOKEN" }
 ```
 
-A valid hello returns `{ "type": "welcome", "version": "0.1.0", "agents": ["codex", "kimi", "claude", "antigravity"] }`. An invalid token returns an `unauthorized` error and closes the socket with code `4001`.
+A valid hello returns `{ "type": "welcome", "version": "0.1.0", "agents": ["codex", "kimi", "claude", "antigravity", "dsh"] }`. An invalid token returns an `unauthorized` error and closes the socket with code `4001`.
 
 Requests and successful replies:
 

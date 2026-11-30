@@ -9,7 +9,7 @@ const json = (value: unknown) => new Blob([JSON.stringify(value)], { type: 'appl
 
 /**
  * 按导出格式生成 ZIP：manifest → 全部会话 JSON → index → 全部图片。没有账号信息，不写 user.json。
- * 只写出本地有原件的图片，每个会话目录各写一份；其他附件只有元数据。
+ * 写出本地图片和 AI 生成附件的原件，每个会话目录各写一份。
  */
 export const exportArchive = async (
   sessions: Iterable<Session> | AsyncIterable<Session>
@@ -22,19 +22,17 @@ export const exportArchive = async (
   for await (const session of sessions) {
     const originalKey = (id: string) => JSON.stringify([session.folderId, id])
     for (const message of session.messages) {
-      if (message.role === 'user') {
-        for (const file of message.files) {
-          const key = originalKey(file.id)
-          if (file.isImage && !originals.has(key)) {
-            originals.set(key, await db.loadFile(session.folderId, file.id))
-          }
+      for (const file of message.files ?? []) {
+        const key = originalKey(file.id)
+        if ((message.role === 'assistant' || file.isImage) && !originals.has(key)) {
+          originals.set(key, await db.loadFile(session.folderId, file.id))
         }
       }
     }
     const images = new Map<string, Blob>()
-    const data = toSessionFile(session, ({ id, name, isImage }) => {
+    const data = toSessionFile(session, ({ id, name }) => {
       const blob = originals.get(originalKey(id))
-      if (!blob || !isImage) {
+      if (!blob) {
         return null
       }
       const path = imagePath(session.id, id, name)

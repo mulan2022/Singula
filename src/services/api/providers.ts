@@ -33,11 +33,13 @@ export const providers = {
     models: ['grok-4.7', 'grok-4.6', 'grok-4.3'],
   },
   custom: { name: '自定义 / OpenAI 兼容', base: '', models: [] },
+  'custom-anthropic': { name: '自定义 / Anthropic 兼容', base: '', models: [] },
 } satisfies Record<string, { name: string; base: string; models: string[] }>
 
 export type ProviderId = keyof typeof providers
 export type ModelSelection = { provider: ProviderId; model: string }
-export type ProviderProfile = { apiKey?: string; base?: string; models?: string[] }
+export type AnthropicAuth = 'api-key' | 'bearer'
+export type ProviderProfile = { apiKey?: string; base?: string; models?: string[]; model?: string; anthropicAuth?: AnthropicAuth }
 
 export const providerIds = Object.keys(providers) as ProviderId[]
 export const isProvider = (value: unknown): value is ProviderId =>
@@ -47,6 +49,8 @@ export const defaultModel: ModelSelection = { provider: 'deepseek', model: 'deep
 
 export const usesDeepSeekWebTools = ({ provider, model }: ModelSelection) =>
   provider === 'deepseek' && model === 'deepseek-flash'
+
+export const usesAnthropicMessages = (provider: ProviderId) => provider === 'claude' || provider === 'custom-anthropic'
 
 export const supportsProviderTools = ({ provider, model }: ModelSelection) =>
   provider !== 'hunyuan' || !/^(?:hy-mt|(?:hy|hunyuan)-role)/i.test(model)
@@ -58,10 +62,13 @@ export const supportsLocalAttachments = (selection: ModelSelection) =>
 /** Official providers allow known hosts; custom relays use an explicit HTTPS base URL. */
 export const validProviderBase = (provider: ProviderId, value: string): string | undefined => {
   const base = value.trim().replace(/\/+$/, '')
-  if (provider === 'custom' || provider === 'openai' || provider === 'claude') {
+  if (provider === 'custom' || provider === 'openai' || usesAnthropicMessages(provider)) {
     try {
       const url = new URL(base)
       if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) {
+        if (provider === 'custom-anthropic') {
+          return url.pathname === '/' ? `${url.origin}/v1` : base.replace(/(\/v\d+)\/messages$/, '$1')
+        }
         return base
       }
     } catch {

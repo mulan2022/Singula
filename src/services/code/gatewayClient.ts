@@ -57,13 +57,28 @@ export type GatewayActiveSession = {
   agent: string
   cwd: string
   nativeSessionId?: string
+  model?: string
+  running?: boolean
+  lastActivityAt?: number
 }
 
 export type GatewayMessage =
+  | { type: 'gateway/open' }
+  | { type: 'gateway/config/result'; sessionIdleMs: number }
   | { type: 'agents/list/result'; agents: GatewayAgent[] }
   | { type: 'sessions/list/result'; agent: string; sessions: GatewaySessionSummary[] }
   | { type: 'sessions/active/result'; sessions: GatewayActiveSession[] }
-  | { type: 'session/created'; sessionId: string; nativeSessionId?: string }
+  | {
+      type: 'session/sync/result'
+      sessionId: string
+      agent: string
+      cwd: string
+      nativeSessionId?: string
+      model?: string
+      running: boolean
+      entries: GatewayHistoryEntry[]
+    }
+  | { type: 'session/created'; sessionId: string; nativeSessionId?: string; model?: string }
   | { type: 'session/history/result'; agent: string; nativeSessionId: string; entries: GatewayHistoryEntry[] }
   | { type: 'session/prompt/result'; sessionId: string; accepted: boolean; status: string; code?: string; message?: string }
   | { type: 'session/event'; sessionId: string; event: GatewaySessionEvent }
@@ -79,8 +94,10 @@ export type GatewayMessage =
 
 export type GatewayCommand =
   | { type: 'agents/list' }
+  | { type: 'gateway/config'; sessionIdleMs: number }
   | { type: 'sessions/list'; agent: string }
   | { type: 'sessions/active' }
+  | { type: 'session/sync'; sessionId: string }
   | { type: 'session/create'; agent: string; cwd: string; model?: string; resume?: string }
   | { type: 'session/history'; agent: string; nativeSessionId: string }
   | { type: 'session/prompt'; sessionId: string; text: string }
@@ -101,6 +118,100 @@ let relayGeneration = 0
 let relayRetry: number | undefined
 let relayAttempt = 0
 let relayPending: string[] = []
+let relaySendQueue: Promise<void> = Promise.resolve()
+
+const RELAY_CHUNK_THRESHOLD = 48_000
+const RELAY_CHUNK_SIZE = 48_000
+const RELAY_MAX_INFLIGHT = 16
+const RELAY_MAX_REASSEMBLED_CHARS = 28 * 1024 * 1024
+
+type RelayChunkBuffer = { parts: Array<string | undefined>; received: number; total: number }
+const relayChunkBuffers = new Map<string, RelayChunkBuffer>()
+
+const splitRelayChunks = (data: string): string[] => {
+  if (data.length <= RELAY_CHUNK_THRESHOLD) { return [data] }
+  const id = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+  const total = Math.ceil(data.length / RELAY_CHUNK_SIZE)
+  const frames: string[] = []
+  for (let i = 0; i < total; i += 1) {
+    const slice = data.slice(i * RELAY_CHUNK_SIZE, (i + 1) * RELAY_CHUNK_SIZE)
+    frames.push(JSON.stringify({ __sgrChunk: 1, id, i, n: total, d: slice }))
+  }
+  return frames
+}
+
+const reassembleRelayMessage = (data: string): string | null => {
+  if (!data.startsWith('{"__sgrChunk":1,')) { return data }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(data)
+  } catch {
+    return data
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return data }
+  const frame = parsed as Record<string, unknown>
+  if (frame.__sgrChunk !== 1 || typeof frame.id !== 'string' || typeof frame.d !== 'string') { return data }
+  const index = frame.i
+  const total = frame.n
+  if (typeof index !== 'number' || typeof total !== 'number' ||
+    !Number.isInteger(index) || !Number.isInteger(total) || total < 1 || index < 0 || index >= total) {
+    return null
+  }
+  if (total * RELAY_CHUNK_SIZE > RELAY_MAX_REASSEMBLED_CHARS) { return null }
+
+  let entry = relayChunkBuffers.get(frame.id)
+  if (!entry) {
+    if (relayChunkBuffers.size >= RELAY_MAX_INFLIGHT) {
+      const oldest = relayChunkBuffers.keys().next().value
+      if (oldest !== undefined) { relayChunkBuffers.delete(oldest) }
+    }
+    entry = { parts: new Array<string | undefined>(total), received: 0, total }
+    relayChunkBuffers.set(frame.id, entry)
+  }
+  if (entry.total !== total) {
+    relayChunkBuffers.delete(frame.id)
+    return null
+  }
+  if (entry.parts[index] === undefined) {
+    entry.parts[index] = frame.d
+    entry.received += 1
+  }
+  if (entry.received === entry.total) {
+    relayChunkBuffers.delete(frame.id)
+    return entry.parts.join('')
+  }
+  return null
+}
+
+const waitForSocketDrain = async () => {
+  const socket = relaySocket
+  if (!socket || socket.readyState !== WebSocket.OPEN) { return }
+  while (socket.readyState === WebSocket.OPEN && socket.bufferedAmount > 256 * 1024) {
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 15))
+  }
+}
+
+const sendOnRelayChannel = (
+  channel: SecureChannel,
+  payload: string,
+  onChunkSent?: (sent: number, total: number) => void,
+) => {
+  const frames = splitRelayChunks(payload)
+  for (let idx = 0; idx < frames.length; idx += 1) {
+    const frame = frames[idx]
+    relaySendQueue = relaySendQueue
+      .then(async () => {
+        if (frames.length > 1 && idx > 0) {
+          await waitForSocketDrain()
+        }
+        await channel.send(frame)
+        if (frames.length > 1 && onChunkSent) {
+          onChunkSent(idx + 1, frames.length)
+        }
+      })
+      .catch(() => { channel.close() })
+  }
+}
 
 const emitGateway = (message: Record<string, unknown>) => {
   window.dispatchEvent(new CustomEvent('android-gateway-event', { detail: JSON.stringify(message) }))
@@ -112,6 +223,8 @@ const closeRelay = () => {
   relayPairing = null
   relayOffer = ''
   relayPending = []
+  relayChunkBuffers.clear()
+  relaySendQueue = Promise.resolve()
   if (relayRetry !== undefined) { window.clearTimeout(relayRetry) }
   relayRetry = undefined
   const channel = relayChannel
@@ -136,6 +249,8 @@ const relayClosed = (generation: number, code?: number, reason?: string) => {
   if (generation !== relayGeneration) { return }
   relayChannel = null
   relaySocket = null
+  relayChunkBuffers.clear()
+  relaySendQueue = Promise.resolve()
   if (relayWanted) {
     emitGateway({ type: 'gateway/close', code, reason, message: 'Singula Relay reconnecting' })
     scheduleRelayRetry(generation)
@@ -180,13 +295,20 @@ const openRelay = (generation: number) => {
       onopen: () => {
         if (generation !== relayGeneration || !relayWanted) { return }
         relayAttempt = 0
-        void relayChannel?.send(JSON.stringify({ type: 'hello', token: pairing.token }))
-        void relayChannel?.send(JSON.stringify({ type: 'agents/list' }))
-        for (const command of relayPending.splice(0)) { void relayChannel?.send(command) }
+        if (relayChannel) {
+          sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'hello', token: pairing.token }))
+          sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'agents/list' }))
+          sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'sessions/active' }))
+          for (const command of relayPending.splice(0)) { sendOnRelayChannel(relayChannel, command) }
+        }
+        emitGateway({ type: 'gateway/open' })
       },
       onmessage: (data) => {
         if (typeof data === 'string') {
-          window.dispatchEvent(new CustomEvent('android-gateway-event', { detail: data }))
+          const assembled = reassembleRelayMessage(data)
+          if (assembled !== null) {
+            window.dispatchEvent(new CustomEvent('android-gateway-event', { detail: assembled }))
+          }
         }
       },
       onclose: (code, reason) => relayClosed(generation, code, reason),
@@ -196,6 +318,26 @@ const openRelay = (generation: number) => {
     if (generation !== relayGeneration || !relayWanted) { channel.close(); return }
     relayChannel = channel
   }).catch(() => relayClosed(generation))
+}
+
+const ensureRelayAliveNow = () => {
+  if (!relayWanted || !relayPairing || document.visibilityState !== 'visible') { return }
+  if (relayChannel?.isOpen()) { return }
+  if (relayRetry !== undefined) {
+    window.clearTimeout(relayRetry)
+    relayRetry = undefined
+  }
+  if (!relaySocket || relaySocket.readyState === WebSocket.CLOSED || relaySocket.readyState === WebSocket.CLOSING) {
+    relayAttempt = 0
+    openRelay(relayGeneration)
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', ensureRelayAliveNow)
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', ensureRelayAliveNow)
 }
 
 export const connectGatewayRelay = (offer: string) => {
@@ -225,11 +367,14 @@ export const connectGateway = (port: number, token: string) => {
   requireHost().gatewayConnect(JSON.stringify({ port, token }))
 }
 
-export const sendGatewayCommand = (command: GatewayCommand) => {
+export const sendGatewayCommand = (
+  command: GatewayCommand,
+  options?: { onChunkProgress?: (sent: number, total: number) => void },
+) => {
   const json = JSON.stringify(command)
   if (relayWanted) {
     if (relayChannel?.isOpen()) {
-      void relayChannel.send(json).catch(() => relayChannel?.close())
+      sendOnRelayChannel(relayChannel, json, options?.onChunkProgress)
     } else {
       if (relayPending.length >= 200) { relayPending.shift() }
       relayPending.push(json)
@@ -345,6 +490,12 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         size: value.size,
       }
     }
+    if (type === 'gateway/open') {
+      return { type }
+    }
+    if (type === 'gateway/config/result' && typeof value.sessionIdleMs === 'number') {
+      return { type, sessionIdleMs: value.sessionIdleMs }
+    }
     if (type === 'sessions/active/result') {
       if (!Array.isArray(value.sessions)) { return null }
       const sessions = value.sessions.flatMap((session): GatewayActiveSession[] => {
@@ -358,9 +509,32 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
           agent: record.agent,
           cwd: record.cwd,
           nativeSessionId: typeof record.nativeSessionId === 'string' ? record.nativeSessionId : undefined,
+          model: typeof record.model === 'string' ? record.model : undefined,
+          running: typeof record.running === 'boolean' ? record.running : undefined,
+          lastActivityAt: typeof record.lastActivityAt === 'number' ? record.lastActivityAt : undefined,
         }]
       })
       return { type, sessions }
+    }
+    if (type === 'session/sync/result') {
+      if (typeof value.sessionId !== 'string' || typeof value.agent !== 'string' ||
+        typeof value.cwd !== 'string' || !Array.isArray(value.entries)) { return null }
+      const entries = value.entries.flatMap((entry): GatewayHistoryEntry[] => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { return [] }
+        const record = entry as Record<string, unknown>
+        return (record.role === 'user' || record.role === 'assistant') && typeof record.text === 'string'
+          ? [{ role: record.role, text: record.text }] : []
+      })
+      return {
+        type,
+        sessionId: value.sessionId,
+        agent: value.agent,
+        cwd: value.cwd,
+        nativeSessionId: typeof value.nativeSessionId === 'string' ? value.nativeSessionId : undefined,
+        model: typeof value.model === 'string' ? value.model : undefined,
+        running: value.running === true,
+        entries,
+      }
     }
     if (type === 'error') {
       return typeof value.code === 'string' && typeof value.message === 'string'
@@ -380,6 +554,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       return {
         type, sessionId,
         nativeSessionId: typeof value.nativeSessionId === 'string' ? value.nativeSessionId : undefined,
+        model: typeof value.model === 'string' ? value.model : undefined,
       }
     }
     if (type === 'session/disposed') { return { type, sessionId } }

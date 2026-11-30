@@ -9,3 +9,6 @@ build/
 .env.*
 !.env.example
 tmp/
+.local/
+.build-out.txt
+.oxlint-out.txt

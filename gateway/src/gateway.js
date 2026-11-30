@@ -4,16 +4,27 @@ import { defaultRuntimes } from '@botiverse/oar';
 import { AntigravityHistory } from './antigravity-history.js';
 import { ClaudeHistory } from './claude-history.js';
 import { CodexHistory } from './codex-history.js';
+import { DshHistory } from './dsh-history.js';
 import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
 import { listWorkspace, readWorkspace, writeWorkspace, WorkspaceError } from './workspace.js';
 
 export const GATEWAY_VERSION = '0.1.0';
-export const SUPPORTED_AGENTS = ['codex', 'kimi', 'claude', 'antigravity'];
+export const SUPPORTED_AGENTS = ['codex', 'kimi', 'claude', 'antigravity', 'dsh'];
 
 const DEFAULT_AGENT = 'codex';
-const AGENT_NAMES = { codex: 'Codex', kimi: 'Kimi', claude: 'Claude', antigravity: 'Antigravity' };
+const AGENT_NAMES = {
+  codex: 'Codex',
+  kimi: 'Kimi Code',
+  claude: 'Claude Code',
+  antigravity: 'Antigravity',
+  dsh: 'DSH',
+};
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const DEFAULT_SESSION_IDLE_MS = 12 * 60 * 60 * 1000;
+const MAX_SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const MAX_SYNC_ENTRIES = 200;
 
 class GatewayError extends Error {
   constructor(code, message) {
@@ -130,8 +141,17 @@ export class Gateway {
   #clients = new Set();
   #sessions = new Map();
   #closed = false;
+  #idleSweep = null;
+  #sessionIdleMs = DEFAULT_SESSION_IDLE_MS;
 
-  constructor({ token, runtimes = defaultRuntimes, history, histories, version = GATEWAY_VERSION } = {}) {
+  constructor({
+    token,
+    runtimes = defaultRuntimes,
+    history,
+    histories,
+    version = GATEWAY_VERSION,
+    sessionIdleMs,
+  } = {}) {
     if (typeof token !== 'string' || token === '') {
       throw new Error('A non-empty pairing token is required.');
     }
@@ -142,8 +162,45 @@ export class Gateway {
       kimi: new KimiHistory(),
       claude: new ClaudeHistory(),
       antigravity: new AntigravityHistory(),
+      dsh: new DshHistory(),
     };
     this.version = version;
+    const configuredIdle = sessionIdleMs ?? Number(process.env.SINGULA_SESSION_IDLE_MS);
+    if (configuredIdle === 0 || (Number.isFinite(configuredIdle) && configuredIdle >= 60_000 && configuredIdle <= MAX_SESSION_IDLE_MS)) {
+      this.#sessionIdleMs = Math.floor(configuredIdle);
+    }
+    this.#scheduleIdleSweep();
+  }
+
+  #scheduleIdleSweep() {
+    if (this.#idleSweep) {
+      clearInterval(this.#idleSweep);
+      this.#idleSweep = null;
+    }
+    if (this.#closed || this.#sessionIdleMs <= 0) return;
+    this.#idleSweep = setInterval(() => {
+      void this.#sweepIdleSessions();
+    }, Math.min(SESSION_SWEEP_INTERVAL_MS, Math.max(30_000, Math.floor(this.#sessionIdleMs / 4))));
+    this.#idleSweep.unref();
+  }
+
+  async #sweepIdleSessions() {
+    if (this.#closed || this.#sessionIdleMs <= 0) return;
+    const cutoff = Date.now() - this.#sessionIdleMs;
+    const expired = [...this.#sessions.values()].filter(
+      (record) => !record.disposing && !record.running && record.lastActivityAt < cutoff,
+    );
+    await Promise.all(expired.map(async (record) => {
+      record.disposing = true;
+      try {
+        record.unsubscribe?.();
+      } catch {
+        // Best-effort cleanup for expired idle sessions.
+      }
+      await record.session.dispose().catch(() => {});
+      this.#sessions.delete(record.sessionId);
+      this.#broadcast({ type: 'session/disposed', sessionId: record.sessionId });
+    }));
   }
 
   handleConnection(socket) {
@@ -177,6 +234,10 @@ export class Gateway {
   async close() {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#idleSweep) {
+      clearInterval(this.#idleSweep);
+      this.#idleSweep = null;
+    }
     this.#clients.clear();
 
     const sessions = [...this.#sessions.values()];
@@ -221,11 +282,17 @@ export class Gateway {
       case 'agents/list':
         await this.#listAgents(client);
         break;
+      case 'gateway/config':
+        this.#configure(client, message);
+        break;
       case 'sessions/list':
         await this.#listSessions(client, message);
         break;
       case 'sessions/active':
         this.#listActiveSessions(client);
+        break;
+      case 'session/sync':
+        this.#syncSession(client, message);
         break;
       case 'session/history':
         await this.#sessionHistory(client, message);
@@ -350,6 +417,18 @@ export class Gateway {
     this.#send(client, { type: 'sessions/list/result', agent, sessions });
   }
 
+  #configure(client, message) {
+    if (message.sessionIdleMs !== undefined) {
+      const value = message.sessionIdleMs;
+      if (typeof value !== 'number' || !Number.isFinite(value) || (value !== 0 && (value < 60_000 || value > MAX_SESSION_IDLE_MS))) {
+        fail('invalid_request', 'sessionIdleMs must be 0 or between 60000 and 2592000000.');
+      }
+      this.#sessionIdleMs = Math.floor(value);
+      this.#scheduleIdleSweep();
+    }
+    this.#send(client, { type: 'gateway/config/result', sessionIdleMs: this.#sessionIdleMs });
+  }
+
   #listActiveSessions(client) {
     const sessions = [...this.#sessions.values()]
       .filter((record) => !record.disposing)
@@ -358,8 +437,38 @@ export class Gateway {
         agent: record.agent,
         cwd: record.cwd,
         nativeSessionId: record.nativeSessionId,
+        model: record.model || undefined,
+        running: record.running,
+        lastActivityAt: record.lastActivityAt,
       }));
     this.#send(client, { type: 'sessions/active/result', sessions });
+  }
+
+  #syncSession(client, message) {
+    const record = this.#session(message.sessionId);
+    this.#send(client, {
+      type: 'session/sync/result',
+      sessionId: record.sessionId,
+      agent: record.agent,
+      cwd: record.cwd,
+      nativeSessionId: record.nativeSessionId,
+      model: record.model || undefined,
+      running: record.running,
+      entries: record.entries,
+    });
+  }
+
+  async #resolveDefaultModel(agent, runtime, installation) {
+    if (agent !== 'antigravity' || typeof runtime.listModels !== 'function') return undefined;
+    try {
+      const result = await runtime.listModels(installation);
+      if (result?.kind !== 'ok' || !Array.isArray(result.models)) return undefined;
+      const enabled = result.models.filter((item) => item && typeof item.id === 'string' && !item.disabled);
+      const preferred = enabled.find((item) => item.default === true) ?? enabled[0];
+      return preferred?.id;
+    } catch {
+      return undefined;
+    }
   }
 
   async #sessionHistory(client, message) {
@@ -398,11 +507,12 @@ export class Gateway {
     }
 
     const workspaceRoot = path.resolve(cwd);
+    const effectiveModel = model ?? await this.#resolveDefaultModel(agent, runtime, installation);
     let session;
     try {
       session = await runtime.session(installation, {
         cwd: workspaceRoot,
-        ...(model === undefined ? {} : { model }),
+        ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
         ...(resume === undefined ? {} : { resume }),
       });
     } catch (error) {
@@ -413,24 +523,23 @@ export class Gateway {
         try {
           session = await runtime.session(installation, {
             cwd: workspaceRoot,
-            ...(model === undefined ? {} : { model }),
+            ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
             resume: forked,
           });
         } catch (forkError) {
           throw sessionCreateError(forkError, agent);
         }
       } else if (
-        agent === 'antigravity'
+        (agent === 'antigravity' || agent === 'dsh')
         && resume !== undefined
-        && /resumes it only there|session not found|not found/iu.test(error?.message ?? '')
+        && /resumes it only there|session not found|not found|no saved session/iu.test(error?.message ?? '')
       ) {
-        // Antigravity IDE sessions on Windows report URI-encoded cwds that OAR's resume-cwd check
-        // rejects, and IDE-owned sessions cannot be loaded by a separate ACP worker. Fall back to a
-        // fresh Antigravity session in the same workspace while keeping the replayed history.
+        // Antigravity/DSH sessions can reject resume across directories or legacy formats;
+        // fall back to a fresh session in the requested workspace while keeping replayed history.
         try {
           session = await runtime.session(installation, {
             cwd: workspaceRoot,
-            ...(model === undefined ? {} : { model }),
+            ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
           });
         } catch (fallbackError) {
           throw sessionCreateError(fallbackError, agent);
@@ -449,20 +558,50 @@ export class Gateway {
       nativeSessionId: session.id,
       agent,
       cwd: workspaceRoot,
+      model: effectiveModel ?? '',
       session,
       unsubscribe: undefined,
       disposing: false,
+      running: false,
+      lastActivityAt: Date.now(),
+      entries: [],
+      activeAssistantIndex: -1,
+      activeMessageId: '',
     };
     this.#sessions.set(record.sessionId, record);
     this.#send(client, {
       type: 'session/created',
       sessionId: record.sessionId,
       nativeSessionId: record.nativeSessionId,
+      ...(record.model ? { model: record.model } : {}),
     });
 
     // events() replays existing records first, so subscribing after the create
     // response neither loses initial events nor reorders them before it.
     record.unsubscribe = session.events((event) => {
+      record.lastActivityAt = Date.now();
+      if (event?.kind === 'text_delta' && typeof event.text === 'string') {
+        const messageId = typeof event.messageId === 'string' ? event.messageId : '';
+        if (
+          record.activeAssistantIndex >= 0
+          && record.entries[record.activeAssistantIndex]
+          && (!messageId || !record.activeMessageId || record.activeMessageId === messageId)
+        ) {
+          if (messageId) record.activeMessageId = messageId;
+          record.entries[record.activeAssistantIndex].text += event.text;
+        } else {
+          record.entries.push({ role: 'assistant', text: event.text });
+          if (record.entries.length > MAX_SYNC_ENTRIES) {
+            record.entries.splice(0, record.entries.length - MAX_SYNC_ENTRIES);
+          }
+          record.activeAssistantIndex = record.entries.length - 1;
+          record.activeMessageId = messageId;
+        }
+      } else if (event?.kind === 'turn_ended') {
+        record.running = false;
+        record.activeAssistantIndex = -1;
+        record.activeMessageId = '';
+      }
       this.#broadcast({ type: 'session/event', sessionId: record.sessionId, event });
     }, { coalesceText: { maxHoldMs: 50 } });
   }
@@ -472,6 +611,7 @@ export class Gateway {
     if (record === undefined || record.disposing) {
       fail('invalid_session', 'Unknown or disposed session.');
     }
+    record.lastActivityAt = Date.now();
     return record;
   }
 
@@ -548,6 +688,17 @@ export class Gateway {
       throw operationError(error, 'prompt_failed', 'The prompt could not be submitted.', record.agent);
     }
 
+    if (result.kind === 'accepted') {
+      record.running = true;
+      record.lastActivityAt = Date.now();
+      record.activeAssistantIndex = -1;
+      record.activeMessageId = '';
+      record.entries.push({ role: 'user', text: message.text });
+      if (record.entries.length > MAX_SYNC_ENTRIES) {
+        record.entries.splice(0, record.entries.length - MAX_SYNC_ENTRIES);
+      }
+    }
+
     this.#send(client, {
       type: 'session/prompt/result',
       sessionId: record.sessionId,
@@ -565,6 +716,10 @@ export class Gateway {
       result = await record.session.abort();
     } catch {
       fail('abort_failed', 'The session could not be aborted.');
+    }
+    if (result.kind === 'accepted') {
+      record.running = false;
+      record.lastActivityAt = Date.now();
     }
     this.#send(client, {
       type: 'session/abort/result',

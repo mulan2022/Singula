@@ -292,6 +292,18 @@ const toAssistantParam = (
   }
 }
 
+/** 编辑器使用模型正文的 Markdown，排除服务端提示。 */
+export const getEditableReplyText = (reply: AssistantMessage): string | null => {
+  if (reply.status === 'pending' || reply.status === 'streaming' || reply.stopReason === 'refusal') {
+    return null
+  }
+  const blocks = reply.blocks.filter((block) => block.type !== 'text' || !block.isTemplate)
+  const text = toAssistantParam({ ...reply, blocks }, false, false, false).content
+    .map((block) => (block.type === 'text' ? block.text : ''))
+    .join('')
+  return text.trim() || reply.files?.length ? text : null
+}
+
 /** 历史中会进入请求上下文的轮次：提问后紧跟可用回答的才保留 */
 export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {
   const rounds: [UserMessage, AssistantMessage][] = []
@@ -399,11 +411,14 @@ export const toRequestMessages = (
     return { role: 'user', content: [...content, ...parts] }
   }
   for (const [user, reply] of getContextRounds(history)) {
-    const question = includeDeepSeekExtras ? user : { ...user, files: [] }
-    // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
+    let question = includeDeepSeekExtras ? user : { ...user, files: [] }
+    // 原问题的附件无法发送时，为手动编辑的回答保留成对的简短占位。
     if (!question.heartbeat && !question.content && toFileBlocks(question.files).length === 0 &&
         !localAttachments?.has(user.id)) {
-      continue
+      if (!reply.manualEdit) {
+        continue
+      }
+      question = { ...question, content: '[Earlier user attachments unavailable.]' }
     }
     appendReminder(reply.latestReminder)
     messages.push(

@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
 
     final LocalFiles localFiles = new LocalFiles();
     private ChatWebView chat;
+    private boolean chatActivityVisible;
     private FrameLayout chatContent;
     private CodeWebView codeView;
     private DshSshController codeController;
@@ -85,7 +86,22 @@ public final class MainActivity extends Activity {
         codeController = new DshSshController(this, this::notifyCodeState);
         setContentView(chatContent);
         attachFullChat();
+        openReply(getIntent());
     }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openReply(intent);
+    }
+
+    private void openReply(Intent intent) {
+        if (!ChatReplyNotification.OPEN.equals(intent.getAction())) return;
+        String folder = intent.getStringExtra("folder");
+        String session = intent.getStringExtra("session");
+        if (folder != null && session != null) chat.openReply(folder, session);
+    }
+
+    boolean isChatActivityVisible() { return chatActivityVisible; }
 
     void attachFullChat() {
         chatContent.addView(chat.view, new FrameLayout.LayoutParams(
@@ -310,6 +326,12 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        chatActivityVisible = true;
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         chat.phoneTools.setResumed(this, true);
@@ -331,6 +353,12 @@ public final class MainActivity extends Activity {
         if (!requestingComposerMicrophone) cancelComposerVoice();
         chat.phoneTools.setResumed(this, false);
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        chatActivityVisible = false;
+        super.onStop();
     }
 
     @Override

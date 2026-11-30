@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
 import { uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
-import { supportsLocalAttachments, usesDeepSeekWebTools, type ModelSelection } from './api/providers.js'
+import { supportsLocalAttachments, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from './api/providers.js'
 import type { FilePurpose } from './api/types.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
@@ -27,7 +27,7 @@ export const getFileExt = (name: string) => {
 export const isAcceptedExt = (name: string) => ACCEPTED_EXTS.includes(getFileExt(name))
 
 const supportsWebP = (provider: ModelSelection['provider']) =>
-  provider === 'openai' || provider === 'claude' || provider === 'gemini' ||
+  provider === 'openai' || usesAnthropicMessages(provider) || provider === 'gemini' ||
   provider === 'qwen' || provider === 'hunyuan'
 
 const LOCAL_TEXT_EXTS = ['txt', 'md', 'markdown', 'csv']

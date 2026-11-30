@@ -1,4 +1,8 @@
 import { create } from 'zustand'
+import {
+  isImageProvider, isQwenImageModel, isQwenImageRegion, validImageModel, validQwenWorkspaceId,
+  type ImageGenerationSettings, type ImageProvider,
+} from './api/imageGeneration.js'
 import type { TtsVoice } from './api/speech.js'
 import {
   defaultModel, isProvider, validProviderBase, type ModelSelection, type ProviderId, type ProviderProfile,
@@ -17,8 +21,12 @@ export type ThemePreference = 'light' | 'dark' | 'system'
 export type CompactSettings = { enabled: boolean; preset: '200000' | '967000' | 'custom'; custom: number }
 
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
+type ImageProfiles = Partial<Record<ImageProvider, ImageGenerationSettings>>
+
 type Settings = {
   apiKey: string | null
+  imageGeneration: ImageGenerationSettings | null
+  imageProfiles: ImageProfiles
   selectedModel: ModelSelection
   providerProfiles: Partial<Record<ProviderId, ProviderProfile>>
   locale: Locale
@@ -33,6 +41,7 @@ type Settings = {
 
 const KEYS = {
   apiKey: 'chat-demo:api-key',
+  imageGeneration: 'chat-demo:image-generation',
   selectedModel: 'chat-demo:selected-model',
   providerProfiles: 'chat-demo:provider-profiles',
   locale: 'chat-demo:locale',
@@ -123,6 +132,9 @@ const readProfiles = (folderId: string): Settings['providerProfiles'] => {
       const profile = value as ProviderProfile
       profiles[provider] = {
         apiKey: typeof profile.apiKey === 'string' ? profile.apiKey : undefined,
+        model: typeof profile.model === 'string' ? profile.model : undefined,
+        ...(provider === 'custom-anthropic' && profile.anthropicAuth === 'bearer'
+          ? { anthropicAuth: 'bearer' as const } : {}),
         base: typeof profile.base === 'string' ? validProviderBase(provider, profile.base) : undefined,
         models: Array.isArray(profile.models)
           ? profile.models.filter((model): model is string => typeof model === 'string')
@@ -148,17 +160,70 @@ const readCompact = (folderId: string): CompactSettings => {
   }
 }
 
-type FolderSettings = Pick<Settings,
-  'apiKey' | 'selectedModel' | 'providerProfiles' | 'thinking' | 'search' | 'compact'>
+const readImageProfile = (raw: unknown): ImageGenerationSettings | null => {
+  if (!raw || typeof raw !== 'object') { return null }
+  const { provider, model, apiKey, workspaceId = '', region } = raw as Record<string, unknown>
+  if (!isImageProvider(provider) || typeof model !== 'string' || !validImageModel(model)
+      || typeof apiKey !== 'string' || !apiKey.trim()) { return null }
+  if (provider === 'qwen') {
+    if (!isQwenImageModel(model)) { return null }
+    if (workspaceId === '') {
+      return { provider, model, apiKey, workspaceId, region: 'cn-beijing' }
+    }
+    return typeof workspaceId === 'string' && validQwenWorkspaceId(workspaceId) && isQwenImageRegion(region)
+      ? { provider, model, apiKey, workspaceId, region } : null
+  }
+  return { provider, model, apiKey }
+}
 
-const readFolderSettings = (folderId: string): FolderSettings => ({
-  apiKey: readFolderValue(folderId, KEYS.apiKey),
-  selectedModel: readModel(folderId),
-  providerProfiles: readProfiles(folderId),
-  thinking: readFolderValue(folderId, KEYS.thinking) === 'true',
-  search: readFolderValue(folderId, KEYS.search) === 'true',
-  compact: readCompact(folderId),
-})
+const readImageGeneration = (folderId: string): Pick<Settings, 'imageGeneration' | 'imageProfiles'> => {
+  const imageProfiles: ImageProfiles = {}
+  try {
+    const raw: unknown = JSON.parse(readFolderValue(folderId, KEYS.imageGeneration) ?? 'null')
+    const previous = readImageProfile(raw)
+    if (previous) {
+      return { imageGeneration: previous, imageProfiles: { [previous.provider]: previous } }
+    }
+    if (!raw || typeof raw !== 'object') { return { imageGeneration: null, imageProfiles } }
+    const { active, profiles } = raw as Record<string, unknown>
+    for (const candidate of Object.values(profiles && typeof profiles === 'object' ? profiles : {})) {
+      const profile = readImageProfile(candidate)
+      if (profile) { imageProfiles[profile.provider] = profile }
+    }
+    if (isImageProvider(active)) {
+      return { imageGeneration: imageProfiles[active] ?? null, imageProfiles }
+    }
+  } catch {
+    // Invalid or missing settings disable the image tool.
+  }
+  return { imageGeneration: null, imageProfiles }
+}
+
+export const setImageGeneration = (settings: ImageGenerationSettings | null) => {
+  const imageProfiles = { ...useSettings.getState().imageProfiles }
+  if (settings) { imageProfiles[settings.provider] = settings }
+  writeFolderValue(getActiveFolderId(), KEYS.imageGeneration, JSON.stringify({ active: settings?.provider ?? null, profiles: imageProfiles }))
+  useSettings.setState({ imageGeneration: settings, imageProfiles })
+}
+
+type FolderSettings = Pick<Settings,
+  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'providerProfiles' | 'thinking' | 'search' | 'compact'>
+
+export const readFolderSettings = (folderId: string): FolderSettings => {
+  const selectedModel = readModel(folderId)
+  const providerProfiles = readProfiles(folderId)
+  const profile = providerProfiles[selectedModel.provider]
+  if (profile && !profile.model) { profile.model = selectedModel.model }
+  return {
+    apiKey: readFolderValue(folderId, KEYS.apiKey),
+    ...readImageGeneration(folderId),
+    selectedModel,
+    providerProfiles,
+    thinking: readFolderValue(folderId, KEYS.thinking) === 'true',
+    search: readFolderValue(folderId, KEYS.search) === 'true',
+    compact: readCompact(folderId),
+  }
+}
 
 export const useSettings = create<Settings>(() => ({
   ...readFolderSettings(getActiveFolderId()),
@@ -200,7 +265,7 @@ export const setApiKey = (apiKey: string | null) => {
   useSettings.setState({ apiKey })
 }
 
-export const getProviderKey = (settings: Settings, provider: ProviderId): string =>
+export const getProviderKey = (settings: Pick<Settings, 'apiKey' | 'providerProfiles'>, provider: ProviderId): string =>
   provider === 'deepseek' ? settings.apiKey ?? '' : settings.providerProfiles[provider]?.apiKey ?? ''
 
 export const setSelectedModel = (selectedModel: ModelSelection) => {

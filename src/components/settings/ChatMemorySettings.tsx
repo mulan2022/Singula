@@ -8,6 +8,7 @@ import {
 import { buildRecentRecall, loadRecallSessions } from '../../services/chat/recall.js'
 import { selectSession, useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
+import { DiaryCalendar } from './DiaryCalendar.js'
 import { DreamSessionPicker } from './DreamSessionPicker.js'
 import { closeSettings } from './settingsDialogState.js'
 import styles from './ChatMemorySettings.module.css'
@@ -19,6 +20,7 @@ const layers = {
   entities: 'memoryEntities',
   recall: 'memoryRecall',
   dream: 'memoryDream',
+  diary: 'diary',
 } as const satisfies Record<string, TranslationKey>
 type Layer = keyof typeof layers
 
@@ -147,6 +149,7 @@ export const ChatMemorySettings = () => {
   const t = useTranslate()
   const memory = useChatMemory()
   const dream = useDreamState()
+  const folderId = useChatStore((state) => state.activeFolderId)
   const [layer, setLayer] = useState<Layer>('pinned')
   const [section, setSection] = useState<MemorySection>('personal')
   const [settingsError, setSettingsError] = useState(false)
@@ -168,7 +171,7 @@ export const ChatMemorySettings = () => {
 
   return (
     <section className={styles.root}>
-      <div className={styles.heroCard}>
+      {layer !== 'diary' ? <div className={styles.heroCard}>
         <div className={styles.heroTop}>
           <div className={styles.heroTitleGroup}>
             <h3 className={styles.heroTitle}>{t('chatMemoryEnable')}</h3>
@@ -207,7 +210,7 @@ export const ChatMemorySettings = () => {
             <span className={styles.statLabel}>{t('memoryStatEntities')}</span>
           </div>
         </div>
-      </div>
+      </div> : null}
 
       <div className={styles.layerTabs} role="group" aria-label={t('chatMemory')}>
         {(Object.keys(layers) as Layer[]).map((id) => {
@@ -307,6 +310,8 @@ export const ChatMemorySettings = () => {
       ) : null}
 
       {layer === 'recall' ? <RecallPreview /> : null}
+
+      {layer === 'diary' ? <DiaryCalendar key={folderId} folderId={folderId} /> : null}
 
       {layer === 'dream' ? (
         <>

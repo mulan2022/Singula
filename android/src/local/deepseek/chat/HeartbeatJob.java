@@ -1,16 +1,11 @@
 package local.deepseek.chat;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Handler;
@@ -22,17 +17,19 @@ import org.json.JSONObject;
 
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 public final class HeartbeatJob extends JobService {
     private static final int JOB_ID = 1842;
-    private static final int NOTIFICATION_ID = 1842;
-    private static final String CHANNEL = "heartbeat";
+    private static final String DIARY = "daily-diary";
+    private static final String DIARY_TIME = "00:15";
+    private static final long ALARM_BACKUP_DELAY_MS = 30_000;
     private static final int TASK_LIMIT = 2000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Run current;
-    private static Runnable localWakeup;
-    private static String localWakeupFolder;
+    private static final Map<String, Runnable> localWakeups = new HashMap<>();
 
     private static final class Run {
         final Context context;
@@ -73,6 +70,7 @@ public final class HeartbeatJob extends JobService {
 
     private static int jobId(String folderId) {
         String selected = PhoneToolsBridge.folder(folderId);
+        if (DIARY.equals(selected)) return JOB_ID + 1;
         if (PhoneToolsBridge.DEFAULT_FOLDER.equals(selected)) return JOB_ID;
         return PhoneToolsBridge.folderJobId(selected);
     }
@@ -83,6 +81,25 @@ public final class HeartbeatJob extends JobService {
 
     static boolean isEnabled(Context context, String folderId) {
         return PhoneToolsBridge.prefs(context, folderId).getBoolean("heartbeat", false);
+    }
+
+    private static synchronized boolean configureDiary(Context context, boolean enabled) {
+        if (!enabled) {
+            if (isEnabled(context, DIARY)) {
+                cancelSchedule(context, DIARY, true);
+                Run run = current;
+                if (run != null && DIARY.equals(run.folderId)) {
+                    MAIN.post(() -> complete(run, "done", ""));
+                }
+            }
+            return true;
+        }
+        SharedPreferences prefs = PhoneToolsBridge.prefs(context, DIARY);
+        if (prefs.getBoolean("heartbeat", false) && prefs.getLong("heartbeatNext", 0) > 0) return true;
+        prefs.edit().putBoolean("heartbeat", true).apply();
+        if (configure(context, DIARY, "daily", DIARY_TIME, "", DIARY).isEmpty()) return true;
+        cancelSchedule(context, DIARY, true);
+        return false;
     }
 
     static String configure(Context context, String mode, String value, String task, String sessionId) {
@@ -128,6 +145,7 @@ public final class HeartbeatJob extends JobService {
         if (disable) editor.putBoolean("heartbeat", false);
         editor.apply();
         clearLocalWakeup(selected);
+        HeartbeatClockReceiver.cancel(context, selected);
         if (disable || current == null || !current.folderId.equals(selected)) {
             context.getSystemService(JobScheduler.class).cancel(jobId(selected));
             MAIN.post(ChatWebView::refreshHeartbeat);
@@ -207,6 +225,8 @@ public final class HeartbeatJob extends JobService {
             String revision = prefs.getString("heartbeatRevision", "");
             if (context.getSystemService(JobScheduler.class).getPendingJob(jobId(folderId)) == null) {
                 schedule(context, folderId, revision, at);
+            } else {
+                HeartbeatClockReceiver.arm(context, folderId, revision, at, at);
             }
             armLocalWakeup(context, folderId, revision, at, at);
         }
@@ -230,36 +250,53 @@ public final class HeartbeatJob extends JobService {
 
     private static boolean schedule(Context context, String folderId, String revision, long at, long runAt) {
         String selected = PhoneToolsBridge.folder(folderId);
+        // Let the exact alarm hand off before JobScheduler starts binding the backup.
+        long backupAt = Build.VERSION.SDK_INT >= 31 && HeartbeatClockReceiver.canScheduleExact(context)
+            ? runAt + ALARM_BACKUP_DELAY_MS : runAt;
+        boolean scheduled = submitJob(context, selected, revision, at, backupAt, false);
+        if (scheduled) HeartbeatClockReceiver.arm(context, selected, revision, at, runAt);
+        return scheduled;
+    }
+
+    static synchronized void onAlarm(Context context, String folderId, String revision, long dueAt) {
+        if (revision == null || !matches(context, folderId, revision, dueAt)
+                || (current != null && current.folderId.equals(folderId))) return;
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (Build.VERSION.SDK_INT >= 31 && HeartbeatClockReceiver.canScheduleExact(context)
+                && submitJob(context, folderId, revision, dueAt, 0, true)) return;
+        if (scheduler.getPendingJob(jobId(folderId)) == null) {
+            submitJob(context, folderId, revision, dueAt, 0, false);
+        }
+    }
+
+    private static boolean submitJob(Context context, String folderId, String revision, long at, long runAt,
+            boolean expedited) {
         PersistableBundle data = new PersistableBundle();
-        data.putString("folderId", selected);
+        data.putString("folderId", folderId);
         data.putString("revision", revision);
         data.putLong("dueAt", at);
         try {
-            JobInfo job = new JobInfo.Builder(jobId(selected), new ComponentName(context, HeartbeatJob.class))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setMinimumLatency(Math.max(0, runAt - System.currentTimeMillis()))
-                .setPersisted(true).setExtras(data).build();
-            return context.getSystemService(JobScheduler.class).schedule(job) == JobScheduler.RESULT_SUCCESS;
+            JobInfo.Builder job = new JobInfo.Builder(jobId(folderId), new ComponentName(context, HeartbeatJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setExtras(data);
+            if (expedited && Build.VERSION.SDK_INT >= 31) job.setExpedited(true);
+            else if (runAt > 0) job.setMinimumLatency(Math.max(0, runAt - System.currentTimeMillis()));
+            else if (Build.VERSION.SDK_INT >= 28 && Build.VERSION.SDK_INT < 31) job.setImportantWhileForeground(true);
+            return context.getSystemService(JobScheduler.class).schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
         } catch (RuntimeException failed) {
             return false;
         }
     }
 
     private static void clearLocalWakeup(String folderId) {
-        if (localWakeup != null && PhoneToolsBridge.folder(folderId).equals(localWakeupFolder)) {
-            MAIN.removeCallbacks(localWakeup);
-            localWakeup = null;
-            localWakeupFolder = null;
-        }
+        Runnable wake = localWakeups.remove(folderId);
+        if (wake != null) MAIN.removeCallbacks(wake);
     }
 
     private static void armLocalWakeup(Context context, String folderId, String revision, long dueAt, long runAt) {
         String selected = PhoneToolsBridge.folder(folderId);
         clearLocalWakeup(selected);
-        if (localWakeup != null) MAIN.removeCallbacks(localWakeup);
         Context app = context.getApplicationContext();
-        localWakeupFolder = selected;
-        localWakeup = () -> {
+        Runnable localWakeup = () -> {
             synchronized (HeartbeatJob.class) {
                 if (!matches(app, selected, revision, dueAt)
                         || (!ScreenCaptureService.active() && !ChatWebView.isForeground())) return;
@@ -272,6 +309,7 @@ public final class HeartbeatJob extends JobService {
                 }
             }
         };
+        localWakeups.put(selected, localWakeup);
         MAIN.postDelayed(localWakeup, Math.max(0, runAt - System.currentTimeMillis()));
     }
 
@@ -304,6 +342,7 @@ public final class HeartbeatJob extends JobService {
         SharedPreferences prefs = PhoneToolsBridge.prefs(context, folderId);
         if (prefs.getString("heartbeatSession", "").isEmpty()) return false;
         clearLocalWakeup(folderId);
+        HeartbeatClockReceiver.cancel(context, folderId);
         try {
             Run run = new Run(context, job, params, prefs, folderId, revision, dueAt);
             current = run;
@@ -368,7 +407,6 @@ public final class HeartbeatJob extends JobService {
                     .putLong("heartbeatLast", System.currentTimeMillis())
                     .putBoolean("heartbeatFailed", "error".equals(status))
                     .putString("heartbeatResult", result).apply();
-                if ("done".equals(status) && !result.isEmpty()) notifyResult(context, result);
                 if (unchanged) closeOccurrence(context, run.folderId, run.mode, run.value, run.dueAt, run.count);
                 enqueue(context, run.folderId);
             } else if (retry) {
@@ -381,15 +419,25 @@ public final class HeartbeatJob extends JobService {
     }
 
     public static final class Bridge {
+        private final Context context;
+
+        Bridge(Context context) { this.context = context.getApplicationContext(); }
+
         @JavascriptInterface public boolean isHeadless() { return ChatWebView.isHeadless(); }
+
+        @JavascriptInterface public boolean configureDiary(boolean enabled) {
+            return HeartbeatJob.configureDiary(context, enabled);
+        }
 
         @JavascriptInterface public String pending() {
             Run run = current;
             if (run == null || !isEnabled(run.context, run.folderId)) return "null";
             try {
-                return new JSONObject().put("id", run.id).put("folderId", run.folderId).put("at", run.at)
+                JSONObject event = new JSONObject().put("id", run.id).put("folderId", run.folderId).put("at", run.at)
                     .put("sessionId", run.sessionId).put("task", run.task).put("dueAt", run.dueAt)
-                    .put("count", run.count).put("mode", run.mode).put("value", run.value).toString();
+                    .put("count", run.count).put("mode", run.mode).put("value", run.value);
+                if (DIARY.equals(run.folderId)) event.put("kind", "diary");
+                return event.toString();
             } catch (Exception invalid) {
                 return "null";
             }
@@ -403,24 +451,5 @@ public final class HeartbeatJob extends JobService {
                 if (run != null && run.id.equals(id)) HeartbeatJob.complete(run, status, result);
             });
         }
-    }
-
-    private static void notifyResult(Context context, String output) {
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (!manager.areNotificationsEnabled()) return;
-        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Heartbeat", NotificationManager.IMPORTANCE_DEFAULT));
-        Intent openChat = new Intent(context, MainActivity.class)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent open = PendingIntent.getActivity(context, NOTIFICATION_ID, openChat,
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        manager.notify(NOTIFICATION_ID, new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Heartbeat")
-            .setContentText(output)
-            .setStyle(new Notification.BigTextStyle().bigText(output))
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(open).setAutoCancel(true).build());
     }
 }

@@ -18,8 +18,8 @@ import { sessionFilesDir } from './paths.js'
 
 export type LocalSession = {
   session: Omit<Session, 'folderId'>
-  /** 本会话目录下应存在的图片：ZIP 条目名 → 文件 ID */
-  images: Map<string, string>
+  /** 本会话目录下的附件原件，按 ZIP 路径索引。 */
+  attachments: Map<string, { id: string; isImage: boolean; name: string }>
 }
 
 const time = (value: string) => Date.parse(value)
@@ -230,6 +230,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
   return {
     id,
     role: 'assistant',
+    files: message.fragments.flatMap((item) => (item.type === 'FILE' ? item.files.map(toFile) : [])),
     createdAt: time(message.inserted_at),
     model: null,
     thinking: message.thinking_enabled,
@@ -242,6 +243,7 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     ...(message.local_compact ? {
       compact: { summary: message.local_compact.summary, createdAt: time(message.local_compact.created_at) },
     } : {}),
+    ...(message.local_edited ? { manualEdit: true } : {}),
     // 拒绝回复丢弃模型正文和思考，保留模板提示与工具步骤。
     ...(refused ? { stopReason: 'refusal' as const } : {}),
     blocks: refused
@@ -301,14 +303,14 @@ export const toLocalSession = (file: SessionFile): LocalSession => {
     updatedAt: time(file.updated_at),
     ...buildTree(file),
   }
-  const images = new Map<string, string>()
+  const attachments: LocalSession['attachments'] = new Map()
   for (const message of file.messages) {
     for (const item of message.fragments) {
       if (item.type !== 'FILE') {
         continue
       }
       for (const entry of item.files) {
-        if (!entry.is_image) {
+        if (!entry.is_image && message.role !== 'ASSISTANT') {
           continue
         }
         // 读取端把条目名规范为 NFC，引用也按同样规则比较。
@@ -316,16 +318,16 @@ export const toLocalSession = (file: SessionFile): LocalSession => {
         if (path === undefined) {
           continue
         }
-        // 图片只能在本会话目录下，同一条目不能对应不同文件。
+        // 原件只能在本会话目录下，同一条目不能对应不同文件。
         if (
           !path.startsWith(sessionFilesDir(file.id)) ||
-          (images.get(path) ?? entry.id) !== entry.id
+          (attachments.get(path)?.id ?? entry.id) !== entry.id
         ) {
           fail('backupInvalidFiles')
         }
-        images.set(path, entry.id)
+        attachments.set(path, { id: entry.id, isImage: entry.is_image, name: entry.file_name })
       }
     }
   }
-  return { session, images }
+  return { session, attachments }
 }

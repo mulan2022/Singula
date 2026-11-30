@@ -27,8 +27,10 @@ import java.util.Map;
 public final class ChatWebView {
     private static final String ORIGIN = "https://localhost";
     private static final String VOICE_AUDIO = "/_voice_audio/";
+    private static final String HTML_PREVIEW = "/_preview/";
+    private static final int MAX_PREVIEW_HTML_BYTES = 4 * 1024 * 1024;
     private static final String CONTENT_SECURITY_POLICY =
-        "script-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; "
+        "script-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; "
         + "connect-src 'self' https://api.deepseek.com wss://relay.paseo.sh";
     private static volatile ChatWebView current;
 
@@ -37,8 +39,10 @@ public final class ChatWebView {
     private final Context context;
     private final MutableContextWrapper viewContext;
     private final ProviderApi providerApi = new ProviderApi();
+    private final String cameraCapability = java.util.UUID.randomUUID().toString();
     private volatile MainActivity activity;
     private volatile boolean floating;
+    private String replyDestination;
     private boolean runningHeartbeat;
     private boolean observing;
 
@@ -62,11 +66,11 @@ public final class ChatWebView {
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        phoneTools = new PhoneToolsBridge(context, this::notifyIntentResult);
+        phoneTools = new PhoneToolsBridge(context, this::notifyIntentResult, this::notifyCameraResult, cameraCapability);
         view.setWebViewClient(new LocalContent());
         view.addJavascriptInterface(providerApi, "AndroidProviderApi");
         view.addJavascriptInterface(phoneTools, "AndroidPhoneTools");
-        view.addJavascriptInterface(new HeartbeatJob.Bridge(), "AndroidHeartbeat");
+        view.addJavascriptInterface(new HeartbeatJob.Bridge(context), "AndroidHeartbeat");
         view.addJavascriptInterface(new ExportFiles(), "AndroidLocalFiles");
         view.addJavascriptInterface(new FloatingChat(), "AndroidFloatingChat");
         view.addJavascriptInterface(new ComposerVoice(), "AndroidVoiceRecording");
@@ -133,6 +137,7 @@ public final class ChatWebView {
 
     void notifyFloatingChat(String status) {
         if ("open".equals(status) || "closed".equals(status)) floating = "open".equals(status);
+        if (floating) phoneTools.cancelCamera(null);
         view.evaluateJavascript("window.dispatchEvent(new CustomEvent('android-floating-chat', {detail:"
             + JSONObject.quote(status) + "}))", null);
     }
@@ -154,10 +159,28 @@ public final class ChatWebView {
 
     private String voiceAudioId;
     private byte[] voiceAudio;
+    private String previewHtmlId;
+    private byte[] previewHtml;
 
     synchronized void setVoiceAudio(String runId, byte[] wav) {
         voiceAudioId = runId;
         voiceAudio = wav;
+    }
+
+    synchronized String setHtmlPreview(String id, String html) {
+        if (id == null || html == null) return "";
+        String safeId = id.replaceAll("[^A-Za-z0-9._-]", "");
+        if (safeId.isEmpty() || safeId.length() > 64) return "";
+        byte[] bytes = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (bytes.length > MAX_PREVIEW_HTML_BYTES) return "";
+        previewHtmlId = safeId;
+        previewHtml = bytes;
+        return ORIGIN + HTML_PREVIEW + safeId;
+    }
+
+    private synchronized byte[] getHtmlPreview(String id) {
+        if (id == null || !id.equals(previewHtmlId)) return null;
+        return previewHtml;
     }
 
     synchronized void clearVoiceAudio(String runId) {
@@ -193,7 +216,20 @@ public final class ChatWebView {
         }
     }
 
+    synchronized void openReply(String folderId, String sessionId) {
+        replyDestination = new org.json.JSONArray().put(folderId).put(sessionId).toString();
+        view.evaluateJavascript("window.dispatchEvent(new Event('android-open-reply'))", null);
+    }
+
     public final class FloatingChat {
+        @JavascriptInterface public String takeReplyDestination() {
+            synchronized (ChatWebView.this) {
+                String destination = replyDestination;
+                replyDestination = null;
+                return destination;
+            }
+        }
+
         @JavascriptInterface public boolean active() { return floating; }
 
         @JavascriptInterface public void open() {
@@ -202,9 +238,17 @@ public final class ChatWebView {
         }
 
         @JavascriptInterface public void notifyReply(String session, String run, String text, boolean currentChat) {
-            MainActivity owner = activity;
-            if (owner != null && floating && session != null && run != null && text != null)
-                owner.runOnUiThread(() -> owner.floatingReply(session, run, text, currentChat));
+            if (session == null || run == null || text == null || text.trim().isEmpty()
+                    || "HEARTBEAT_OK".equals(text.trim())) return;
+            String folder = PhoneToolsBridge.currentFolder(context);
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                MainActivity owner = activity;
+                if (floating && owner != null) {
+                    owner.floatingReply(session, run, text, currentChat);
+                } else if (owner == null || !owner.isChatActivityVisible()) {
+                    ChatReplyNotification.show(context, folder, session, text);
+                }
+            });
         }
 
         @JavascriptInterface public void focusInput(boolean focused) {
@@ -223,8 +267,16 @@ public final class ChatWebView {
     }
 
     private void notifyIntentResult(String id, String error) {
+        notifyPhoneResult("android-intent-result", id, error);
+    }
+
+    private void notifyCameraResult(String id, String error) {
+        notifyPhoneResult("android-camera-result", id, error);
+    }
+
+    private void notifyPhoneResult(String event, String id, String error) {
         if (current != this) return;
-        view.evaluateJavascript("window.dispatchEvent(new CustomEvent('android-intent-result', {detail:{id:"
+        view.evaluateJavascript("window.dispatchEvent(new CustomEvent(" + JSONObject.quote(event) + ", {detail:{id:"
             + JSONObject.quote(id) + ",error:" + JSONObject.quote(error) + "}}))", null);
     }
 
@@ -259,6 +311,14 @@ public final class ChatWebView {
     }
 
     private final class LocalContent extends WebViewClient {
+        @Override public void onPageFinished(WebView finishedView, String url) {
+            Uri page = Uri.parse(url);
+            if (current == ChatWebView.this && isLocal(page) && "/index.html".equals(page.getPath())) {
+                // JavascriptInterface is visible to subframes. Only the trusted top page receives this capability.
+                finishedView.evaluateJavascript("window.__singulaCameraCapability=" + JSONObject.quote(cameraCapability), null);
+            }
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
@@ -287,6 +347,11 @@ public final class ChatWebView {
                     byte[] wav = takeVoiceAudio(path.substring(VOICE_AUDIO.length()));
                     return wav == null ? missingAsset() : new WebResourceResponse("audio/wav", null, 200, "OK",
                         Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(wav));
+                }
+                if (path.startsWith(HTML_PREVIEW)) {
+                    byte[] htmlBytes = getHtmlPreview(path.substring(HTML_PREVIEW.length()));
+                    return htmlBytes == null ? missingAsset() : new WebResourceResponse("text/html", "UTF-8", 200, "OK",
+                        Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(htmlBytes));
                 }
             }
             if ("/".equals(path)) path = "/index.html";

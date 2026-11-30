@@ -1,9 +1,12 @@
 import { createId } from '../../utils/id.js'
 import { getActiveFolderId, readFolderValue, writeFolderValue } from '../chat/folderStorage.js'
 
-export type PhoneFeature = 'capture' | 'intents' | 'heartbeat' | 'ocr'
+export type PhoneFeature = 'capture' | 'camera' | 'intents' | 'heartbeat' | 'ocr'
+export type PhoneCameraLens = 'front' | 'back'
+export const cameraPhotoToolName = 'phone_camera_photo'
 
 export type PhoneToolsState = Record<PhoneFeature, boolean> & {
+  cameraAuthorized: boolean
   captureActive: boolean
   captureStatus: string
   captureMessage: string
@@ -27,6 +30,7 @@ export type PhoneToolsState = Record<PhoneFeature, boolean> & {
 
 declare global {
   interface Window {
+    __singulaCameraCapability?: string
     AndroidPhoneTools?: {
       state(): string
       setFolder?(folderId: string): void
@@ -36,6 +40,11 @@ declare global {
       startCapture(): void
       stopCapture(): void
       captureFrame(): string
+      requestCameraPermission?(capability: string): void
+      setCameraEnabled?(capability: string, enabled: boolean): boolean
+      requestCameraPhoto?(capability: string, id: string, lens: PhoneCameraLens): boolean
+      takeCameraPhoto?(capability: string, id: string): string
+      cancelCameraPhoto?(capability: string, id: string): void
       captureStatus?(): string
       configureOcr?(sessionId: string, intervalSeconds: number, batchChars: number, waitSeconds: number, changePercent: number): string
       pendingObservation?(): string
@@ -43,11 +52,14 @@ declare global {
       observationImage?(batchId: string, imageId: string, sessionId: string): string
       completeObservation?(batchId: string, status: 'done' | 'busy' | 'error'): void
       configureHeartbeat(mode: string, value: string, task: string, sessionId: string): string
+      canScheduleExactHeartbeat?(): boolean
+      requestExactHeartbeat?(): void
       requestNotifications(): void
       runIntent(action: string, args: string, requestId: string): string
     }
     AndroidHeartbeat?: {
       isHeadless(): boolean
+      configureDiary?(enabled: boolean): boolean
       pending(): string
       complete(id: string, status: 'done' | 'busy' | 'error', result: string): void
     }
@@ -82,7 +94,7 @@ const noSchedule: HeartbeatSchedule = { mode: 'off', value: '', task: '', sessio
 
 export const readPhoneTools = (folderId = getActiveFolderId()): PhoneToolsState => {
   const defaults: PhoneToolsState = {
-    capture: false, intents: false, heartbeat: false, ocr: false, captureActive: false, captureStatus: '', captureMessage: '',
+    capture: false, camera: false, cameraAuthorized: false, intents: false, heartbeat: false, ocr: false, captureActive: false, captureStatus: '', captureMessage: '',
     ocrSessionId: '', ocrIntervalSeconds: 1, ocrBatchChars: 500, ocrWaitSeconds: 15,
     ocrChangePercent: 60, ocrStatus: '', ocrFrames: 0, ocrBytes: 0,
     ...noSchedule, nextAt: 0, lastAt: 0, lastResult: '', lastFailed: false,
@@ -122,7 +134,12 @@ const saveBrowserPhoneTools = (update: Partial<PhoneToolsState>) => {
 export const setPhoneFeature = (feature: PhoneFeature, enabled: boolean) => {
   const bridge = getPhoneBridge()
   if (bridge) {
-    bridge.setEnabled(feature, enabled)
+    if (feature === 'camera') {
+      const capability = window.__singulaCameraCapability
+      if (!capability || !bridge.setCameraEnabled?.(capability, enabled)) { return false }
+    } else {
+      bridge.setEnabled(feature, enabled)
+    }
     window.dispatchEvent(new Event(phoneSettingsChangeEvent))
     return true
   }
@@ -156,6 +173,56 @@ export const saveOcrSettings = (value: OcrSettings) => {
       value.ocrWaitSeconds, value.ocrChangePercent) ?? '请安装支持 OCR 的安卓客户端'
   }
   return saveBrowserPhoneTools(value) ? '' : '无法保存 OCR 设置'
+}
+
+export const requestPhoneCameraPermission = () => {
+  const capability = window.__singulaCameraCapability
+  if (capability) { getPhoneBridge()?.requestCameraPermission?.(capability) }
+}
+
+export const takePhonePhoto = (lens: PhoneCameraLens, signal: AbortSignal): Promise<{ data: string; error: string }> => {
+  const bridge = getPhoneBridge()
+  signal.throwIfAborted()
+  const capability = window.__singulaCameraCapability
+  if (!capability || !bridge?.requestCameraPhoto || !bridge.takeCameraPhoto) {
+    return Promise.resolve({ data: '', error: 'unavailable' })
+  }
+  const id = createId()
+  return new Promise((resolve) => {
+    const finish = (data: string, error: string) => {
+      window.clearTimeout(timeout)
+      window.removeEventListener('android-camera-result', onResult)
+      signal.removeEventListener('abort', onAbort)
+      resolve({ data, error })
+    }
+    const onResult = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; error?: string }>).detail
+      if (detail?.id !== id) { return }
+      if (detail.error) {
+        finish('', detail.error)
+      } else {
+        try {
+          const data = bridge.takeCameraPhoto?.(capability, id) ?? ''
+          finish(data, data ? '' : 'unavailable')
+        } catch {
+          finish('', 'unavailable')
+        }
+      }
+    }
+    const cancel = (error: string) => {
+      finish('', error)
+      bridge.cancelCameraPhoto?.(capability, id)
+    }
+    const onAbort = () => cancel('cancelled')
+    const timeout = window.setTimeout(() => cancel('timeout'), 10_000)
+    window.addEventListener('android-camera-result', onResult)
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      if (!bridge.requestCameraPhoto?.(capability, id, lens)) { finish('', 'unavailable') }
+    } catch {
+      finish('', 'unavailable')
+    }
+  })
 }
 
 export const runPhoneIntent = (action: string, args: string, signal: AbortSignal): Promise<string> => {

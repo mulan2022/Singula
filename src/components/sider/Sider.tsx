@@ -21,8 +21,9 @@ import { openFavorites, useFavorites } from '../../services/chat/favorites.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import { FolderSwitcher } from './FolderSwitcher.js'
+import { CodeSiderBody } from './CodeSiderBody.js'
 import { AppSectionToggle } from '../code/AppSectionToggle.js'
-import { setAppSection } from '../../services/code/appSection.js'
+import { setAppSection, useAppSection } from '../../services/code/appSection.js'
 import styles from './Sider.module.css'
 
 const MOVE_MEMORY_WARNED_KEY = 'chat-demo:move-folder-memory-warned'
@@ -46,6 +47,7 @@ const markMoveMemoryWarningSeen = () => {
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
+  const appSection = useAppSection((state) => state.active)
   const favoriteCount = useFavorites(state => state.items.length)
   const sessions = useChatStore((state) => state.sessions)
   const folders = useChatStore((state) => state.folders)
@@ -122,7 +124,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           <AppSectionToggle
             idPrefix={mobile ? 'mobile-sider-' : ''}
             className={styles.sectionToggle}
-            onChange={mobile ? closeMobileSider : undefined}
           />
           <IconButton
             size="m"
@@ -133,6 +134,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           />
         </div>
       </div>
+      {appSection === 'code' ? (
+        <CodeSiderBody />
+      ) : (
+        <>
       <FolderSwitcher />
       <button
         type="button"
@@ -238,6 +243,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           <span className={styles.settingsLabel}>{t('settings')}</span>
         </button>
       </div>
+        </>
+      )}
       {deleting ? (
         <Modal
           title={t('deleteSessionModalContentTitle')}

@@ -15,7 +15,7 @@ test('hello validates the pairing token and closes an invalid client', async (t)
   const valid = await gateway.connect();
   const welcome = await valid.hello();
   assert.equal(welcome.version, '0.1.0');
-  assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity']);
+  assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
 });
 
 test('create, prompt, and coalesced OAR events use one gateway session', async (t) => {
@@ -25,7 +25,7 @@ test('create, prompt, and coalesced OAR events use one gateway session', async (
 
   client.send({ type: 'agents/list' });
   const list = await client.next('agents/list/result');
-  assert.deepEqual(list.agents.map((agent) => agent.id), ['codex', 'kimi', 'claude', 'antigravity']);
+  assert.deepEqual(list.agents.map((agent) => agent.id), ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
   assert.equal(list.agents[0].installation.kind, 'available');
   assert.deepEqual(list.agents[0].models, []);
   assert.equal(list.agents[1].installation.kind, 'available');
@@ -100,6 +100,22 @@ test('session controls use the selected Antigravity runtime', async (t) => {
   await client.next('session/disposed');
 });
 
+test('session controls use the selected DSH runtime', async (t) => {
+  const gateway = await startTestGateway(t);
+  const client = await gateway.connect();
+  await client.hello();
+
+  client.send({ type: 'session/create', agent: 'dsh', cwd: process.cwd(), resume: 'dsh-native-1' });
+  const created = await client.next('session/created');
+  client.send({ type: 'session/prompt', sessionId: created.sessionId, text: 'hello' });
+  assert.equal((await client.next('session/prompt/result')).accepted, true);
+  const text = await client.next('session/event', (message) => message.event.kind === 'text_delta');
+  assert.equal(text.event.text, 'DSH: hello');
+
+  client.send({ type: 'session/dispose', sessionId: created.sessionId });
+  await client.next('session/disposed');
+});
+
 test('agents/list probes Kimi independently of Codex', async (t) => {
   const gateway = await startTestGateway(t, undefined, {
     kimiInstallation: async () => { throw new Error('private probe failure'); },
@@ -114,7 +130,7 @@ test('agents/list probes Kimi independently of Codex', async (t) => {
   assert.deepEqual(result.agents[1], {
     id: 'kimi',
     models: [],
-    error: { code: 'agent_unavailable', message: 'Kimi is not available.' },
+    error: { code: 'agent_unavailable', message: 'Kimi Code is not available.' },
   });
 });
 
@@ -327,4 +343,25 @@ test('session_create_failed omits causes that may contain credentials', async (t
     message: 'The Codex session could not be created.',
   });
   assert.equal(JSON.stringify(error).includes(secret), false);
+});
+
+test('gateway/config updates sessionIdleMs including disabling auto-close with 0', async (t) => {
+  const gateway = await startTestGateway(t);
+  const client = await gateway.connect();
+  await client.hello();
+
+  client.send({ type: 'gateway/config', sessionIdleMs: 3_600_000 });
+  assert.deepEqual(await client.next('gateway/config/result'), {
+    type: 'gateway/config/result',
+    sessionIdleMs: 3_600_000,
+  });
+
+  client.send({ type: 'gateway/config', sessionIdleMs: 0 });
+  assert.deepEqual(await client.next('gateway/config/result'), {
+    type: 'gateway/config/result',
+    sessionIdleMs: 0,
+  });
+
+  client.send({ type: 'gateway/config', sessionIdleMs: 500 });
+  assert.equal((await client.next('error')).code, 'invalid_request');
 });

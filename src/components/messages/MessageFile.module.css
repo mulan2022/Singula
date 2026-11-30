@@ -113,3 +113,14 @@ button.image {
     transform: rotate(360deg);
   }
 }
+
+.generatedImage {
+  width: min(100%, 420px);
+  height: auto;
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}

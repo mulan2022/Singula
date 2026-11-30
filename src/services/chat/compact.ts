@@ -28,6 +28,7 @@ export const summarizeConversation = async (
 ): Promise<NonNullable<AssistantMessage['compact']>> => {
   const settings = useSettings.getState()
   const key = getProviderKey(settings, selection.provider)
+  const profile = settings.providerProfiles[selection.provider]
   if (!key) {
     throw new Error('Missing model API key')
   }
@@ -50,8 +51,8 @@ export const summarizeConversation = async (
       model: selection.model, system: instructions, messages, tools: [],
       thinking: { type: 'disabled' }, max_tokens: 8192,
     }, signal)
-    : streamProviderMessage(selection, key, settings.providerProfiles[selection.provider]?.base ?? providers[selection.provider].base,
-      messages, signal, { instructions, tools: [] })
+    : streamProviderMessage(selection, key, profile?.base ?? providers[selection.provider].base,
+      messages, signal, { instructions, tools: [], anthropicAuth: profile?.anthropicAuth })
   let output = ''
   let completed = false
   for await (const event of events) {

@@ -63,6 +63,7 @@ export type ChatMessage = {
   accumulated_token_usage: number
   local_token_usage?: { latest: MessageUsage; total: MessageUsage }
   local_compact?: { summary: string; created_at: Iso8601Utc }
+  local_edited?: true
   inserted_at: Iso8601Utc
   /** 按发生顺序排列 */
   fragments: Fragment[]

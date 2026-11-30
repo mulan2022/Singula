@@ -58,7 +58,7 @@ test('real index serves HTTP health and WebSocket hello without Codex', async (t
   const client = await connect(`ws://127.0.0.1:${port}/gateway`, clients);
   const welcome = await client.hello();
   assert.equal(welcome.version, '0.1.0');
-  assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity']);
+  assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
   assert.equal(output.includes(TEST_TOKEN), false);
   assert.equal(errors.includes(TEST_TOKEN), false);
 });

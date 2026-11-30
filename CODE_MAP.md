@@ -122,6 +122,7 @@
 | SSE 解析 | `api/sse.ts`、`api/parseEvent.ts:195` |
 | 客户端工具往返（跑工具再续请求） | `api/toolStep.ts:58 streamClientTools` |
 | 请求发送通道（浏览器 fetch vs APK 原生转发） | `api/providerTransport.ts` |
+| 聊天生图服务商与配置 | `api/imageGeneration.ts`、`settings.ts` 的 `readImageProfile`、`components/settings/ModelSettings.tsx` 的 `ImageModelSettings` |
 | 错误分类 / 重试判定 | `api/errors.ts` |
 | 请求留档（收藏用的原始 JSON） | `api/requestCapture.ts` + `chat/requestJournal.ts` + `db.ts` 的 `requestJournals`/`requestPayloads` |
 | 内置联网搜索 / 读链接 | `api/webSearch.ts`、`store.ts:71 serverTools`、类型在 `api/types.ts` |
@@ -137,6 +138,7 @@
 | 记忆相关提示词（中文常量） | `chat/memoryPrompts.ts` |
 | Dream 的提示词（Markdown 文件，打包时按 asset/source 内联） | `chat/prompts/dream-extract-chat.md`、`dream-merge.md`、`compact.md` |
 | Dream 执行 / 调度 | `chat/dream.ts`（`isDreamDue:23`、`runDream:265`）、`chat/dreamScheduler.ts` |
+| 夜间日记、亲密度热力图 | `chat/diary.ts`、`settings/DiaryCalendar.tsx`、`messages/DiaryCard.tsx`，由 `chat/heartbeat.ts` 分派夜间唤醒 |
 | 关键词召回 / RCC 补丁 | `chat/recall.ts`（`tokenize:72`、`rankPatch:78`、`buildRecentRecall:121`、`findRccPatch:142`） |
 | 给模型用的记忆工具 | `chat/memoryTools.ts:17`（定义）/`:100`（执行） |
 | 记忆来源标注清洗 | `chat/memorySources.ts` |
@@ -148,7 +150,7 @@
 | 设置项（Key、模型、语言、主题、音色、思考、搜索、压缩阈值） | `services/settings.ts`（`KEYS` 表在 `:34`，全部按文件夹作用域） |
 | 新增设置项的标准动作 | ①`settings.ts` 加字段 + `KEYS` 条目 + `setXxx` ②`folderStorage` 已自动按 folder 隔离 ③UI 加在 `SettingsDialog` 对应分节 |
 | 文件夹作用域存储 | `chat/folderStorage.ts`（`readFolderValue:42`、`writeFolderValue:50`、`migrateLegacyFolderStorage:63`） |
-| IndexedDB 表 / 版本迁移 | `chat/db.ts`（`DB_VERSION=14`，表：`folders` `sessions` `sessionSummaries` `files` `sessionsStaging` `filesStaging` `requestJournals` `requestPayloads` `favorites` `favoriteSnapshots`） |
+| IndexedDB 表 / 版本迁移 | `chat/db.ts`（`DB_VERSION=15`，表：`folders` `sessions` `sessionSummaries` `files` `sessionsStaging` `filesStaging` `requestJournals` `requestPayloads` `favorites` `favoriteSnapshots` `diaries`） |
 | 草稿（按文件夹 + 会话） | `chat/drafts.ts` |
 
 ### 3.6 Android 壳 / 桥
@@ -161,6 +163,7 @@
 | 手机工具开关与系统 Intent | `PhoneToolsBridge.java`（`state():188`、`setEnabled:217`、`startCapture:241`、`runIntent:404`、`buildIntent:344`） |
 | 屏幕共享取帧 | `ScreenCaptureService.java`（`keepLatestFrame:248`、`frameStatus:333`） |
 | OCR 采样循环 / 文字门槛 / 差分 | `ScreenObserver.java`（`tick:117`）、`OcrTextGate.java`（`cleanLine:36`、`key:69`、`misread:146`）、`OcrFrameBuffer.java`（`changedLine:105`） |
+| 单张相机照片（前置 / 后置） | `PhoneCamera.java`、`PhoneToolsBridge.java`、`src/services/chat/phoneTools.ts` |
 | 定时唤醒（JobScheduler + Alarm） | `HeartbeatJob.java`（`configure:88`、`nextTime:160`、`enqueue:178`、`armLocalWakeup:256`） |
 | 原生代发 HTTPS（绕 CORS） | `ProviderApi.java:77 prepare` / `:93 cancel`，Web 侧拦截 `/_provider_api/{id}` |
 | 导出到本机文件 | `ChatWebView.ExportFiles.begin/append/chooseDestination/cancel` |
@@ -272,7 +275,7 @@ Web 侧的类型声明分散在各调用文件顶部的 `declare global { interf
 
 ## 7. 不变量与坑
 
-1. **IndexedDB 版本号 `DB_VERSION=14`**：加表/索引必须递增并在 `upgrade` 里迁移，用户数据不能清。
+1. **IndexedDB 版本号 `DB_VERSION=15`**：加表/索引必须递增并在 `upgrade` 里迁移，用户数据不能清。
 2. **设置与内容分层**：设置 → localStorage（按文件夹作用域，`folderStorage`）；对话/附件/收藏 → IndexedDB。新增设置别直接 `localStorage.setItem`。
 3. **记忆注入按会话冻结**：已发送的历史前缀不能被新记忆改写（README 有明确承诺），不要"顺手在渲染时重读记忆"。
 4. **i18n 单向源**：`TranslationKey = keyof typeof zh`，`en.ts` 缺 key 会在类型上暴露；中文注释 ≠ 界面文案。

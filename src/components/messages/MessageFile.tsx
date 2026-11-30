@@ -53,12 +53,16 @@ export const MessageFile = ({
   file,
   folderId = DEFAULT_FOLDER_ID,
   onRetry,
+  generated = false,
+  download = false,
 }: {
   file: FileAttachment
   /** 临时默认到默认文件夹，调用方接入后应传入消息所属文件夹。 */
   folderId?: string
   /** 本条消息补传失败且可重试时提供 */
   onRetry: (() => void) | null
+  generated?: boolean
+  download?: boolean
 }) => {
   const t = useTranslate()
   const url = useFileUrl(folderId, file.id)
@@ -71,7 +75,7 @@ export const MessageFile = ({
 
   const retry = retryable ? onRetry : null
   const openFile = () => {
-    if (isAndroidApp()) {
+    if (generated || download || isAndroidApp()) {
       void loadFile(folderId, file.id)
         .then((blob) => blob && saveLocalFile(file.name, blob))
         .catch((error: unknown) => showToast(error instanceof Error ? error.message : String(error)))
@@ -151,13 +155,13 @@ export const MessageFile = ({
     // 正常态：链接到原件
     return url ? (
       <a
-        className={clsx(styles.image, styles.imageThumb)}
+        className={clsx(styles.image, generated ? styles.generatedImage : styles.imageThumb)}
         href={url}
         target="_blank"
         rel="noreferrer"
         title={file.name}
         onClick={(event) => {
-          if (isAndroidApp()) {
+          if (generated || download || isAndroidApp()) {
             event.preventDefault()
             openFile()
           }

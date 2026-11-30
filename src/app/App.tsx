@@ -9,6 +9,7 @@ import {
   initChat,
   retrySaveSessions,
   selectSession,
+  switchFolder,
   useChatStore,
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
@@ -105,10 +106,26 @@ export const App = () => {
       const error = controlObservation(action, sessionId)
       if (error) { showToast(error) }
     }
+    const openReply = async () => {
+      const target = window.AndroidFloatingChat?.takeReplyDestination?.()
+      if (!target) { return }
+      const [folderId, sessionId] = JSON.parse(target) as [string, string]
+      await initChat()
+      if (useChatStore.getState().activeFolderId !== folderId && !(await switchFolder(folderId))) { return }
+      setAppSection('chat')
+      closeSettings()
+      closeMobileSider()
+      closeSearchPanel()
+      closeFavorites()
+      selectSession(sessionId)
+    }
+    window.addEventListener('android-open-reply', openReply)
+    void openReply()
     window.addEventListener('android-floating-chat', onFloatingChange)
     window.addEventListener('android-floating-session', onFloatingSession)
     window.addEventListener('android-observation-action', onObservationAction)
     return () => {
+      window.removeEventListener('android-open-reply', openReply)
       window.removeEventListener('android-floating-chat', onFloatingChange)
       window.removeEventListener('android-floating-session', onFloatingSession)
       window.removeEventListener('android-observation-action', onObservationAction)

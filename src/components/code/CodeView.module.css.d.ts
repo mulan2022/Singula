@@ -35,5 +35,7 @@ declare const classes: {
   readonly hostKeyHeader: string
   readonly hostKeyActions: string
   readonly nativeSurface: string
+  readonly quickSetup: string
+  readonly quickSetupCmd: string
 }
 export = classes

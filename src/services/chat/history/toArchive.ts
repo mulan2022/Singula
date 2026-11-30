@@ -13,7 +13,7 @@ import type {
   SessionIndexEntry,
 } from './format.js'
 
-/** 返回图片原件在 ZIP 里的条目名；无原件或非图片附件返回 null，仅导出元数据。 */
+/** 返回附件原件在 ZIP 里的条目名；缺少原件时只导出元数据。 */
 export type ExportImage = (file: { id: string; name: string; isImage: boolean }) => string | null
 
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -24,8 +24,8 @@ const isoOrNull = (value: string | null) => {
   return Number.isFinite(ms) ? iso(ms) : null
 }
 
-const userFragments = (message: UserMessage, exportImage: ExportImage): Fragment[] => {
-  const files = message.files.map((file): FileEntry => {
+const attachmentFragments = (message: Message, exportImage: ExportImage): Fragment[] => {
+  const files = (message.files ?? []).map((file): FileEntry => {
     const isImage = file.isImage
     return {
       id: file.id,
@@ -39,11 +39,12 @@ const userFragments = (message: UserMessage, exportImage: ExportImage): Fragment
       height: null,
     }
   })
-  return [
-    ...(files.length > 0 ? [{ type: 'FILE' as const, files }] : []),
-    { type: 'REQUEST', content: message.content },
-  ]
+  return files.length ? [{ type: 'FILE', files }] : []
 }
+
+const userFragments = (message: UserMessage, exportImage: ExportImage): Fragment[] => [
+  ...attachmentFragments(message, exportImage), { type: 'REQUEST', content: message.content },
+]
 
 const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined): Fragment[] => {
   const { input } = tool
@@ -252,6 +253,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       ...(message.role === 'assistant' && message.compact ? {
         local_compact: { summary: message.compact.summary, created_at: iso(message.compact.createdAt) },
       } : {}),
+      ...(message.role === 'assistant' && message.manualEdit ? { local_edited: true } : {}),
       inserted_at: iso(message.createdAt),
       ...(message.role === 'user' && message.heartbeat ? {
         local_heartbeat: {
@@ -263,7 +265,9 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
         },
       } : {}),
       fragments:
-        message.role === 'user' ? userFragments(message, exportImage) : assistantFragments(message),
+        message.role === 'user' ? userFragments(message, exportImage) : [
+          ...assistantFragments(message), ...attachmentFragments(message, exportImage),
+        ],
     }
   })
   const current = getVisibleMessages(session).at(-1)

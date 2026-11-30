@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -6,11 +6,15 @@ import {
   getVisibleMessages,
   type MessageVersions,
 } from '../../services/chat/branches.js'
+import { loadDiaries, reportStorageError } from '../../services/chat/db.js'
+import { diaryChangedEvent } from '../../services/chat/diary.js'
+import { diaryDay, type DiaryEntry } from '../../services/chat/diaryTypes.js'
 import { observationDisplayText } from '../../services/chat/observationContent.js'
 import { finishMessageJump, selectMessageVersion, useChatStore } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
+import { DiaryCard } from './DiaryCard.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { UserMessage } from './UserMessage.js'
 import clsx from 'clsx'
@@ -70,6 +74,43 @@ export const MessageList = ({
   const path = getVisibleMessages(session)
   const latestReply = path.findLast((message) => message.role === 'assistant')
   const messages = compact ? latestReply ? [latestReply] : [] : path
+  const [diaries, setDiaries] = useState<DiaryEntry[]>([])
+  useEffect(() => {
+    if (compact) {
+      return
+    }
+    let active = true
+    const read = () => {
+      void loadDiaries(session.folderId, session.id).then((entries) => {
+        if (active) {
+          setDiaries(entries)
+        }
+      }).catch(reportStorageError('read conversation diaries'))
+    }
+    read()
+    window.addEventListener(diaryChangedEvent, read)
+    return () => {
+      active = false
+      window.removeEventListener(diaryChangedEvent, read)
+    }
+  }, [compact, session.folderId, session.id])
+  const diariesByAnchor = new Map<string, DiaryEntry[]>()
+  if (!compact && diaries.length) {
+    const ids = new Set(session.messages.map(({ id }) => id))
+    for (const entry of diaries) {
+      if (entry.folderId !== session.folderId || entry.sessionId !== session.id) {
+        continue
+      }
+      // 历史导入会重新分配消息 ID。保留日记，锚点缺失时按日期展示在当天最后一条消息后。
+      const anchor = ids.has(entry.anchorMessageId) ? entry.anchorMessageId
+        : messages.findLast((message) => diaryDay(new Date(message.createdAt)) === entry.day)?.id
+      if (anchor) {
+        const entries = diariesByAnchor.get(anchor) ?? []
+        entries.push(entry)
+        diariesByAnchor.set(anchor, entries)
+      }
+    }
+  }
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -186,43 +227,45 @@ export const MessageList = ({
       <div ref={isMobile ? undefined : scrollRef} className={clsx(styles.container, compact && styles.compact)}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
-              message.role === 'user' ? (
-                message.heartbeat ? (
-                  <div key={message.id} data-chat-message-id={message.id} className={styles.heartbeat}>
-                    {message.heartbeat.schedule?.mode === 'screen_ocr' ? (
-                      <OcrEvent task={message.heartbeat.task}
-                        summary={t('phoneOcrEvent', { time: new Date(message.heartbeat.at).toLocaleString() })} />
-                    ) : t('phoneHeartbeatEvent', { time: new Date(message.heartbeat.at).toLocaleString() })}
-                  </div>
+            {messages.map((message, index) => (
+              <Fragment key={message.id}>
+                {message.role === 'user' ? (
+                  message.heartbeat ? (
+                    <div data-chat-message-id={message.id} className={styles.heartbeat}>
+                      {message.heartbeat.schedule?.mode === 'screen_ocr' ? (
+                        <OcrEvent task={message.heartbeat.task}
+                          summary={t('phoneOcrEvent', { time: new Date(message.heartbeat.at).toLocaleString() })} />
+                      ) : t('phoneHeartbeatEvent', { time: new Date(message.heartbeat.at).toLocaleString() })}
+                    </div>
+                  ) : (
+                    <UserMessage
+                      sessionId={session.id}
+                      message={message}
+                      retryUploadId={uploadRetryId}
+                      isFirst={index === 0}
+                      isLast={index === lastIndex || index === lastIndex - 1}
+                      busy={busy}
+                      versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+                      onSelectVersion={selectVersion}
+                    />
+                  )
                 ) : (
-                  <UserMessage
-                    key={message.id}
+                  <AssistantMessage
                     sessionId={session.id}
                     message={message}
-                    retryUploadId={uploadRetryId}
-                    isFirst={index === 0}
-                    isLast={index === lastIndex || index === lastIndex - 1}
+                    isLast={index === lastIndex}
+                    hasQuestion={messages[index - 1]?.role === 'user'}
+                    streaming={streaming && index === lastIndex &&
+                      (message.status === 'pending' || message.status === 'streaming')}
                     busy={busy}
+                    compact={compact}
                     versions={versions.get(message.id) ?? EMPTY_VERSIONS}
                     onSelectVersion={selectVersion}
                   />
-                )
-              ) : (
-                <AssistantMessage
-                  key={message.id}
-                  sessionId={session.id}
-                  message={message}
-                  isLast={index === lastIndex}
-                  streaming={streaming && index === lastIndex &&
-                    (message.status === 'pending' || message.status === 'streaming')}
-                  busy={busy}
-                  compact={compact}
-                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                  onSelectVersion={selectVersion}
-                />
-              )
-            )}
+                )}
+                {diariesByAnchor.get(message.id)?.map((entry) => <DiaryCard key={entry.day} entry={entry} />)}
+              </Fragment>
+            ))}
           </div>
         </div>
         {footer}

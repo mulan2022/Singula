@@ -13,6 +13,70 @@ import {
 
 export const DEFAULT_RELAY_ENDPOINT = 'wss://relay.paseo.sh';
 const PAIRING_PREFIX = 'sgr1.';
+export const RELAY_CHUNK_THRESHOLD = 48_000;
+export const RELAY_CHUNK_SIZE = 48_000;
+const RELAY_MAX_INFLIGHT = 16;
+const RELAY_MAX_REASSEMBLED_CHARS = 28 * 1024 * 1024;
+
+/** Split oversized JSON strings into WebSocket-safe frames (< 1 MiB Cloudflare DO cap). */
+export function splitRelayChunks(data) {
+  if (typeof data !== 'string' || data.length <= RELAY_CHUNK_THRESHOLD) return [data];
+  const id = randomBytes(8).toString('hex');
+  const total = Math.ceil(data.length / RELAY_CHUNK_SIZE);
+  const frames = [];
+  for (let i = 0; i < total; i += 1) {
+    const slice = data.slice(i * RELAY_CHUNK_SIZE, (i + 1) * RELAY_CHUNK_SIZE);
+    frames.push(JSON.stringify({ __sgrChunk: 1, id, i, n: total, d: slice }));
+  }
+  return frames;
+}
+
+/** Reassembles chunked relay frames while passing ordinary messages straight through. */
+export class RelayChunkReassembler {
+  #inflight = new Map();
+
+  push(data) {
+    if (typeof data !== 'string' || !data.startsWith('{"__sgrChunk":1,')) return data;
+    let frame;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      return data;
+    }
+    if (!frame || frame.__sgrChunk !== 1 || typeof frame.id !== 'string' || typeof frame.d !== 'string') return data;
+    if (!Number.isInteger(frame.i) || !Number.isInteger(frame.n) || frame.n < 1 || frame.i < 0 || frame.i >= frame.n) {
+      return null;
+    }
+    if (frame.n * RELAY_CHUNK_SIZE > RELAY_MAX_REASSEMBLED_CHARS) return null;
+
+    let entry = this.#inflight.get(frame.id);
+    if (!entry) {
+      if (this.#inflight.size >= RELAY_MAX_INFLIGHT) {
+        const oldestKey = this.#inflight.keys().next().value;
+        if (oldestKey !== undefined) this.#inflight.delete(oldestKey);
+      }
+      entry = { parts: new Array(frame.n), received: 0, total: frame.n };
+      this.#inflight.set(frame.id, entry);
+    }
+    if (entry.total !== frame.n) {
+      this.#inflight.delete(frame.id);
+      return null;
+    }
+    if (entry.parts[frame.i] === undefined) {
+      entry.parts[frame.i] = frame.d;
+      entry.received += 1;
+    }
+    if (entry.received === entry.total) {
+      this.#inflight.delete(frame.id);
+      return entry.parts.join('');
+    }
+    return null;
+  }
+
+  clear() {
+    this.#inflight.clear();
+  }
+}
 
 function relayUrl(endpoint, identity, role, connectionId) {
   const url = new URL('/ws', endpoint);
@@ -97,6 +161,8 @@ class RelayClientSocket {
     this.channel = null;
     this.transport = null;
     this.pending = [];
+    this.reassembler = new RelayChunkReassembler();
+    this.sendQueue = Promise.resolve();
   }
 
   on(event, handler) {
@@ -110,9 +176,13 @@ class RelayClientSocket {
   events() {
     return {
       onopen: () => { this.readyState = 1; },
-      onmessage: (data) => this.emit('message', data),
+      onmessage: (data) => {
+        const full = this.reassembler.push(data);
+        if (full !== null) this.emit('message', full);
+      },
       onclose: () => {
         this.readyState = 3;
+        this.reassembler.clear();
         this.emit('close');
       },
       onerror: (error) => this.emit('error', error),
@@ -125,7 +195,21 @@ class RelayClientSocket {
       this.pending.push(data);
       return;
     }
-    void this.channel.send(data).catch((error) => this.emit('error', error));
+    const channel = this.channel;
+    const frames = splitRelayChunks(data);
+    for (let idx = 0; idx < frames.length; idx += 1) {
+      const frame = frames[idx];
+      this.sendQueue = this.sendQueue
+        .then(async () => {
+          if (frames.length > 1 && idx > 0 && this.rawSocket && this.rawSocket.bufferedAmount > 256 * 1024) {
+            while (this.rawSocket.readyState === WebSocket.OPEN && this.rawSocket.bufferedAmount > 256 * 1024) {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+          }
+          await channel.send(frame);
+        })
+        .catch((error) => this.emit('error', error));
+    }
   }
 
   attach(channel) {
@@ -204,6 +288,7 @@ export class RelayHost {
       const transport = transportFor(socket);
       const client = new RelayClientSocket();
       client.transport = transport;
+      client.rawSocket = socket;
       record.client = client;
       const channel = openDaemonSecureChannel(transport, {
         daemonKeyPair: this.identity.keyPair,

@@ -13,6 +13,7 @@ const providerDevPaths: Record<string, string> = {
   'https://dashscope.aliyuncs.com': '/_provider_dev/qwen',
   'https://dashscope-intl.aliyuncs.com': '/_provider_dev/qwen-intl',
   'https://dashscope-us.aliyuncs.com': '/_provider_dev/qwen-us',
+  'https://cn-beijing.maas.qianwenaiapi.com': '/_provider_dev/qwen-image',
   'https://tokenhub.tencentmaas.com': '/_provider_dev/hunyuan',
   'https://tokenhub.tencentcloudmaas.com': '/_provider_dev/hunyuan-cloud',
   'https://tokenhub-intl.tencentcloudmaas.com': '/_provider_dev/hunyuan-intl',
@@ -124,16 +125,18 @@ export const createConfig = ({
     host: '127.0.0.1',
     port: 8090,
     proxy: Object.entries(providerDevPaths).map(([target, prefix]) => ({
-      context: [
-        `${prefix}/api/paas/v4/models`,
-        `${prefix}/api/paas/v4/chat/completions`,
-        `${prefix}/api/v1/models`,
-        `${prefix}/compatible-mode/v1/chat/completions`,
-        // 混元 TokenHub / xAI Grok
-        `${prefix}/v1/models`,
-        `${prefix}/v1/chat/completions`,
-        `${prefix}/v1/responses`,
-      ],
+      context: prefix === '/_provider_dev/qwen-image'
+        ? [`${prefix}/api/v1/services/aigc/multimodal-generation/generation`]
+        : [
+          `${prefix}/api/paas/v4/models`,
+          `${prefix}/api/paas/v4/chat/completions`,
+          `${prefix}/api/v1/models`,
+          `${prefix}/compatible-mode/v1/chat/completions`,
+          // 混元 TokenHub / xAI Grok
+          `${prefix}/v1/models`,
+          `${prefix}/v1/chat/completions`,
+          `${prefix}/v1/responses`,
+        ],
       target,
       changeOrigin: true,
       pathRewrite: { [`^${prefix}`]: '' },

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { WorkspaceError } from './workspace.js';
@@ -8,6 +8,7 @@ const execFileAsync = promisify(execFile);
 const MAX_DIFF_BYTES = 256 * 1024;
 const MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
 const MAX_STATUS_FILES = 200;
+const MAX_NESTED_REPOS = 16;
 const GIT_TIMEOUT_MS = 10_000;
 
 async function runGit(cwd, args) {
@@ -66,8 +67,30 @@ function normalizeStatusCode(indexStatus, worktreeStatus) {
   return 'M';
 }
 
-export async function getGitStatus(workspaceRoot) {
-  const output = await runGit(workspaceRoot, ['status', '--porcelain=v1', '-b', '-uall']);
+async function findNestedGitRepos(workspaceRoot) {
+  let entries;
+  try {
+    entries = await readdir(workspaceRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const repos = [];
+  for (const entry of candidates) {
+    if (repos.length >= MAX_NESTED_REPOS) break;
+    const dir = path.join(workspaceRoot, entry.name);
+    const gitMarker = await stat(path.join(dir, '.git')).catch(() => null);
+    if (gitMarker) {
+      repos.push({ name: entry.name, dir });
+    }
+  }
+  return repos;
+}
+
+async function getSingleRepoStatus(repoRoot) {
+  const output = await runGit(repoRoot, ['status', '--porcelain=v1', '-b', '-uall']);
   const lines = output.split(/\r?\n/u).filter((line) => line.length > 0);
   let branch = '';
   const files = [];
@@ -93,32 +116,63 @@ export async function getGitStatus(workspaceRoot) {
     });
   }
 
-  return {
-    branch,
-    files: files.slice(0, MAX_STATUS_FILES),
-    truncated: files.length > MAX_STATUS_FILES,
-  };
+  return { branch, files };
 }
 
-export async function getGitDiff(workspaceRoot, relativePath = '') {
-  const target = sanitizeRelativePath(relativePath);
+export async function getGitStatus(workspaceRoot) {
+  try {
+    const { branch, files } = await getSingleRepoStatus(workspaceRoot);
+    return {
+      branch,
+      files: files.slice(0, MAX_STATUS_FILES),
+      truncated: files.length > MAX_STATUS_FILES,
+    };
+  } catch (error) {
+    if (!(error instanceof WorkspaceError) || error.code !== 'git_not_repo') {
+      throw error;
+    }
+    const nested = await findNestedGitRepos(workspaceRoot);
+    if (nested.length === 0) throw error;
+
+    const branchParts = [];
+    const allFiles = [];
+    for (const repo of nested) {
+      const result = await getSingleRepoStatus(repo.dir).catch(() => null);
+      if (!result) continue;
+      branchParts.push(result.branch ? `${repo.name} (${result.branch})` : repo.name);
+      for (const file of result.files) {
+        allFiles.push({
+          ...file,
+          path: `${repo.name}/${file.path}`,
+        });
+      }
+    }
+    return {
+      branch: branchParts.join(' · '),
+      files: allFiles.slice(0, MAX_STATUS_FILES),
+      truncated: allFiles.length > MAX_STATUS_FILES,
+    };
+  }
+}
+
+async function getSingleRepoDiff(repoRoot, target) {
   const pathArgs = target ? ['--', target] : [];
   let diff = '';
   try {
-    diff = await runGit(workspaceRoot, ['diff', '--no-color', 'HEAD', ...pathArgs]);
+    diff = await runGit(repoRoot, ['diff', '--no-color', 'HEAD', ...pathArgs]);
   } catch (error) {
     if (error instanceof WorkspaceError && error.code === 'git_not_repo') {
       throw error;
     }
     // Initial repo without HEAD commit: fall back to unstaged/staged diff.
-    diff = await runGit(workspaceRoot, ['diff', '--no-color', ...pathArgs]);
+    diff = await runGit(repoRoot, ['diff', '--no-color', ...pathArgs]);
   }
 
   if (!diff.trim() && target) {
-    const statusLine = await runGit(workspaceRoot, ['status', '--porcelain=v1', '--', target]);
+    const statusLine = await runGit(repoRoot, ['status', '--porcelain=v1', '--', target]);
     if (statusLine.startsWith('?? ')) {
-      const fullPath = path.resolve(workspaceRoot, target);
-      const rootWithSep = workspaceRoot.endsWith(path.sep) ? workspaceRoot : workspaceRoot + path.sep;
+      const fullPath = path.resolve(repoRoot, target);
+      const rootWithSep = repoRoot.endsWith(path.sep) ? repoRoot : repoRoot + path.sep;
       if (fullPath.startsWith(rootWithSep)) {
         const info = await stat(fullPath).catch(() => null);
         if (info?.isFile() && info.size <= MAX_UNTRACKED_PREVIEW_BYTES) {
@@ -134,6 +188,39 @@ export async function getGitDiff(workspaceRoot, relativePath = '') {
           ].join('\n');
         }
       }
+    }
+  }
+  return diff;
+}
+
+export async function getGitDiff(workspaceRoot, relativePath = '') {
+  const target = sanitizeRelativePath(relativePath);
+  let diff = '';
+  try {
+    diff = await getSingleRepoDiff(workspaceRoot, target);
+  } catch (error) {
+    if (!(error instanceof WorkspaceError) || error.code !== 'git_not_repo') {
+      throw error;
+    }
+    const nested = await findNestedGitRepos(workspaceRoot);
+    if (nested.length === 0) throw error;
+
+    if (target) {
+      const slash = target.indexOf('/');
+      const repoName = slash > 0 ? target.slice(0, slash) : target;
+      const subPath = slash > 0 ? target.slice(slash + 1) : '';
+      const matched = nested.find((repo) => repo.name === repoName);
+      if (!matched) {
+        throw new WorkspaceError('invalid_path', 'The requested file is not in a detected Git repository.');
+      }
+      diff = await getSingleRepoDiff(matched.dir, subPath);
+    } else {
+      const chunks = [];
+      for (const repo of nested) {
+        const chunk = await getSingleRepoDiff(repo.dir, '').catch(() => '');
+        if (chunk.trim()) chunks.push(chunk);
+      }
+      diff = chunks.join('\n');
     }
   }
 

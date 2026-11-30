@@ -1,4 +1,6 @@
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
@@ -12,9 +14,9 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
-async function main() {
-  const config = await loadConfig();
-  const gateway = new Gateway({ token: config.token });
+export async function startGatewayServer({ config, identity } = {}) {
+  const resolvedConfig = config ?? await loadConfig();
+  const gateway = new Gateway({ token: resolvedConfig.token });
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -40,22 +42,22 @@ async function main() {
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(config.port, config.host, () => {
+    server.listen(resolvedConfig.port, resolvedConfig.host, () => {
       server.removeListener('error', reject);
       resolve();
     });
   });
 
   const address = server.address();
-  const port = typeof address === 'object' && address !== null ? address.port : config.port;
-  console.log(`Singula Gateway listening on ws://${config.host}:${port}/gateway`);
+  const port = typeof address === 'object' && address !== null ? address.port : resolvedConfig.port;
+  console.log(`Singula Gateway listening on ws://${resolvedConfig.host}:${port}/gateway`);
 
   let relay = null;
   if (process.env.SINGULA_RELAY_DISABLED !== '1') {
-    const identity = await loadRelayIdentity();
+    const resolvedIdentity = identity ?? await loadRelayIdentity();
     relay = new RelayHost({
       gateway,
-      identity,
+      identity: resolvedIdentity,
       endpoint: process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT,
     });
     relay.start();
@@ -75,9 +77,16 @@ async function main() {
   };
   process.once('SIGINT', () => void shutdown().then(() => process.exit(0)));
   process.once('SIGTERM', () => void shutdown().then(() => process.exit(0)));
+
+  return { config: resolvedConfig, gateway, port, relay, server, shutdown };
 }
 
-main().catch(() => {
-  console.error('Singula Gateway failed to start.');
-  process.exitCode = 1;
-});
+const isEntrypoint = process.argv[1] !== undefined
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  startGatewayServer().catch(() => {
+    console.error('Singula Gateway failed to start.');
+    process.exitCode = 1;
+  });
+}

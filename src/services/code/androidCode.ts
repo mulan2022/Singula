@@ -52,6 +52,7 @@ export interface AndroidCodeHost {
   gatewayRelaySave?(pairing: string): void
   gatewayRelaySaved?(): string
   notifyCodeDone?(title: string, body: string): void
+  setHtmlPreview?(id: string, html: string): string
 }
 
 type StoredCodeConfig = Pick<CodeConfig,
@@ -106,12 +107,9 @@ export const loadCodeConfig = (): CodeConfig => {
   } catch {
     // Invalid or unavailable storage falls back to a blank configuration.
   }
-  const backend: CodeBackend = stored.backend === 'dsh' ? 'dsh'
-    : stored.backend === 'gatewayRelay' ? 'gatewayRelay' : 'gateway'
+  const backend: CodeBackend = 'gatewayRelay'
   let relayOffer = ''
-  if (backend === 'gatewayRelay') {
-    try { relayOffer = stringOr(window.AndroidCodeHost?.gatewayRelaySaved?.()) } catch { relayOffer = '' }
-  }
+  try { relayOffer = stringOr(window.AndroidCodeHost?.gatewayRelaySaved?.()) } catch { relayOffer = '' }
   return {
     backend,
     host: stringOr(stored.host),
@@ -121,10 +119,9 @@ export const loadCodeConfig = (): CodeConfig => {
     password: '',
     privateKey: '',
     passphrase: '',
-    mode: backend === 'gateway' ? 'attach' : stored.mode === 'attach' ? 'attach' : 'managed',
+    mode: 'attach',
     command: stringOr(stored.command, DEFAULT_CODE_COMMAND),
-    remotePort: numberOr(stored.backend === backend ? stored.remotePort : undefined,
-      backend === 'gateway' ? 8787 : 3080),
+    remotePort: numberOr(stored.remotePort, 8787),
     token: '',
     relayOffer,
     remember: true,
@@ -193,5 +190,14 @@ export const notifyAndroidCodeDone = (title: string, body: string) => {
     window.AndroidCodeHost?.notifyCodeDone?.(title, body)
   } catch {
     // Notification delivery is best-effort and must not disrupt the session stream.
+  }
+}
+
+export const registerAndroidHtmlPreview = (id: string, html: string): string | null => {
+  try {
+    const url = window.AndroidCodeHost?.setHtmlPreview?.(id, html)
+    return url && url.startsWith('https://localhost/_preview/') ? url : null
+  } catch {
+    return null
   }
 }

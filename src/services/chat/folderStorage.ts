@@ -3,10 +3,12 @@ export const DEFAULT_FOLDER_ID = 'default'
 const ACTIVE_FOLDER_KEY = 'chat-demo:active-folder'
 const FOLDER_PREFIX = 'chat-demo:folder:'
 export const CHAT_MEMORY_STORAGE_KEY = 'chat-demo:chat-memory'
+export const DIARY_STORAGE_KEY = 'chat-demo:diary-enabled-at'
 
 /** 这些旧 key 都属于文件夹；语言、主题等全局 UI 设置不在此列表中。 */
 const FOLDER_SETTINGS_KEYS = [
   'chat-demo:api-key',
+  'chat-demo:image-generation',
   'chat-demo:selected-model',
   'chat-demo:provider-profiles',
   'chat-demo:thinking',
@@ -85,4 +87,5 @@ export const deleteFolderStorage = (folderId: string) => {
   for (const key of SCOPED_KEYS) {
     writeFolderValue(folderId, key, null)
   }
+  writeFolderValue(folderId, DIARY_STORAGE_KEY, null)
 }

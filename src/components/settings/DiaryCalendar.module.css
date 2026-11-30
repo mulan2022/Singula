@@ -1,0 +1,117 @@
+.root {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--glass-fill);
+  color: var(--dsw-alias-label-primary);
+}
+
+.heading,
+.dayHeading,
+.calendarHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.root h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.root p,
+.dayHeading > span {
+  margin: 4px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.toggle input {
+  accent-color: var(--dsw-alias-brand-primary);
+}
+
+.heading + .hint {
+  margin-top: 10px;
+}
+
+.calendarHead {
+  justify-content: center;
+  margin: 14px 0 4px;
+}
+
+.previous svg {
+  transform: rotate(180deg);
+}
+
+.scroll {
+  overflow-x: auto;
+  padding: 3px 2px 10px;
+  scrollbar-color: var(--scroll-color) transparent;
+}
+
+.grid {
+  display: grid;
+  min-width: 660px;
+  gap: 3px;
+}
+
+@media (pointer: coarse) {
+  .grid {
+    min-width: 950px;
+  }
+}
+
+.month {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.day {
+  --diary-heat: 0%;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) var(--diary-heat), var(--dsw-alias-interactive-bg-hover));
+  cursor: pointer;
+}
+
+.day[data-level="1"] { --diary-heat: 22%; }
+.day[data-level="2"] { --diary-heat: 43%; }
+.day[data-level="3"] { --diary-heat: 67%; }
+.day[data-level="4"] { --diary-heat: 92%; }
+
+.day:disabled {
+  visibility: hidden;
+}
+
+.day:hover,
+.day:focus-visible,
+.day[aria-pressed="true"] {
+  outline: 1px solid var(--dsw-alias-brand-text);
+  outline-offset: 1px;
+}
+
+.entries {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.dayHeading {
+  justify-content: flex-start;
+  margin-bottom: 6px;
+}

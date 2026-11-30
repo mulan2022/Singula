@@ -97,6 +97,8 @@ export type ChatMemoryFrame = {
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
+  files?: FileAttachment[]
+  manualEdit?: true
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
   model: ChatModel | null

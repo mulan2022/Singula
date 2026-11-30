@@ -9,9 +9,10 @@ import {
 } from './types.js'
 import { favoriteId, type FavoriteSnapshot, type FavoriteSummary } from './favoriteTypes.js'
 import { requestJournalId, type RequestJournal, type RequestPayload } from '../api/requestCapture.js'
+import type { DiaryEntry } from './diaryTypes.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
-const DB_VERSION = 14
+const DB_VERSION = 15
 
 /** 文件原件按 [folderId, id] 存储，同一文件夹内引用同一 id 的消息共用一份。 */
 export type StoredFile = {
@@ -28,6 +29,11 @@ type FolderKey = [string, string]
 
 interface ChatDB extends DBSchema {
   folders: { key: string; value: ChatFolder }
+  diaries: {
+    key: [string, string, string]
+    value: DiaryEntry
+    indexes: { folderId: string; folderSession: FolderKey }
+  }
   requestJournals: {
     key: FolderKey
     value: StoredRequestJournal
@@ -73,7 +79,7 @@ const storedSummary = (session: Session): StoredSessionSummary => ({
   fileIds: [
     ...new Set(
       session.messages.flatMap((message) =>
-        message.role === 'user' ? message.files.map((file) => file.id) : []
+        (message.files ?? []).map((file) => file.id)
       )
     ),
   ],
@@ -90,7 +96,13 @@ const abortTransaction = (tx: { abort(): void }) => {
 // 每个操作拿到连接后立即创建事务；IndexedDB 按创建顺序执行范围重叠的事务，读取总能看到之前发起的写入。
 const getDB = () =>
   (dbPromise ??= openDB<ChatDB>('chat-demo', DB_VERSION, {
-    async upgrade(db, _oldVersion, _newVersion, tx) {
+    async upgrade(db, oldVersion, _newVersion, tx) {
+      const diaries = db.createObjectStore('diaries', { keyPath: ['folderId', 'sessionId', 'day'] })
+      diaries.createIndex('folderId', 'folderId')
+      diaries.createIndex('folderSession', ['folderId', 'sessionId'])
+      if (oldVersion >= 14) {
+        return
+      }
       type StoreName =
         | 'folders' | 'sessions' | 'sessionSummaries' | 'files' | 'sessionsStaging'
         | 'filesStaging' | 'requestJournals' | 'requestPayloads' | 'favorites' | 'favoriteSnapshots'
@@ -226,9 +238,9 @@ export const renameFolder = async (id: string, name: string): Promise<void> => {
 export const deleteFolder = async (folderId: string): Promise<void> => {
   const tx = (await getDB()).transaction([
     'folders', 'sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging',
-    'requestJournals', 'requestPayloads',
+    'requestJournals', 'requestPayloads', 'diaries',
   ], 'readwrite')
-  const remove = async (name: 'sessions' | 'sessionSummaries' | 'files' | 'sessionsStaging' | 'filesStaging' | 'requestJournals' | 'requestPayloads') => {
+  const remove = async (name: 'sessions' | 'sessionSummaries' | 'files' | 'sessionsStaging' | 'filesStaging' | 'requestJournals' | 'requestPayloads' | 'diaries') => {
     const store = tx.objectStore(name)
     for (const key of await store.index('folderId').getAllKeys(folderId)) {
       await store.delete(key)
@@ -239,7 +251,7 @@ export const deleteFolder = async (folderId: string): Promise<void> => {
       try {
         for (const name of [
           'sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging',
-          'requestJournals', 'requestPayloads',
+          'requestJournals', 'requestPayloads', 'diaries',
         ] as const) {
           await remove(name)
         }
@@ -256,8 +268,36 @@ export const deleteFolder = async (folderId: string): Promise<void> => {
 export const loadSessionSummaries = async (folderId: string): Promise<SessionSummary[]> =>
   (await (await getDB()).getAllFromIndex('sessionSummaries', 'folderId', folderId)).map(toSessionSummary)
 
+export const loadSessionsWithFiles = async (folderId: string): Promise<SessionSummary[]> =>
+  (await (await getDB()).getAllFromIndex('sessionSummaries', 'folderId', folderId))
+    .filter((session) => session.fileIds.length > 0)
+    .map(toSessionSummary)
+
 export const loadSession = async (folderId: string, id: string): Promise<Session | undefined> =>
   (await getDB()).get('sessions', [folderId, id])
+
+export const loadDiaries = async (folderId: string, sessionId?: string): Promise<DiaryEntry[]> => {
+  const db = await getDB()
+  return sessionId
+    ? db.getAllFromIndex('diaries', 'folderSession', [folderId, sessionId])
+    : db.getAllFromIndex('diaries', 'folderId', folderId)
+}
+
+export const saveDiary = async (entry: DiaryEntry): Promise<boolean> => {
+  const tx = (await getDB()).transaction(['diaries', 'sessions'], 'readwrite')
+  const { folderId, sessionId, day } = entry
+  const store = tx.objectStore('diaries')
+  const [session, existing] = await Promise.all([
+    tx.objectStore('sessions').get([folderId, sessionId]),
+    store.get([folderId, sessionId, day]),
+  ])
+  const added = !existing && !!session?.messages.some((message) => message.id === entry.anchorMessageId)
+  if (added) {
+    await store.add(entry)
+  }
+  await tx.done
+  return added
+}
 
 export const saveSession = async (
   session: Session,
@@ -306,7 +346,7 @@ export const renameSession = async (folderId: string, id: string, title: string)
 
 /** 删除目标会话和请求记录，仅清理该文件夹内已无会话引用的本地原件；远端文件不删。 */
 export const deleteSession = async (folderId: string, sessionId: string): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files', 'requestJournals', 'requestPayloads'], 'readwrite')
+  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files', 'requestJournals', 'requestPayloads', 'diaries'], 'readwrite')
   await Promise.all([
     (async () => {
       try {
@@ -314,6 +354,10 @@ export const deleteSession = async (folderId: string, sessionId: string): Promis
         const summary = await summaries.get([folderId, sessionId])
         await tx.objectStore('sessions').delete([folderId, sessionId])
         await summaries.delete([folderId, sessionId])
+        const diaries = tx.objectStore('diaries')
+        for (const key of await diaries.index('folderSession').getAllKeys([folderId, sessionId])) {
+          await diaries.delete(key)
+        }
         for (const id of await tx.objectStore('requestJournals').index('folderSession').getAllKeys([folderId, sessionId])) {
           await tx.objectStore('requestJournals').delete(id)
         }
@@ -350,7 +394,7 @@ export const moveSession = async (
     return sessionId
   }
   const tx = (await getDB()).transaction(
-    ['sessions', 'sessionSummaries', 'files', 'requestJournals', 'requestPayloads'],
+    ['sessions', 'sessionSummaries', 'files', 'requestJournals', 'requestPayloads', 'diaries'],
     'readwrite',
   )
   let movedId: string | null = null
@@ -362,6 +406,7 @@ export const moveSession = async (
         const files = tx.objectStore('files')
         const journals = tx.objectStore('requestJournals')
         const payloads = tx.objectStore('requestPayloads')
+        const diaries = tx.objectStore('diaries')
 
         const session = await sessions.get([fromFolderId, sessionId])
         if (!session) {
@@ -407,6 +452,10 @@ export const moveSession = async (
         await summaries.put(movedSummary)
         await sessions.delete([fromFolderId, sessionId])
         await summaries.delete([fromFolderId, sessionId])
+        for (const entry of await diaries.index('folderSession').getAll([fromFolderId, sessionId])) {
+          await diaries.put({ ...entry, folderId: toFolderId, sessionId: nextId })
+          await diaries.delete([fromFolderId, sessionId, entry.day])
+        }
 
         const remaining = await summaries.index('folderId').getAll(fromFolderId)
         const referenced = new Set(remaining.flatMap((item) => item.fileIds))
@@ -493,7 +542,7 @@ export const saveFavorite = async (summary: FavoriteSummary, snapshot: FavoriteS
     (async () => {
       try {
         const ids = new Set(snapshot.session.messages.flatMap(message =>
-          message.role === 'user' ? message.files.map(file => file.id) : []))
+          (message.files ?? []).map(file => file.id)))
         const files: FavoriteSnapshot['files'] = []
         const missing: string[] = []
         for (const id of ids) {
@@ -553,7 +602,7 @@ export const saveStagingFiles = (
   files: Omit<StoredFile, 'folderId'>[],
 ): Promise<void> => putFiles('filesStaging', folderId, files)
 
-/** 图片位于会话 JSON 之后；全部读完后回填具体 MIME，保留归档给出的 isImage 标识。 */
+/** 附件位于会话 JSON 之后；全部读完后回填具体 MIME，保留归档给出的 isImage 标识。 */
 export const updateStagingFileTypes = async (
   folderId: string,
   types: ReadonlyMap<string, string>,
@@ -569,10 +618,7 @@ export const updateStagingFileTypes = async (
         const session = cursor.value
         let changed = false
         for (const message of session.messages) {
-          if (message.role !== 'user') {
-            continue
-          }
-          for (const file of message.files) {
+          for (const file of message.files ?? []) {
             const type = types.get(file.id) ?? ''
             if (file.mimeType !== type) {
               file.mimeType = type
@@ -596,7 +642,7 @@ export const updateStagingFileTypes = async (
 export const commitStaging = async (folderId: string): Promise<SessionSummary[]> => {
   const summaries: SessionSummary[] = []
   const tx = (await getDB()).transaction(
-    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging', 'requestJournals', 'requestPayloads'],
+    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging', 'requestJournals', 'requestPayloads', 'diaries'],
     'readwrite'
   )
   const remove = async (name: 'sessions' | 'sessionSummaries' | 'files' | 'requestJournals' | 'requestPayloads') => {
@@ -627,6 +673,13 @@ export const commitStaging = async (folderId: string): Promise<SessionSummary[]>
       remove('requestJournals'), remove('requestPayloads'),
     ])
     await Promise.all([move('sessionsStaging', 'sessions'), move('filesStaging', 'files')])
+    const kept = new Set(summaries.map(({ id }) => id))
+    const diaries = tx.objectStore('diaries')
+    for (const key of await diaries.index('folderId').getAllKeys(folderId)) {
+      if (!kept.has(key[1])) {
+        await diaries.delete(key)
+      }
+    }
     await tx.done
   } catch (error) {
     // 同步抛出的错误不会让事务自动回滚，需显式中止，避免只提交清空和部分移入。

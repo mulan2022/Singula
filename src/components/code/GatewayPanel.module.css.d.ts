@@ -32,6 +32,8 @@ declare const classes: {
   readonly empty: string
   readonly composer: string
   readonly sendBtn: string
+  readonly stopBtn: string
+  readonly stopBtnBusy: string
   readonly selectionShell: string
   readonly selection: string
   readonly selectionHeader: string
@@ -100,5 +102,13 @@ declare const classes: {
   readonly diffDel: string
   readonly diffHunk: string
   readonly diffMeta: string
+  readonly modelSelect: string
+  readonly historyModelRow: string
+  readonly attachBtn: string
+  readonly pendingFiles: string
+  readonly pendingFileChip: string
+  readonly pendingFileRemove: string
+  readonly workspaceItemGroup: string
+  readonly workspaceEntryActive: string
 }
 export = classes

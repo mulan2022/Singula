@@ -3,7 +3,7 @@ import { BackupError, fail } from './errors.js'
 import type { SessionIndexEntry } from './format.js'
 import { INDEX_PATH, MANIFEST_PATH, USER_PATH, parseSessionPath, sessionFilesDir } from './paths.js'
 import { checkManifest, readSessionFile, readSessionIndex } from './schema.js'
-import { toLocalSession } from './toLocal.js'
+import { toLocalSession, type LocalSession } from './toLocal.js'
 import {
   ArchiveError,
   isZipFile,
@@ -87,21 +87,26 @@ export const importArchive = async (
     fail('backupUnrecognized')
   }
   const imported = new Set<string>()
-  const images = new Map<string, string>()
-  /** 已保存的原件：文件 ID → MIME。同一图片出现在多个会话目录时只保存一次。 */
+  const attachments: LocalSession['attachments'] = new Map()
+  /** 已保存的原件：文件 ID → MIME。同一文件只保存一次。 */
   const stored = new Map<string, string>()
   let manifest = false
   let index: SessionIndexEntry[] | undefined
   let currentSessionId: string | undefined
   let entries = 0
 
-  const saveImage = async (entry: ArchiveEntry, id: string) => {
+  const saveAttachment = async (entry: ArchiveEntry, { id, isImage, name }: {
+    id: string; isImage: boolean; name: string
+  }) => {
     if (stored.has(id)) {
       await skipEntry(entry)
       return
     }
     const data = await readEntry(entry)
-    const type = imageType(new Uint8Array(await data.slice(0, 16).arrayBuffer()))
+    const type = isImage ? imageType(new Uint8Array(await data.slice(0, 16).arrayBuffer()))
+      : name.toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : name.toLowerCase().endsWith('.docx') ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : 'application/octet-stream'
     await db.saveStagingFiles(folderId, [{ id, blob: new Blob([data], { type }) }])
     stored.set(id, type)
   }
@@ -126,8 +131,8 @@ export const importArchive = async (
         }
         imported.add(sessionId)
         currentSessionId = sessionId
-        for (const [imagePath, id] of local.images) {
-          images.set(imagePath, id)
+        for (const [filePath, attachment] of local.attachments) {
+          attachments.set(filePath, attachment)
         }
         await db.addStagingSession({ ...local.session, folderId })
       } else if (path === INDEX_PATH && !index) {
@@ -138,8 +143,8 @@ export const importArchive = async (
           : currentSessionId && path.startsWith(sessionFilesDir(currentSessionId))
       ) {
         // 没有被引用的条目不保存，引用了但缺失的图片只展示文件名。
-        const id = images.get(path)
-        await (id === undefined ? skipEntry(entry) : saveImage(entry, id))
+        const attachment = attachments.get(path)
+        await (attachment ? saveAttachment(entry, attachment) : skipEntry(entry))
       } else {
         fail('backupIncomplete')
       }

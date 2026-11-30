@@ -8,7 +8,14 @@ import { createRuntimeRegistry } from '@botiverse/oar';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import { exportPublicKey, openClientSecureChannel } from '@getpaseo/relay/e2ee';
 import { Gateway } from '../src/gateway.js';
-import { createPairingOffer, loadRelayIdentity, RelayHost } from '../src/relay.js';
+import {
+  createPairingOffer,
+  loadRelayIdentity,
+  RELAY_CHUNK_THRESHOLD,
+  RelayChunkReassembler,
+  RelayHost,
+  splitRelayChunks,
+} from '../src/relay.js';
 
 function transportFor(socket) {
   const transport = {
@@ -105,6 +112,31 @@ function clientInbox(channel, socket) {
   };
 }
 
+test('relay chunking splits large PDF payloads below 1 MiB and reassembles cleanly', () => {
+  const small = JSON.stringify({ type: 'ping' });
+  assert.deepEqual(splitRelayChunks(small), [small]);
+
+  const payload = JSON.stringify({
+    type: 'workspace/read/result',
+    name: 'manual.pdf',
+    mime: 'application/pdf',
+    base64: 'A'.repeat(RELAY_CHUNK_THRESHOLD * 3 + 12345),
+  });
+  const frames = splitRelayChunks(payload);
+  assert.ok(frames.length >= 4);
+  for (const frame of frames) {
+    assert.ok(frame.length < 56_000, `chunk exceeded safe limit: ${frame.length}`);
+  }
+
+  const reassembler = new RelayChunkReassembler();
+  let assembled = null;
+  for (let i = 0; i < frames.length; i += 1) {
+    assembled = reassembler.push(frames[i]);
+    if (i < frames.length - 1) assert.equal(assembled, null);
+  }
+  assert.equal(assembled, payload);
+});
+
 test('relay identity persists and pairing offers retain the host public key', async (t) => {
   const cwd = await mkdtemp(path.join(process.cwd(), '.local', 'relay-identity-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -172,7 +204,7 @@ test('Gateway exchanges protected E2EE protocol messages through an opaque relay
   assert.equal((await first.inbox.next((message) => message.type === 'welcome')).version, '0.1.0');
   await first.channel.send(JSON.stringify({ type: 'agents/list' }));
   const agents = await first.inbox.next((message) => message.type === 'agents/list/result');
-  assert.deepEqual(agents.agents.map((agent) => agent.id), ['codex', 'kimi', 'claude', 'antigravity']);
+  assert.deepEqual(agents.agents.map((agent) => agent.id), ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
   assert.equal(first.channel.securityMode(), 'protected');
   assert.equal(observed.join('\n').includes(token), false);
 
@@ -181,6 +213,6 @@ test('Gateway exchanges protected E2EE protocol messages through an opaque relay
   await second.channel.send(JSON.stringify({ type: 'hello', token }));
   assert.equal((await second.inbox.next((message) => message.type === 'welcome')).type, 'welcome');
   await second.channel.send(JSON.stringify({ type: 'agents/list' }));
-  assert.equal((await second.inbox.next((message) => message.type === 'agents/list/result')).agents.length, 4);
+  assert.equal((await second.inbox.next((message) => message.type === 'agents/list/result')).agents.length, 5);
   second.channel.close();
 });

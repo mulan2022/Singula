@@ -1,6 +1,7 @@
 import clsx from 'clsx'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  IconFolderOutline16,
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
   IconSendOutline16,
@@ -27,6 +28,7 @@ import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import { ACCEPT, acceptsChatAttachment, localAttachmentAccept, useUploads } from '../../services/attachments.js'
+import { ChatFilesDialog } from './ChatFilesDialog.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
 import { useFloatingVoice } from './useFloatingVoice.js'
@@ -46,6 +48,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   const t = useTranslate()
   const draft = useDrafts(() => getDraft(sessionId, folderId))
   const { text, attachments } = draft
+  const [filesOpen, setFilesOpen] = useState(false)
   const setText = (value: string) => setDraftText(sessionId, value)
   const streaming = useChatStore(
     (state) => sessionId !== null && isChatInputBusy(state, sessionId)
@@ -81,26 +84,28 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
 
   const acceptFiles = (files: File[]) => {
     if (files.length === 0 || useChatStore.getState().importingHistory) {
-      return
+      return false
     }
     const settings = useSettings.getState()
     const selection = settings.selectedModel
     const cloudFiles = usesDeepSeekWebTools(selection)
     if (!cloudFiles && !supportsLocalAttachments(selection)) {
       showToast({ key: 'modelAttachmentsUnavailable', type: 'error' })
-      return
+      return false
     }
     if (files.some(({ name }) => !acceptsChatAttachment(selection, name))) {
       showToast({ key: 'localAttachmentUnsupported', type: 'error' })
-      return
+      return false
     }
     if (!ensureApiKey()) {
-      return
+      return false
     }
     const error = addDraftFiles(sessionId, files, cloudFiles ? getProviderKey(settings, 'deepseek') : undefined)
     if (error) {
       showToast(error)
+      return false
     }
+    return true
   }
   const retryFile = useCallback(
     (id: string) => {
@@ -322,6 +327,21 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             disabled={importingHistory}
             onClick={() => ensureApiKey() && fileInputRef.current?.click()}
           /> : null}
+          {!compact ? <IconButton
+            size="m"
+            tone="primary"
+            icon={<IconFolderOutline16 />}
+            aria-label={t('chatFiles')}
+            tooltip={t('chatFiles')}
+            disabled={importingHistory}
+            onClick={() => setFilesOpen(true)}
+          /> : null}
+          {filesOpen && !importingHistory && !compact ? (
+            <ChatFilesDialog folderId={folderId} sessionId={sessionId} onClose={() => setFilesOpen(false)} onAttach={(file) => {
+              const current = useChatStore.getState()
+              return current.activeFolderId === folderId && current.activeId === sessionId && acceptFiles([file])
+            }} />
+          ) : null}
           <input
             ref={fileInputRef}
             type="file"

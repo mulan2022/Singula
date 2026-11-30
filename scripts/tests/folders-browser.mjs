@@ -327,7 +327,7 @@ try {
   try {
     await hasText('默认共享 ID 对话')
     assert.equal(await activeFolder(), '默认文件夹')
-    assert.equal(await evaluate('indexedDB.databases().then(items => items.find(db => db.name === "chat-demo").version)'), 14)
+    assert.equal(await evaluate('indexedDB.databases().then(items => items.find(db => db.name === "chat-demo").version)'), 15)
 
     // v13 records have no folder fields; migration must preserve every store under default.
     for (const store of [
@@ -559,7 +559,7 @@ try {
     })`)
     assert.equal(retainedWorkFile, 'work-file-content')
 
-    console.log('PASS v13-to-v14 migration; scoped settings/history; composite session/file keys; real ZIP export/import isolation; unchanged default/favorites; global favorite snapshots survive deletion')
+    console.log('PASS v13-to-v15 migration; scoped settings/history; composite session/file keys; real ZIP export/import isolation; unchanged default/favorites; global favorite snapshots survive deletion')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 2000))
     throw error

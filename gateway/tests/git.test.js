@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -54,4 +55,39 @@ test('git/status, git/diff, and sessions/active report workspace changes and liv
   const untrackedDiff = await client.next('git/diff/result');
   assert.equal(untrackedDiff.path, 'new.txt');
   assert.equal(untrackedDiff.diff.includes('+brand new file'), true);
+});
+
+test('git/status and git/diff discover nested Git repositories inside a parent workspace', async (t) => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'singula-git-parent-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+
+  const child = path.join(parent, 'singula-app');
+  await mkdir(child, { recursive: true });
+  await execFileAsync('git', ['init', '-b', 'main'], { cwd: child });
+  await execFileAsync('git', ['config', 'user.email', 'test@singula.local'], { cwd: child });
+  await execFileAsync('git', ['config', 'user.name', 'Singula Test'], { cwd: child });
+  await writeFile(path.join(child, 'index.ts'), 'const v = 1\n', 'utf8');
+  await execFileAsync('git', ['add', 'index.ts'], { cwd: child });
+  await execFileAsync('git', ['commit', '-m', 'init'], { cwd: child });
+  await writeFile(path.join(child, 'index.ts'), 'const v = 2\n', 'utf8');
+
+  const gateway = await startTestGateway(t);
+  const client = await gateway.connect();
+  await client.hello();
+
+  client.send({ type: 'session/create', agent: 'codex', cwd: parent });
+  const created = await client.next('session/created');
+
+  client.send({ type: 'git/status', sessionId: created.sessionId });
+  const status = await client.next('git/status/result');
+  assert.equal(status.branch, 'singula-app (main)');
+  assert.deepEqual(status.files.map((item) => [item.path, item.status]), [
+    ['singula-app/index.ts', 'M'],
+  ]);
+
+  client.send({ type: 'git/diff', sessionId: created.sessionId, path: 'singula-app/index.ts' });
+  const diff = await client.next('git/diff/result');
+  assert.equal(diff.path, 'singula-app/index.ts');
+  assert.equal(diff.diff.includes('-const v = 1'), true);
+  assert.equal(diff.diff.includes('+const v = 2'), true);
 });

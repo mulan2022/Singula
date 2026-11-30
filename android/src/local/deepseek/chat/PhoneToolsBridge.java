@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 
 import org.json.JSONObject;
@@ -32,6 +33,7 @@ import java.util.function.BiConsumer;
 public final class PhoneToolsBridge {
     private static final int CAPTURE = 6;
     private static final int NOTIFICATIONS = 5;
+    private static final int CAMERA_PERMISSION = 7;
     static final String DEFAULT_FOLDER = "default";
     private static final String LEGACY_PREFS = "phone_tools";
     private static final String CONTEXT_PREFS = "phone_tools_context";
@@ -40,14 +42,33 @@ public final class PhoneToolsBridge {
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final BiConsumer<String, String> intentResult;
+    private final BiConsumer<String, String> cameraResult;
+    private final String cameraCapability;
+    private final PhoneCamera camera = new PhoneCamera();
+    private CameraPhoto cameraPhoto;
     private volatile Activity activity;
     private volatile boolean resumed;
     private volatile String folderId;
     private boolean capturePending;
 
-    PhoneToolsBridge(Context context, BiConsumer<String, String> intentResult) {
+    private static final class CameraPhoto {
+        final String id;
+        final String folderId;
+        final byte[] bytes;
+
+        CameraPhoto(String id, String folderId, byte[] bytes) {
+            this.id = id;
+            this.folderId = folderId;
+            this.bytes = bytes;
+        }
+    }
+
+    PhoneToolsBridge(Context context, BiConsumer<String, String> intentResult, BiConsumer<String, String> cameraResult,
+            String cameraCapability) {
         this.context = context;
         this.intentResult = intentResult;
+        this.cameraResult = cameraResult;
+        this.cameraCapability = cameraCapability;
         folderId = currentFolder(context);
     }
 
@@ -55,10 +76,13 @@ public final class PhoneToolsBridge {
         activity = next;
         resumed = false;
         capturePending = false;
+        cancelCamera(null);
     }
 
     void setResumed(Activity owner, boolean value) {
-        if (activity == owner) resumed = value;
+        if (activity != owner) return;
+        resumed = value;
+        if (!value) cancelCamera(null);
     }
 
     boolean isResumed() { return resumed; }
@@ -162,6 +186,7 @@ public final class PhoneToolsBridge {
         if (selected.equals(folderId)) return;
         ScreenObserver.stop();
         folderId = selected;
+        main.post(() -> cancelCamera(null));
         context.getSharedPreferences(CONTEXT_PREFS, Context.MODE_PRIVATE).edit()
             .putString("folderId", selected).apply();
         settings();
@@ -179,7 +204,7 @@ public final class PhoneToolsBridge {
         SharedPreferences targetSettings = prefs(context, to);
         SharedPreferences.Editor copy = targetSettings.edit().clear();
         for (Map.Entry<String, ?> entry : sourceSettings.getAll().entrySet()) {
-            put(copy, entry.getKey(), entry.getValue());
+            if (!"camera".equals(entry.getKey())) put(copy, entry.getKey(), entry.getValue());
         }
         copy.apply();
         if (targetSettings.getBoolean("heartbeat", false)) HeartbeatJob.enqueue(context, to);
@@ -188,7 +213,10 @@ public final class PhoneToolsBridge {
     @JavascriptInterface
     public void deleteFolder(String target) {
         String selected = folder(target);
-        if (selected.equals(folderId)) ScreenObserver.stop();
+        if (selected.equals(folderId)) {
+            ScreenObserver.stop();
+            main.post(() -> cancelCamera(null));
+        }
         HeartbeatJob.deleteFolder(context, selected);
         context.getSharedPreferences(folderPrefsName(selected), Context.MODE_PRIVATE).edit().clear().apply();
         synchronized (PhoneToolsBridge.class) {
@@ -205,6 +233,7 @@ public final class PhoneToolsBridge {
         try {
             return new JSONObject().put("folderId", folderId).put("capture", enabled("capture"))
                 .put("intents", enabled("intents")).put("heartbeat", enabled("heartbeat"))
+                .put("camera", enabled("camera")).put("cameraAuthorized", cameraAuthorized())
                 .put("captureActive", ScreenCaptureService.active())
                 .put("captureStatus", ScreenCaptureService.status(context, folderId))
                 .put("captureMessage", ScreenCaptureService.message(context, folderId))
@@ -305,6 +334,82 @@ public final class PhoneToolsBridge {
     @JavascriptInterface
     public String captureFrame() { return enabled("capture") ? ScreenCaptureService.frame() : ""; }
 
+    private boolean cameraAuthorized() {
+        return context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @JavascriptInterface
+    public boolean setCameraEnabled(String capability, boolean value) {
+        if (!cameraCapability.equals(capability)) return false;
+        settings().edit().putBoolean("camera", value).apply();
+        if (!value) main.post(() -> cancelCamera(null));
+        return true;
+    }
+
+    @JavascriptInterface
+    public void requestCameraPermission(String capability) {
+        if (!cameraCapability.equals(capability)) return;
+        Activity owner = activity;
+        main.post(() -> {
+            if (owner != null && owner == activity && resumed && enabled("camera") && !cameraAuthorized()) {
+                owner.requestPermissions(new String[] { Manifest.permission.CAMERA }, CAMERA_PERMISSION);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public boolean requestCameraPhoto(String capability, String id, String lens) {
+        if (!cameraCapability.equals(capability) || id == null || !id.matches("[A-Za-z0-9-]{1,64}") || (!"front".equals(lens) && !"back".equals(lens))) return false;
+        String selected = folderId;
+        main.post(() -> {
+            Activity owner = activity;
+            if (!selected.equals(folderId) || owner == null || !ChatWebView.isFullChatVisible() || owner.isFinishing()) {
+                cameraResult.accept(id, "background");
+            } else if (!enabled("camera") || !cameraAuthorized()) {
+                cameraResult.accept(id, "permission");
+            } else {
+                camera.take(owner, id, "front".equals(lens), (bytes, error) -> {
+                    if (bytes != null && owner == activity && ChatWebView.isFullChatVisible() && selected.equals(folderId)
+                            && enabled("camera") && cameraAuthorized()) {
+                        synchronized (this) { cameraPhoto = new CameraPhoto(id, selected, bytes); }
+                        main.postDelayed(() -> clearCameraPhoto(id), 5_000);
+                        cameraResult.accept(id, "");
+                    } else {
+                        cameraResult.accept(id, error.isEmpty() ? "cancelled" : error);
+                    }
+                });
+            }
+        });
+        return true;
+    }
+
+    @JavascriptInterface
+    public String takeCameraPhoto(String capability, String id) {
+        if (!cameraCapability.equals(capability)) return "";
+        CameraPhoto photo;
+        synchronized (this) {
+            photo = cameraPhoto;
+            if (photo == null || !photo.id.equals(id)) return "";
+            cameraPhoto = null;
+        }
+        if (!ChatWebView.isFullChatVisible() || !photo.folderId.equals(folderId) || !enabled("camera") || !cameraAuthorized()) return "";
+        return Base64.encodeToString(photo.bytes, Base64.NO_WRAP);
+    }
+
+    @JavascriptInterface
+    public void cancelCameraPhoto(String capability, String id) {
+        if (cameraCapability.equals(capability) && id != null) main.post(() -> cancelCamera(id));
+    }
+
+    void cancelCamera(String id) {
+        camera.cancel(id);
+        clearCameraPhoto(id);
+    }
+
+    private synchronized void clearCameraPhoto(String id) {
+        if (cameraPhoto != null && (id == null || id.equals(cameraPhoto.id))) cameraPhoto = null;
+    }
+
     @JavascriptInterface
     public String captureStatus() {
         return enabled("capture") ? ScreenCaptureService.status(context, folderId) : "inactive";
@@ -338,14 +443,35 @@ public final class PhoneToolsBridge {
     }
 
     @JavascriptInterface
+    public boolean canScheduleExactHeartbeat() {
+        return HeartbeatClockReceiver.canScheduleExact(context);
+    }
+
+    @JavascriptInterface
+    public void requestExactHeartbeat() {
+        Activity owner = activity;
+        if (owner == null || Build.VERSION.SDK_INT < 31 || canScheduleExactHeartbeat()) return;
+        owner.runOnUiThread(() -> {
+            try {
+                owner.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:" + context.getPackageName())));
+            } catch (ActivityNotFoundException unavailable) {
+                // Devices without this settings screen keep the inexact alarm.
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void requestNotifications() {
         Activity activity = this.activity;
         if (activity == null) return;
-        if (Build.VERSION.SDK_INT < 33) return;
         activity.runOnUiThread(() -> {
-            if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
                 activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATIONS);
+            } else {
+                activity.startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.getPackageName()));
             }
         });
     }

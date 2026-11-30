@@ -18,4 +18,5 @@
     <string name="floating_chat_stop_ocr">停止观察</string>
     <string name="floating_chat_start_ocr">开始观察</string>
     <string name="floating_chat_collapse">收起为小球</string>
+    <string name="chat_reply_title">Singula · AI 回复</string>
 </resources>

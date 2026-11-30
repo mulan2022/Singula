@@ -26,7 +26,7 @@
 - **文案只走 i18n**：`zh.ts` 是源，新增 key 必须同时加 `en.ts`。
 - **import 路径写 `.js`**（源码是 `.ts/.tsx`，靠 `extensionAlias` 解析）。
 - **Java 只能是 Java 8 语法**：APK 用 `javac --release 8` 直接编译，没有 Gradle；无 `var` / `record` / `switch` 表达式 / `List.of`。
-- **IndexedDB 版本 `DB_VERSION=14`**：加表或索引必须递增版本并在 `upgrade` 里做迁移，不能清用户数据。
+- **IndexedDB 版本 `DB_VERSION=15`**：加表或索引必须递增版本并在 `upgrade` 里做迁移，不能清用户数据。
 - **WebView CSP 只放行 `'self'`、`api.deepseek.com` 与 `wss://relay.paseo.sh`**：新增其他外部域名要走 `AndroidProviderApi` 原生转发或同步改 CSP。
 - 不要提交 `dist/`、`build/`、`node_modules/`（已在 `.gitignore`）。
 

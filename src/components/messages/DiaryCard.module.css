@@ -1,0 +1,82 @@
+.card {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  background: var(--glass-fill);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+}
+
+.card:hover {
+  background: var(--glass-fill-strong);
+}
+
+.moon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-text);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.cardContent {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.heading {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.date,
+.byline {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
+.dialog {
+  width: 520px;
+}
+
+.byline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  overflow-wrap: anywhere;
+}
+
+.prose {
+  max-height: 58dvh;
+  overflow-y: auto;
+  margin-top: 14px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 16px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
