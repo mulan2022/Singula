@@ -30,6 +30,15 @@
 - **WebView CSP 只放行 `'self'`、`api.deepseek.com` 与 `wss://relay.paseo.sh`**：新增其他外部域名要走 `AndroidProviderApi` 原生转发或同步改 CSP。
 - 不要提交 `dist/`、`build/`、`node_modules/`（已在 `.gitignore`）。
 
+## 模型请求与缓存命中
+
+每次改动都要考虑对提示词缓存命中的影响。涉及服务商适配、工具开关、生图、附件、记忆注入、历史回放或请求序列化时，检查实际发给模型的请求。
+
+- 按服务商和接入方式保留对应的缓存参数。Claude 官方和 Anthropic 兼容中转要分别验证。
+- 保持可复用的请求前缀稳定。把参考图清单等每轮变化的数据放在本轮上下文里，回放历史时使用当时的快照。工具开关或协议限制确实需要改变前缀时，说明影响范围。
+- 用相邻请求对比改动前后的工具定义、系统提示、历史消息和缓存断点。涉及工具的改动要覆盖启用、关闭或执行后的下一轮，可复用 `scripts/tests/request-capture-providers.mjs` 和 `scripts/tests/request-capture-tools.mjs`。
+- 排查零命中时分别检查服务商返回的缓存写入和读取用量，并核对缓存门槛、有效期和中转兼容性。模拟抓包可验证请求结构，实际命中率以服务商返回的用量为准。
+
 ## 改完跑
 
 ```powershell

@@ -28,6 +28,19 @@ test('reads only user prompts and assistant text from the native event log', asy
     { role: 'user', text: 'Hello' },
     { role: 'assistant', text: 'Hi' },
   ]);
+  const session = { sessionId: 'session_test', title: null };
+  assert.deepEqual(await transcripts.visibleSessions([session], 1), [session]);
+});
+
+test('filters confirmed empty Kimi probes before applying the history limit', async (t) => {
+  const transcripts = await fixture(t, [
+    { type: 'metadata', protocol_version: '1.5' },
+    { type: 'tools.set_active_tools' },
+    { type: 'changeNotifier.snapshot' },
+  ]);
+  const empty = { sessionId: 'session_test', title: 'New session', cwd: '/gateway' };
+  const old = { sessionId: 'old-session', title: 'Previously visible chat' };
+  assert.deepEqual(await transcripts.visibleSessions([empty, old], 1), [old]);
 });
 
 test('honours context clearing and returns undefined for an unknown session', async (t) => {

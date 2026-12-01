@@ -174,11 +174,13 @@ const tokenCount = (value: unknown) =>
 
 const readUsage = (value: unknown, previous?: MessageUsage): MessageUsage | undefined => {
   if (!isRecord(value)) {
-    return
+    return previous
   }
   const input = tokenCount(value.input_tokens) ?? previous?.input_tokens
-  const output = tokenCount(value.output_tokens)
-  if (input === undefined || output === undefined) {
+  // Compatible streams may report input/cache usage at the start and omit it
+  // from the tool-stop delta. Use the latest output count actually reported.
+  const output = tokenCount(value.output_tokens) ?? previous?.output_tokens ?? 0
+  if (input === undefined) {
     return
   }
   return {

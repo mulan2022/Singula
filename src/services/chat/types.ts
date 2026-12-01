@@ -125,6 +125,8 @@ export type AssistantMessage = MessageBranch & {
   memoryFrame?: ChatMemoryFrame
   /** 记录该轮启用过联网说明，续写和历史回放使用当前模板。 */
   webSearchHint?: string
+  /** Reference IDs that were available to the image tool on this turn. */
+  imageReferenceContext?: string
   /** 旧版预搜索回复的资料快照，仅供原回复续写。 */
   webSearchContext?: string
   /** 手机工具执行回执或截图描述；截图字节不会进入历史。 */

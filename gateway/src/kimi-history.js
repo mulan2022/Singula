@@ -216,7 +216,7 @@ export class KimiHistory {
   async listThreads(limit = 100) {
     const result = await this.#runner('session/list', {});
     if (!Array.isArray(result?.sessions)) throw new Error('Kimi returned an invalid session list.');
-    const sessions = result.sessions.slice(0, limit).map(mapSession);
+    const sessions = (await this.#transcripts.visibleSessions(result.sessions, limit)).map(mapSession);
     for (const session of sessions) {
       if (typeof session.cwd === 'string' && session.cwd !== '') this.#sessionCwds.set(session.id, session.cwd);
     }

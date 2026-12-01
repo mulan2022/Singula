@@ -1,8 +1,46 @@
 import { createReadStream } from 'node:fs';
-import { open, readdir } from 'node:fs/promises';
+import { open, readFile, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+
+// Kimi creates a wire log for session/new even when the client only reads its model menu.
+const STARTUP_RECORDS = new Set([
+  'metadata', 'config.update', 'tools.set_active_tools', 'mcp.tools_discovered', 'permission.set_mode',
+  'environment.set_binding', 'profile.bind', 'plan_mode.cancel', 'changeNotifier.snapshot',
+]);
+
+const wirePath = (sessionDir) => path.join(sessionDir, 'agents', 'main', 'wire.jsonl');
+
+async function isUnstartedSession(sessionDir, id) {
+  try {
+    const state = JSON.parse(await readFile(path.join(sessionDir, 'state.json'), 'utf8'));
+    return state?.version === 2 && state.id === id && !state.lastPrompt && !state.title &&
+      state.isCustomTitle === false && state.agents && Object.keys(state.agents).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function onlyStartupRecords(sessionDir, id) {
+  let handle;
+  try {
+    handle = await open(wirePath(sessionDir), 'r');
+    const { size } = await handle.stat();
+    // Leave a session visible when the native file cannot prove it has no conversation.
+    if (!size || size > 256 * 1024) return false;
+    const bytes = Buffer.alloc(size);
+    const { bytesRead } = await handle.read(bytes, 0, size, 0);
+    if (bytesRead !== size || bytes.at(-1) !== 10) return false;
+    const lines = bytes.toString('utf8').trimEnd().split('\n');
+    return JSON.parse(lines[0])?.type === 'metadata' &&
+      lines.every((line) => STARTUP_RECORDS.has(JSON.parse(line)?.type));
+  } catch (error) {
+    return error?.code === 'ENOENT' && await isUnstartedSession(sessionDir, id);
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
 
 function textContent(content) {
   if (typeof content === 'string') return content;
@@ -84,19 +122,20 @@ export class KimiTranscript {
   #rootDir;
 
   constructor({
-    rootDir = path.join(os.homedir(), '.kimi-code', 'sessions'),
+    rootDir = path.join(process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'), 'sessions'),
     maxBytes = 16 * 1024 * 1024,
   } = {}) {
     this.#rootDir = rootDir;
     this.#maxBytes = maxBytes;
   }
 
-  async readThread(nativeSessionId) {
+  async #findSessionDirs(sessionIds) {
+    const found = new Map();
     let workspaces;
     try {
       workspaces = await readdir(this.#rootDir, { withFileTypes: true });
     } catch (error) {
-      if (error?.code === 'ENOENT') return undefined;
+      if (error?.code === 'ENOENT') return found;
       throw error;
     }
 
@@ -110,10 +149,38 @@ export class KimiTranscript {
         if (error?.code === 'ENOENT') continue;
         throw error;
       }
-      if (!sessions.some((session) => session.isDirectory() && session.name === nativeSessionId)) continue;
-      return readWireTranscript(path.join(workspacePath, nativeSessionId, 'agents', 'main', 'wire.jsonl'), this.#maxBytes);
+      for (const session of sessions) {
+        if (session.isDirectory() && sessionIds.has(session.name) && !found.has(session.name)) {
+          found.set(session.name, path.join(workspacePath, session.name));
+        }
+      }
+      if (found.size === sessionIds.size) break;
     }
+    return found;
+  }
 
-    return undefined;
+  async visibleSessions(sessions, limit) {
+    if (limit <= 0) return [];
+    const directories = await this.#findSessionDirs(new Set(sessions.map((session) => session.sessionId)))
+      .catch(() => new Map());
+    const visible = [];
+    for (const session of sessions) {
+      const directory = directories.get(session.sessionId);
+      if (directory && await onlyStartupRecords(directory, session.sessionId)) continue;
+      visible.push(session);
+      if (visible.length >= limit) break;
+    }
+    return visible;
+  }
+
+  async readThread(nativeSessionId) {
+    const directory = (await this.#findSessionDirs(new Set([nativeSessionId]))).get(nativeSessionId);
+    if (!directory) return undefined;
+    try {
+      return await readWireTranscript(wirePath(directory), this.#maxBytes);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined;
+      throw error;
+    }
   }
 }

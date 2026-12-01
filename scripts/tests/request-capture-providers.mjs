@@ -157,7 +157,9 @@ try {
   await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.deepseek.com/anthropic/v1/messages' }] })
   const installProviderFixture = () => {
     const testCase = localStorage.getItem('test-provider') || 'kimi'
-    const provider = ({ 'custom-legacy': 'custom', 'claude-tool-toggles': 'claude' })[testCase] || testCase
+    const provider = ({
+      'custom-legacy': 'custom', 'claude-tool-toggles': 'claude', 'claude-relay-image': 'custom-anthropic',
+    })[testCase] || testCase
     const model = {
       kimi: 'kimi-k3', glm: 'glm-5', qwen: 'qwen-plus', gemini: 'gemini-3-flash',
       claude: 'claude-opus-5-5', openai: 'gpt-5', custom: 'custom-test', hunyuan: 'hy4-flash',
@@ -166,6 +168,11 @@ try {
     localStorage.setItem('chat-demo:locale', 'zh-CN')
     if (testCase === 'claude-tool-toggles') {
       localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'mock-deepseek-key')
+    }
+    if (testCase === 'claude-relay-image') {
+      localStorage.setItem('chat-demo:folder:default:chat-demo:image-generation', JSON.stringify({
+        provider: 'qwen', model: 'qwen-image-3.0', apiKey: 'image-fixture', workspaceId: '', region: 'cn-beijing',
+      }))
     }
     localStorage.setItem('chat-demo:folder:default:chat-demo:selected-model', JSON.stringify({ provider, model }))
     localStorage.setItem('chat-demo:folder:default:chat-demo:provider-profiles', JSON.stringify({
@@ -177,11 +184,54 @@ try {
     const realFetch = window.fetch.bind(window)
     window.mockBodies = []
     window.rawBodies = []
+    window.imageCacheReads = []
+    const imageCache = new Set()
+    // Emulate a relay that indexes explicitly marked prefixes without backwards lookups.
+    const readImageCache = (request) => {
+      const keys = request.messages.flatMap((message, index) =>
+        (Array.isArray(message.content) ? message.content : []).flatMap((block, blockIndex) =>
+          block.cache_control ? [JSON.stringify({
+            model: request.model, tools: request.tools, system: request.system,
+            messages: [...request.messages.slice(0, index), { ...message, content: message.content.slice(0, blockIndex + 1) }],
+          }, (name, value) => name === 'cache_control' ? undefined : value)] : []))
+      const read = keys.some(key => imageCache.has(key)) ? 350 : 0
+      keys.forEach(key => imageCache.add(key))
+      window.imageCacheReads.push(read)
+      return read
+    }
     window.fetch = async (url, options) => {
       if (options?.method !== 'POST') return realFetch(url, options)
       const body = JSON.parse(options.body)
+      if (String(url).endsWith('/multimodal-generation/generation')) {
+        return Response.json({ output: { choices: [{ message: { content: [{
+          image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7j0AAAAASUVORK5CYII=',
+        }] } }] } })
+      }
       window.rawBodies.push(options.body)
       window.mockBodies.push({ url, ...body })
+      const responseBlocks = body.messages?.at(-1)?.content
+      if (window.rejectToolResultBreakpoint && Array.isArray(responseBlocks) &&
+        responseBlocks.some(block => block.type === 'tool_result' && block.cache_control)) {
+        return Response.json({ error: { message: 'Unknown field cache_control on tool_result' } }, { status: 400 })
+      }
+      const cacheRead = testCase === 'claude-relay-image' ? readImageCache(body) : 350
+      if (window.requestImage) {
+        window.requestImage = false
+        const frames = [
+          { type: 'message_start', message: { usage: {
+            input_tokens: 450, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 200,
+          } } },
+          { type: 'content_block_start', index: 0, content_block: {
+            type: 'tool_use', name: 'generate_image', id: 'relay-image', input: { filename: '缓存测试图', prompt: 'a blue square' },
+          } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+          { type: 'message_stop' },
+        ]
+        return new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
       if (testCase === 'custom-legacy' && body.stream_options) {
         return Response.json({ error: { message: 'Unknown field stream_options' } }, { status: 400 })
       }
@@ -212,7 +262,7 @@ try {
         ...request, prompt_tokens_details: { cached_tokens: 350, cache_creation_input_tokens: 200 },
       } : { ...request, prompt_tokens_details: { cached_tokens: 350 } }
       const frames = provider === 'claude' || provider === 'custom-anthropic' ? [
-        { type: 'message_start', message: { usage: { input_tokens: 450, cache_read_input_tokens: 350, cache_creation_input_tokens: 200, output_tokens: 1 } } },
+        { type: 'message_start', message: { usage: { input_tokens: 450, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 200, output_tokens: 1 } } },
         { type: 'content_block_start', index: 0, content_block: { type: 'text', text: answer } },
         { type: 'content_block_stop', index: 0 },
         { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 30 } },
@@ -367,6 +417,22 @@ try {
     assert.equal(denied.messages.at(-1).content[0].is_error, true)
     assert.match(denied.messages.at(-1).content[0].content, /disabled or unavailable/)
 
+    await waitFor(() => evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('chat-demo')
+      open.onerror = () => reject(open.error)
+      open.onsuccess = () => {
+        const db = open.result
+        const sessions = db.transaction('sessions').objectStore('sessions').getAll()
+        sessions.onerror = () => { db.close(); reject(sessions.error) }
+        sessions.onsuccess = () => {
+          const session = sessions.result.find(({ messages }) => messages.some(
+            message => message.role === 'user' && message.content === '关闭搜索和心跳后继续'
+          ))
+          resolve(session?.messages.at(-1)?.status === 'done')
+          db.close()
+        }
+      }
+    })`))
     await send('Page.reload')
     await hasText('工具开关缓存测试')
     await evaluate(`Array.from(document.querySelectorAll('div')).find(node =>
@@ -381,6 +447,44 @@ try {
     assert(!plainRequest.messages.some(({ role }) => role === 'system'))
     assert.deepEqual(plainRequest.cache_control, { type: 'ephemeral' })
     console.log('PASS Claude tool enable, disable, unchanged cache prefix, denied execution, and beta fallback')
+
+    await evaluate("localStorage.setItem('test-provider', 'claude-relay-image')")
+    await send('Page.reload')
+    await waitForButton('开启新对话')
+    await click('开启新对话')
+    await evaluate('window.requestImage = true')
+    await type('请生成一张缓存测试图')
+    await click('发送')
+    await hasText('已生成图片')
+    await hasText('用量测试 claude-relay-image')
+    await type('出图以后继续对话')
+    await click('发送')
+    await waitFor(() => evaluate('window.mockBodies.length === 3'))
+    const [imageTurn, imageToolResult, afterImage] = await evaluate('window.mockBodies')
+    assert.equal(afterImage.system, imageTurn.system)
+    assert.equal(imageToolResult.system, imageTurn.system)
+    assert.deepEqual(afterImage.tools, imageTurn.tools)
+    assert.deepEqual(imageToolResult.messages.slice(0, imageTurn.messages.length), imageTurn.messages)
+    assert.deepEqual(afterImage.messages.slice(0, imageTurn.messages.length), imageTurn.messages)
+    assert.match(comparable(imageTurn.messages.at(-1)), /Image references available for this user turn, newest first: \[\]/)
+    assert.match(comparable(afterImage.messages.at(-1)), /earlier generated image/)
+    assert.deepEqual(imageToolResult.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' })
+    assert.deepEqual(afterImage.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' })
+    assert.deepEqual(await evaluate('window.imageCacheReads'), [0, 350, 350])
+    console.log('PASS Claude relay preserves the original cache breakpoint on image-tool replay and the next user turn')
+
+    await hasText('会话累计 2,710 Token')
+    await click('开启新对话')
+    await evaluate('window.requestImage = true; window.rejectToolResultBreakpoint = true')
+    await type('测试兼容中转生成图片')
+    await click('发送')
+    await waitFor(() => evaluate('window.mockBodies.length === 6'))
+    const [, , , legacyImage, rejectedToolResult, retriedToolResult] = await evaluate('window.mockBodies')
+    assert.deepEqual(rejectedToolResult.messages.slice(0, legacyImage.messages.length), legacyImage.messages)
+    assert.deepEqual(retriedToolResult.messages.slice(0, legacyImage.messages.length), legacyImage.messages)
+    assert.equal(retriedToolResult.messages.at(-1).content.at(-1).cache_control, undefined)
+    assert.deepEqual(await evaluate('window.imageCacheReads'), [0, 350, 350, 0, 350])
+    console.log('PASS relay rejecting cache_control on the tool result falls back to the original cache breakpoint')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

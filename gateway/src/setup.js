@@ -3,6 +3,7 @@ import { defaultRuntimes } from '@botiverse/oar';
 import { loadConfig } from './config.js';
 import { SUPPORTED_AGENTS } from './gateway.js';
 import { startGatewayServer } from './index.js';
+import { listKimiModels } from './kimi-web.js';
 import { createPairingOffer, DEFAULT_RELAY_ENDPOINT, loadRelayIdentity } from './relay.js';
 
 const PROBE_TIMEOUT_MS = 8_000;
@@ -75,7 +76,9 @@ async function probeHarness(id) {
   let modelCount = 0;
   if (typeof runtime.listModels === 'function') {
     try {
-      const models = await withTimeout(runtime.listModels(installation), PROBE_TIMEOUT_MS);
+      const query = id === 'kimi' && installation.via === 'executable'
+        ? listKimiModels(installation) : runtime.listModels(installation);
+      const models = await withTimeout(query, PROBE_TIMEOUT_MS);
       if (models?.kind === 'unauthenticated') {
         return {
           id,

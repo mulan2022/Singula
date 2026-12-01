@@ -114,6 +114,11 @@
   opacity: 0.8;
 }
 
+.rowFailed .rowDetail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .rowState {
   flex-shrink: 0;
   margin-left: auto;

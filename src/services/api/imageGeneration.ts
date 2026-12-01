@@ -1,4 +1,11 @@
 import { providerTransport } from './providerTransport.js'
+import type { TranslationMessage } from '../../i18n/index.js'
+
+export class ImageGenerationError extends Error {
+  constructor(readonly reason: TranslationMessage) {
+    super(reason.key)
+  }
+}
 
 export const imageProviders = {
   seedream: { name: 'Volcengine Seedream', model: 'doubao-seedream-5-5-261028' },
@@ -98,6 +105,26 @@ const imageRequest = (settings: ImageGenerationSettings, prompt: string, referen
   }
 }
 
+// Provider messages can contain prompt fragments or signed URLs. Keep only the machine-readable code.
+const qwenErrorCode = (value: unknown) => {
+  if (!value || typeof value !== 'object') { return undefined }
+  const { code, error } = value as { code?: unknown; error?: { code?: unknown } }
+  const candidate = code ?? error?.code
+  return typeof candidate === 'string' && /^[a-z][a-z0-9_.]{0,63}$/i.test(candidate) &&
+    !/^(?:success|ok|eyJ)/i.test(candidate) ? candidate : undefined
+}
+
+const failedImageResponse = (status?: number, code?: string) => {
+  const diagnostic = [status ? `HTTP ${status}` : undefined, code].filter(Boolean).join(' · ')
+  const key = status === 401 || /^invalid_?api_?key$/i.test(code ?? '') ? 'imageFailureAuth'
+    : status === 402 || /arrearage|insufficient.balance/i.test(code ?? '') ? 'imageFailureBalance'
+      : status === 429 || /throttling|quota|ratelimit/i.test(code ?? '') ? 'imageFailureRate'
+        : status === 403 || status === 404 || /access.?denied|model.?not.?found/i.test(code ?? '') ? 'imageFailureAccess'
+          : status === 400 || status === 413 || /invalid.?parameter/i.test(code ?? '') ? 'imageFailureInput'
+            : 'imageFailureRequest'
+  return new ImageGenerationError({ key, params: { diagnostic } })
+}
+
 export const generateChatImage = async (
   settings: ImageGenerationSettings, prompt: string, signal: AbortSignal, references: Blob[] = []
 ) => {
@@ -111,6 +138,11 @@ export const generateChatImage = async (
   }
   const encodedReferences = await Promise.all(references.map((blob) => referenceDataUrl(blob, signal)))
   const { url, payload } = imageRequest(settings, prompt, encodedReferences)
+  const timeout = AbortSignal.timeout(175_000)
+  const checkAborted = () => {
+    signal.throwIfAborted()
+    if (timeout.aborted) { throw new ImageGenerationError({ key: 'imageFailureTimeout' }) }
+  }
   const response = await providerTransport(url, {
     method: 'POST',
     headers: {
@@ -118,28 +150,49 @@ export const generateChatImage = async (
       ...(provider === 'gemini' ? { 'x-goog-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` }),
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(175_000)]),
+    signal: AbortSignal.any([signal, timeout]),
+  }).catch((error: unknown) => {
+    checkAborted()
+    const rejected = error instanceof Error && error.message === 'The Android API transport rejected the request.'
+    throw new ImageGenerationError({ key: rejected ? 'imageFailureTransport' : 'imageFailureNetwork' })
   })
   if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error(`The image API returned HTTP ${response.status}. Check the model, API key and account access.`)
+    const body = await response.text().catch(() => '')
+    checkAborted()
+    if (response.status === 502 && body.trim() === 'Provider Connection Failed') {
+      throw new ImageGenerationError({ key: 'imageFailureNetwork' })
+    }
+    let code: string | undefined
+    if (provider === 'qwen') {
+      try { code = qwenErrorCode(JSON.parse(body)) } catch { /* A gateway can return plain text. */ }
+    }
+    throw failedImageResponse(response.status, code)
   }
-  const result = await response.json() as {
+  const result = await response.json().catch(() => {
+    checkAborted()
+    throw new ImageGenerationError({ key: 'imageFailureImage' })
+  }) as {
     data?: { b64_json?: string }[]
     candidates?: { content?: { parts?: { thought?: boolean; inlineData?: { data?: string } }[] } }[]
     output?: { choices?: { message?: { content?: { image?: string }[] } }[] }
   }
-  const encoded = provider === 'qwen' ? result.output?.choices?.[0]?.message?.content?.find((part) => part.image)?.image
-    : provider === 'gemini' ? result.candidates?.[0]?.content?.parts?.find((part) =>
+  const encoded = provider === 'qwen' ? result?.output?.choices?.[0]?.message?.content?.find((part) => part.image)?.image
+    : provider === 'gemini' ? result?.candidates?.[0]?.content?.parts?.find((part) =>
       !part.thought && part.inlineData?.data)?.inlineData?.data
-      : result.data?.[0]?.b64_json
+      : result?.data?.[0]?.b64_json
   if (typeof encoded !== 'string' || !encoded || encoded.length > 24 * 1024 * 1024) {
-    throw new Error('The image API did not return a usable image.')
+    const code = provider === 'qwen' ? qwenErrorCode(result) : undefined
+    throw code ? failedImageResponse(undefined, code) : new ImageGenerationError({ key: 'imageFailureImage' })
   }
-  const data = atob(encoded.replace(/^data:image\/(?:png|jpeg|webp);base64,/i, ''))
+  let data: string
+  try {
+    data = atob(encoded.replace(/^data:image\/(?:png|jpe?g|webp);base64,/i, ''))
+  } catch {
+    throw new ImageGenerationError({ key: 'imageFailureImage' })
+  }
   const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0))
   const format = imageType(bytes)
-  if (!format) { throw new Error('The image API did not return a supported PNG, JPEG or WebP image.') }
+  if (!format) { throw new ImageGenerationError({ key: 'imageFailureImage' }) }
   const { type, extension } = format
   return { blob: new Blob([bytes], { type }), extension }
 }

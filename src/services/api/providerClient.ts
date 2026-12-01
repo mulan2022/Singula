@@ -169,19 +169,30 @@ const compatibleHistory = (history: ProviderMessage[], provider: ProviderId) => 
   typeof message.content === 'string' ? message : { role: message.role, content: compatibleParts(message.content, provider) })
 
 // Content-block breakpoints also work with gateways that predate top-level cache control.
-const withAnthropicCacheBreakpoint = (messages: readonly (ProviderMessage | MessageParam)[]) => {
-  const last = messages.at(-1)
-  if (!last || last.role === 'claude_tool_context') {
-    return messages
-  }
-  const blocks = typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : last.content
-  const breakpoint = blocks.findLastIndex((block) => block.type === 'text' ? block.text.length > 0
-    : block.type === 'image' || block.type === 'document' || block.type === 'tool_result' || block.type === 'tool_use')
-  if (breakpoint === -1) {
-    return messages
-  }
-  const content = blocks.map((block, index) => index === breakpoint ? { ...block, cache_control: ephemeralCache } : block)
-  return [...messages.slice(0, -1), { ...last, content }]
+const withAnthropicCacheBreakpoints = (messages: readonly (ProviderMessage | MessageParam)[], previousOnly = false) => {
+  // Use the same block representation before and after a turn enters history.
+  const blockMessages = messages.map((message) =>
+    (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string'
+      ? { ...message, content: [{ type: 'text' as const, text: message.content }] }
+      : message)
+  const lastIndex = blockMessages.length - 1
+  // Keep the original user checkpoint when a tool result is appended. Its
+  // prefix is already warm even when a relay only honors explicit breakpoints.
+  const previousUserIndex = blockMessages.findLastIndex((message, index) => index < lastIndex &&
+    message.role === 'user' && Array.isArray(message.content) &&
+    !message.content.some((block) => block.type === 'tool_result'))
+  if (previousOnly && previousUserIndex < 0) { return undefined }
+  return blockMessages.map((message, index) => {
+    if ((index !== previousUserIndex && (previousOnly || index !== lastIndex)) || message.role === 'claude_tool_context') {
+      return message
+    }
+    const blocks = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content
+    const breakpoint = blocks.findLastIndex((block) => block.type === 'text' ? block.text.length > 0
+      : block.type === 'image' || block.type === 'document' || block.type === 'tool_result' || block.type === 'tool_use')
+    if (breakpoint === -1) { return message }
+    const content = blocks.map((block, blockIndex) => blockIndex === breakpoint ? { ...block, cache_control: ephemeralCache } : block)
+    return { ...message, content }
+  })
 }
 
 type CacheUsageDetails = { cached_tokens?: number; cache_write_tokens?: number; cache_creation_input_tokens?: number }
@@ -493,11 +504,21 @@ export async function* streamProviderMessage(
         ...(!allowTools ? { tool_choice: { type: 'none' } } : {}),
       }
       const cachedPayload = official ? { ...payload, cache_control: ephemeralCache }
-        : { ...payload, messages: withAnthropicCacheBreakpoint(next) }
+        : { ...payload, messages: withAnthropicCacheBreakpoints(next) }
       const send = (body: Record<string, unknown>) => providerRequest(selection, apiKey, base, body, true, signal, client)
-      const response = await send(cachedPayload).catch((error: unknown) => {
+      const response = await send(cachedPayload).catch(async (error: unknown) => {
         if (!official && rejectsRequestField(error, 'cache_control')) {
           signal.throwIfAborted()
+          // Some compatible endpoints reject a second checkpoint or its placement on a tool result.
+          const previous = withAnthropicCacheBreakpoints(next, true)
+          if (previous) {
+            try {
+              return await send({ ...payload, messages: previous })
+            } catch (retryError) {
+              if (!rejectsRequestField(retryError, 'cache_control')) { throw retryError }
+              signal.throwIfAborted()
+            }
+          }
           return send(payload)
         }
         throw error

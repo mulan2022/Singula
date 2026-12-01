@@ -349,7 +349,8 @@ export const WEB_SEARCH_HINT =
 
 const toChatUserParam = (
   question: UserMessage,
-  { memoryFrame, webSearchHint, phoneContext, heartbeatContext }: Pick<AssistantMessage, 'memoryFrame' | 'webSearchHint' | 'phoneContext' | 'heartbeatContext'>,
+  { memoryFrame, webSearchHint, phoneContext, heartbeatContext, imageReferenceContext }: Pick<AssistantMessage,
+    'memoryFrame' | 'webSearchHint' | 'phoneContext' | 'heartbeatContext' | 'imageReferenceContext'>,
   includeMemory: boolean,
   includeWebHints: boolean,
   includePhoneContext: boolean,
@@ -371,7 +372,7 @@ const toChatUserParam = (
         mode: schedule.mode, value: schedule.value,
         task: schedule.mode === 'screen_ocr' ? observationRequestTask(task) : task,
       })
-      const context = [memory, hint, device, heartbeat].filter(Boolean).join('\n\n')
+      const context = [memory, hint, device, heartbeat, imageReferenceContext].filter(Boolean).join('\n\n')
       return { role: 'user', content: context
         ? [{ type: 'text', text: event }, { type: 'text', text: context }]
         : event }
@@ -381,13 +382,13 @@ const toChatUserParam = (
       `Device local wake-up time: ${localTime}`,
       ...(task ? [`Activity note saved with this Heartbeat schedule: ${task}`] : []),
       'Use the conversation, memory, and tools exposed in this request to decide whether an update or action would help. You may continue existing work or pick up the conversation. If there is nothing to say, reply with HEARTBEAT_OK only.',
-    ].join('\n') }, [memory, hint, device].filter(Boolean).join('\n\n') || undefined)
+    ].join('\n') }, [memory, hint, device, imageReferenceContext].filter(Boolean).join('\n\n') || undefined)
   }
   if (question.content.startsWith('<HEARTBEAT>')) {
     question = { ...question, content: 'Actual user message:\n' + question.content }
   }
-  if (frame?.instructions || hint || device || heartbeat) {
-    return toUserParam(question, [memory, hint, device, heartbeat].filter(Boolean).join('\n\n'))
+  if (frame?.instructions || hint || device || heartbeat || imageReferenceContext) {
+    return toUserParam(question, [memory, hint, device, heartbeat, imageReferenceContext].filter(Boolean).join('\n\n'))
   }
   // 保持已经发送过的轮次使用原来的消息结构。
   return toUserParam(memory
@@ -404,7 +405,8 @@ export const toRequestMessages = (
   question: UserMessage,
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
-  context: Pick<AssistantMessage, 'latestReminder' | 'memoryFrame' | 'webSearchHint' | 'phoneContext' | 'heartbeatContext' | 'claudeToolContext'> = {},
+  context: Pick<AssistantMessage, 'latestReminder' | 'memoryFrame' | 'webSearchHint' | 'phoneContext' |
+    'heartbeatContext' | 'claudeToolContext' | 'imageReferenceContext'> = {},
   includeMemory = true,
   includeDeepSeekExtras = true,
   includePhoneContext = true,

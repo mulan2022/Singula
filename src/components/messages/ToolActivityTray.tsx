@@ -153,7 +153,7 @@ export const ToolActivityTray = memo(function ToolActivityTray({
     const label = t(headMeta.activeKey)
     summaryText = activeItem.detail ? `${label} · ${activeItem.detail}` : label
   } else if (items.length === 1) {
-    const label = t(headMeta.doneKey)
+    const label = t(headItem.status === 'failed' && headItem.name === 'generate_image' ? 'toolFailedGenerateImage' : headMeta.doneKey)
     summaryText = headItem.detail ? `${label} · ${headItem.detail}` : label
   } else {
     summaryText = t('toolActivitySummary', { count: items.length })
@@ -183,7 +183,7 @@ export const ToolActivityTray = memo(function ToolActivityTray({
             const meta = TOOL_META[item.name] ?? DEFAULT_META
             const running = streaming && item.status === 'running'
             const failed = item.status === 'failed'
-            const label = t(running ? meta.activeKey : meta.doneKey)
+            const label = t(failed && item.name === 'generate_image' ? 'toolFailedGenerateImage' : running ? meta.activeKey : meta.doneKey)
             return (
               <div key={item.id} className={clsx(styles.row, failed && styles.rowFailed)}>
                 <span className={clsx(styles.rowIcon, running && styles.iconRunning)}>

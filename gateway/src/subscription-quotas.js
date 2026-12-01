@@ -1,8 +1,9 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { claudeRuntime } from '@botiverse/oar/runtimes/claude';
 import { resolveAntigravityCommand } from './antigravity-history.js';
 import { runCodexAppServer } from './codex-history.js';
+import { defaultKimiExecutable, withKimiWeb } from './kimi-web.js';
 
 const exec = promisify(execFile);
 export const SUBSCRIPTION_AGENTS = ['codex', 'kimi', 'claude', 'antigravity'];
@@ -35,44 +36,8 @@ export function kimiQuotaWindows(result) {
   ));
 }
 
-async function readKimiQuotas() {
-  const executable = process.platform === 'win32' ? 'kimi.exe' : 'kimi';
-  const child = spawn(executable, ['web', '--json', '--port', '0'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  let timer;
-  try {
-    const info = await new Promise((resolve, reject) => {
-      let received = '';
-      timer = setTimeout(() => reject(new Error('Kimi quota server did not start.')), 10_000);
-      child.once('error', reject);
-      child.once('exit', () => reject(new Error('Kimi quota server exited.')));
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (part) => {
-        received += part;
-        if (received.length > 16_384) {
-          reject(new Error('Kimi quota server returned an invalid response.'));
-          return;
-        }
-        const end = received.indexOf('\n');
-        if (end < 0) return;
-        child.stdout.removeAllListeners('data');
-        child.stdout.resume();
-        try { resolve(JSON.parse(received.slice(0, end))); } catch { reject(new Error('Kimi quota server returned an invalid response.')); }
-      });
-    });
-    const origin = new URL(info.origin);
-    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port ||
-      origin.username || origin.password || typeof info.token !== 'string' || !info.token) {
-      throw new Error('Kimi quota server returned an invalid local connection.');
-    }
-    const response = await fetch(new URL('/api/v1/oauth/usage', origin.origin), {
-      headers: { Authorization: `Bearer ${info.token}` }, redirect: 'error', signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) throw new Error('Kimi quota data is unavailable.');
-    return kimiQuotaWindows(await response.json());
-  } finally {
-    clearTimeout(timer);
-    child.kill();
-  }
+function readKimiQuotas() {
+  return withKimiWeb(defaultKimiExecutable, async (get) => kimiQuotaWindows(await get('/api/v1/oauth/usage')));
 }
 
 async function antigravityEnvironment() {

@@ -7,6 +7,7 @@ import { CodexHistory } from './codex-history.js';
 import { DshHistory } from './dsh-history.js';
 import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
+import { listKimiModels } from './kimi-web.js';
 import { createSubscriptionQuotaReader, SUBSCRIPTION_AGENTS } from './subscription-quotas.js';
 import { listWorkspace, readWorkspace, readWorkspaceDownload, writeWorkspace, WorkspaceError } from './workspace.js';
 
@@ -409,7 +410,10 @@ export class Gateway {
     const agent = { id, installation: publicInstallation(installation), models: [] };
     if (typeof runtime.listModels === 'function') {
       try {
-        const result = await runtime.listModels(installation);
+        const nativeKimi = id === 'kimi' && installation.via === 'executable';
+        const auth = nativeKimi ? await runtime.authStatus?.(installation, { timeoutMs: 8_000 }) : undefined;
+        const result = auth?.kind === 'logged_out' ? { kind: 'unauthenticated' }
+          : nativeKimi ? await listKimiModels(installation) : await runtime.listModels(installation);
         if (result.kind === 'ok') {
           agent.models = result.models.map(publicModel);
         } else if (result.kind === 'unauthenticated') {
