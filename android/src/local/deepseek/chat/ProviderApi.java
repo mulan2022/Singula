@@ -21,7 +21,7 @@ import org.json.JSONObject;
 public final class ProviderApi {
     static final String PREFIX = "/_provider_api/";
     private static final String[] HEADERS = {
-        "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "content-type", "accept"
+        "authorization", "x-api-key", "x-goog-api-key", "anthropic-version", "anthropic-beta", "content-type", "accept"
     };
     private final ConcurrentHashMap<String, Call> calls = new ConcurrentHashMap<>();
 

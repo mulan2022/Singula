@@ -1,4 +1,5 @@
-import { mkdir, realpath, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open, realpath, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const WORKSPACE_LIST_LIMIT = 500;
@@ -6,6 +7,9 @@ export const WORKSPACE_TEXT_LIMIT = 1024 * 1024;
 export const WORKSPACE_IMAGE_LIMIT = 8 * 1024 * 1024;
 export const WORKSPACE_BINARY_LIMIT = 16 * 1024 * 1024;
 export const WORKSPACE_UPLOAD_LIMIT = WORKSPACE_BINARY_LIMIT;
+const WORKSPACE_DOWNLOAD_CHUNK = 512 * 1024;
+const WORKSPACE_DOWNLOAD_LIMIT = 512 * 1024 * 1024;
+const APK_MIME = 'application/vnd.android.package-archive';
 
 const TEXT_MIME = new Map(Object.entries({
   '.bat': 'text/plain',
@@ -63,6 +67,7 @@ const IMAGE_MIME = new Map(Object.entries({
 }));
 
 const BINARY_MIME = new Map(Object.entries({
+  '.apk': APK_MIME,
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.pdf': 'application/pdf',
@@ -159,6 +164,10 @@ function isTextFile(name, mime) {
     || mime === 'application/yaml';
 }
 
+function fileRevision(stats) {
+  return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
+}
+
 function compareNames(left, right) {
   if (left.name < right.name) return -1;
   if (left.name > right.name) return 1;
@@ -230,6 +239,9 @@ export async function readWorkspace(cwd, requestedPath) {
 
   const name = path.basename(relativePath);
   const mime = mimeFor(name);
+  if (mime === APK_MIME) {
+    return { relativePath, name, mime, size: stats.size, downloadRevision: fileRevision(stats) };
+  }
   const text = isTextFile(name, mime);
   const image = mime.startsWith('image/');
   const limit = text ? WORKSPACE_TEXT_LIMIT : image ? WORKSPACE_IMAGE_LIMIT : WORKSPACE_BINARY_LIMIT;
@@ -247,6 +259,37 @@ export async function readWorkspace(cwd, requestedPath) {
   const result = { relativePath, name, mime, size: stats.size };
   if (text) return { ...result, text: contents.toString('utf8') };
   return { ...result, base64: contents.toString('base64') };
+}
+
+export async function readWorkspaceDownload(cwd, requestedPath, offset, revision) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || typeof revision !== 'string' || revision.length > 200) {
+    fail('invalid_request', 'Invalid file download range.');
+  }
+  const { target, relativePath } = await resolveWorkspace(cwd, requestedPath);
+  const name = path.basename(relativePath);
+  const mime = mimeFor(name);
+  if (mime !== APK_MIME) fail('workspace_download_unsupported', 'This file does not use APK downloads.');
+
+  let file;
+  try {
+    file = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const stats = await file.stat();
+    if (!stats.isFile()) fail('workspace_not_file', 'The requested workspace path is not a file.');
+    if (fileRevision(stats) !== revision) fail('workspace_file_changed', 'The file changed. Open it again to download the new version.');
+    if (stats.size > WORKSPACE_DOWNLOAD_LIMIT) fail('workspace_file_too_large', 'APK downloads support files up to 512 MiB.');
+    if (offset > stats.size) fail('invalid_request', 'The download offset exceeds the file size.');
+    const buffer = Buffer.allocUnsafe(Math.min(WORKSPACE_DOWNLOAD_CHUNK, stats.size - offset));
+    const { bytesRead } = buffer.length ? await file.read(buffer, 0, buffer.length, offset) : { bytesRead: 0 };
+    if ((buffer.length && !bytesRead) || fileRevision(await file.stat()) !== revision) {
+      fail('workspace_file_changed', 'The file changed. Open it again to download the new version.');
+    }
+    return { offset, base64: buffer.subarray(0, bytesRead).toString('base64') };
+  } catch (error) {
+    if (error instanceof WorkspaceError) throw error;
+    fail('workspace_read_failed', 'The requested workspace file could not be read.');
+  } finally {
+    await file?.close();
+  }
 }
 
 export async function writeWorkspace(cwd, requestedPath, base64) {

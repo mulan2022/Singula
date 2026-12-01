@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -30,6 +30,46 @@ async function expectError(client, type, sessionId, requestedPath, code) {
   assert.equal(error.code, code);
   assert.equal(JSON.stringify(error).includes(requestedPath), false);
 }
+
+test('APK download returns metadata and transfers original bytes beyond the preview limit', async (t) => {
+  const { client, cwd, sessionId } = await openWorkspace(t);
+  const name = '测试 安装包.APK';
+  const original = Buffer.alloc(17 * MIB + 137);
+  for (let index = 0; index < original.length; index++) original[index] = (index ^ (index >>> 10)) & 255;
+  await writeFile(path.join(cwd, name), original);
+  client.send({ type: 'workspace/read', sessionId, path: name });
+  const metadata = await client.next('workspace/read/result');
+  assert.equal(metadata.mime, 'application/vnd.android.package-archive');
+  assert.equal(metadata.size, original.length);
+  assert.equal(metadata.base64, undefined);
+  assert.equal(metadata.text, undefined);
+  assert.equal(typeof metadata.downloadRevision, 'string');
+
+  const digest = createHash('sha256');
+  const request = { type: 'workspace/download', sessionId, path: name, revision: metadata.downloadRevision };
+  for (let offset = 0; offset < metadata.size;) {
+    const requestId = String(offset);
+    client.send({ ...request, offset, requestId });
+    const chunk = await client.next('workspace/download/result');
+    assert.equal(chunk.requestId, requestId);
+    assert.equal(chunk.offset, offset);
+    const bytes = Buffer.from(chunk.base64, 'base64');
+    assert.equal(bytes.length, Math.min(512 * 1024, metadata.size - offset));
+    digest.update(bytes);
+    offset += bytes.length;
+  }
+  assert.equal(digest.digest('hex'), createHash('sha256').update(original).digest('hex'));
+
+  client.send({ ...request, requestId: 'range', offset: metadata.size + 1 });
+  assert.equal((await client.next('workspace/download/error')).code, 'invalid_request');
+  client.send({ ...request, requestId: 'escape', path: '../outside.apk', offset: 0 });
+  assert.equal((await client.next('workspace/download/error')).code, 'workspace_path_rejected');
+  await writeFile(path.join(cwd, name), 'new version');
+  client.send({ ...request, requestId: 'stale', offset: 0 });
+  const error = await client.next('workspace/download/error');
+  assert.equal(error.code, 'workspace_file_changed');
+  assert.equal(error.requestId, 'stale');
+});
 
 test('workspace/list sorts directories first, skips dotfiles, and describes entries', async (t) => {
   const { client, cwd, sessionId } = await openWorkspace(t);

@@ -7,7 +7,8 @@ import { CodexHistory } from './codex-history.js';
 import { DshHistory } from './dsh-history.js';
 import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
-import { listWorkspace, readWorkspace, writeWorkspace, WorkspaceError } from './workspace.js';
+import { createSubscriptionQuotaReader, SUBSCRIPTION_AGENTS } from './subscription-quotas.js';
+import { listWorkspace, readWorkspace, readWorkspaceDownload, writeWorkspace, WorkspaceError } from './workspace.js';
 
 export const GATEWAY_VERSION = '0.1.0';
 export const SUPPORTED_AGENTS = ['codex', 'kimi', 'claude', 'antigravity', 'dsh'];
@@ -151,6 +152,7 @@ export class Gateway {
     histories,
     version = GATEWAY_VERSION,
     sessionIdleMs,
+    readQuotas = createSubscriptionQuotaReader(),
   } = {}) {
     if (typeof token !== 'string' || token === '') {
       throw new Error('A non-empty pairing token is required.');
@@ -165,6 +167,7 @@ export class Gateway {
       dsh: new DshHistory(),
     };
     this.version = version;
+    this.readQuotas = readQuotas;
     const configuredIdle = sessionIdleMs ?? Number(process.env.SINGULA_SESSION_IDLE_MS);
     if (configuredIdle === 0 || (Number.isFinite(configuredIdle) && configuredIdle >= 60_000 && configuredIdle <= MAX_SESSION_IDLE_MS)) {
       this.#sessionIdleMs = Math.floor(configuredIdle);
@@ -285,6 +288,23 @@ export class Gateway {
       case 'gateway/config':
         this.#configure(client, message);
         break;
+      case 'subscription/quotas': {
+        const { requestId, agent: requestedAgent } = message;
+        if (typeof requestId !== 'string' || !UUID_PATTERN.test(requestId)) {
+          fail('invalid_request', 'A quota request ID is required.');
+        }
+        if (requestedAgent !== undefined && !SUBSCRIPTION_AGENTS.includes(requestedAgent)) {
+          fail('invalid_request', 'The requested harness does not support subscription quotas.');
+        }
+        const agents = requestedAgent === undefined ? SUBSCRIPTION_AGENTS : [requestedAgent];
+        for (const agent of agents) {
+          void Promise.resolve().then(() => this.readQuotas(agent)).catch(() => ({ status: 'unavailable', windows: [] }))
+            .then(({ status, windows, reason }) => this.#send(client, {
+              type: 'subscription/quotas/result', requestId, agent, status, windows, ...(reason ? { reason } : {}),
+            }));
+        }
+        break;
+      }
       case 'sessions/list':
         await this.#listSessions(client, message);
         break;
@@ -314,6 +334,9 @@ export class Gateway {
         break;
       case 'workspace/read':
         await this.#workspaceRead(client, message);
+        break;
+      case 'workspace/download':
+        await this.#workspaceDownload(client, message);
         break;
       case 'workspace/write':
         await this.#workspaceWrite(client, message);
@@ -426,7 +449,10 @@ export class Gateway {
       this.#sessionIdleMs = Math.floor(value);
       this.#scheduleIdleSweep();
     }
-    this.#send(client, { type: 'gateway/config/result', sessionIdleMs: this.#sessionIdleMs });
+    this.#send(client, {
+      type: 'gateway/config/result', sessionIdleMs: this.#sessionIdleMs,
+      subscriptionQuotas: true, subscriptionQuotaAgents: SUBSCRIPTION_AGENTS,
+    });
   }
 
   #listActiveSessions(client) {
@@ -650,6 +676,21 @@ export class Gateway {
     });
   }
 
+  async #workspaceDownload(client, message) {
+    const { requestId, offset } = message;
+    if (typeof requestId !== 'string' || requestId.length > 100 || !requestId) {
+      fail('invalid_request', 'A download request ID is required.');
+    }
+    try {
+      const record = this.#session(message.sessionId);
+      const result = await readWorkspaceDownload(record.cwd, message.path, offset, message.revision);
+      this.#send(client, { type: 'workspace/download/result', requestId, ...result });
+    } catch (error) {
+      const { code, message: detail } = operationError(error, 'workspace_read_failed', 'The requested workspace file could not be read.');
+      this.#send(client, { type: 'workspace/download/error', requestId, code, message: detail });
+    }
+  }
+
   async #gitStatus(client, message) {
     const record = this.#session(message.sessionId);
     const result = await getGitStatus(record.cwd);
@@ -731,7 +772,17 @@ export class Gateway {
   }
 
   async #dispose(client, message) {
-    const record = this.#session(message.sessionId);
+    if (typeof message.sessionId !== 'string' || message.sessionId.trim() === '') {
+      fail('invalid_session', 'Unknown or disposed session.');
+    }
+    const existing = this.#sessions.get(message.sessionId);
+    if (existing === undefined || existing.disposing) {
+      // Idempotent dispose: a session already gone (e.g. after gateway restart or idle sweep)
+      // still acknowledges disposal cleanly so mobile clients never get stuck on stale rows.
+      this.#send(client, { type: 'session/disposed', sessionId: message.sessionId });
+      return;
+    }
+    const record = existing;
     record.disposing = true;
     try {
       await record.session.dispose();

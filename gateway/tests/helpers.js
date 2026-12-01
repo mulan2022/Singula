@@ -6,6 +6,42 @@ import { Gateway } from '../src/gateway.js';
 
 export const TEST_TOKEN = 'test-pairing-token';
 
+export function routeTestRelay(server, { observe = false } = {}) {
+  const controls = new Map();
+  const clients = new Map();
+  const daemons = new Map();
+  const observed = [];
+  const pipe = (source, target) => {
+    source.on('message', (data, isBinary) => {
+      if (observe) observed.push(isBinary ? Buffer.from(data).toString('base64') : data.toString());
+      if (target?.readyState === WebSocket.OPEN) target.send(data, { binary: isBinary });
+    });
+  };
+  server.on('connection', (socket, request) => {
+    const url = new URL(request.url, 'http://localhost');
+    const serverId = url.searchParams.get('serverId');
+    const role = url.searchParams.get('role');
+    const connectionId = url.searchParams.get('connectionId');
+    if (role === 'server' && !connectionId) {
+      controls.set(serverId, socket);
+      socket.send(JSON.stringify({ type: 'sync', connectionIds: [] }));
+      return;
+    }
+    const id = `${serverId}/${connectionId}`;
+    if (role === 'client') {
+      clients.set(id, socket);
+      controls.get(serverId)?.send(JSON.stringify({ type: 'connected', connectionId }));
+      const daemon = daemons.get(id);
+      if (daemon) { pipe(socket, daemon); pipe(daemon, socket); }
+    } else if (role === 'server') {
+      daemons.set(id, socket);
+      const client = clients.get(id);
+      if (client) { pipe(client, socket); pipe(socket, client); }
+    }
+  });
+  return observed;
+}
+
 export class TestClient {
   #messages = [];
   #waiters = new Set();
@@ -81,6 +117,7 @@ export async function startTestGateway(t, turn, {
   antigravityInstallation,
   dshSession,
   dshInstallation,
+  readQuotas,
 } = {}) {
   const runtime = scriptedRuntime({
     id: 'codex',
@@ -119,6 +156,7 @@ export async function startTestGateway(t, turn, {
     runtimes: createRuntimeRegistry([runtime, kimiRuntime, claudeRuntime, antigravityRuntime, dshRuntime]),
     ...(history === undefined ? {} : { history }),
     ...(histories === undefined ? {} : { histories }),
+    ...(readQuotas === undefined ? {} : { readQuotas }),
   });
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   server.on('connection', (socket) => gateway.handleConnection(socket));

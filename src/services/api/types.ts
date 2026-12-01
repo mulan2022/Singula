@@ -168,6 +168,7 @@ export type AssistantBlockParam =
 export type MessageParam =
   /** Chat Engine 扩展角色，位于对应 user 前；需服务端支持 latest_reminder。 */
   | { role: 'latest_reminder'; content: string }
+  | { role: 'claude_tool_context'; content: ClaudeToolContext }
   | { role: 'user'; content: string | (FileBlockParam | TextBlockParam | ToolResultBlock | InlineImageBlock)[] }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
@@ -190,11 +191,14 @@ export type ClientTool = {
     type: 'object'
     properties: Record<string,
       | { type: 'string'; description?: string; enum?: readonly string[] }
+      | { type: 'integer'; description?: string; minimum?: number; maximum?: number }
       | { type: 'array'; items: { type: 'string' }; minItems?: number; maxItems?: number; description?: string }>
     required: string[]
     additionalProperties: false
   }
 }
+
+export type ClaudeToolContext = { instructions: string; tools: ClientTool[] }
 
 export type CreateMessageRequest = {
   model: ChatModel

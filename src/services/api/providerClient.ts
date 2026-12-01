@@ -1,4 +1,5 @@
 import { API_ORIGIN, ApiError, readMessagesStream, request } from './client.js'
+import { applyClaudeToolChanges, claudeToolChangesBeta, ephemeralCache, supportsClaudeToolChanges } from './claudeToolChanges.js'
 import {
   providers, supportsProviderTools, usesAnthropicMessages, type AnthropicAuth, type ModelSelection, type ProviderId,
 } from './providers.js'
@@ -127,7 +128,7 @@ type ProviderMessage =
 
 const providerMessages = (messages: MessageParam[]) =>
   messages.flatMap<ProviderMessage>(({ role, content }) => {
-    if (role === 'latest_reminder') {
+    if (role === 'latest_reminder' || role === 'claude_tool_context') {
       return []
     }
     if (role === 'user' && typeof content !== 'string') {
@@ -167,13 +168,34 @@ const compatibleParts = (parts: ImagePart[], provider: ProviderId) => parts.map(
 const compatibleHistory = (history: ProviderMessage[], provider: ProviderId) => history.map((message) =>
   typeof message.content === 'string' ? message : { role: message.role, content: compatibleParts(message.content, provider) })
 
+// Content-block breakpoints also work with gateways that predate top-level cache control.
+const withAnthropicCacheBreakpoint = (messages: readonly (ProviderMessage | MessageParam)[]) => {
+  const last = messages.at(-1)
+  if (!last || last.role === 'claude_tool_context') {
+    return messages
+  }
+  const blocks = typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : last.content
+  const breakpoint = blocks.findLastIndex((block) => block.type === 'text' ? block.text.length > 0
+    : block.type === 'image' || block.type === 'document' || block.type === 'tool_result' || block.type === 'tool_use')
+  if (breakpoint === -1) {
+    return messages
+  }
+  const content = blocks.map((block, index) => index === breakpoint ? { ...block, cache_control: ephemeralCache } : block)
+  return [...messages.slice(0, -1), { ...last, content }]
+}
+
+type CacheUsageDetails = { cached_tokens?: number; cache_write_tokens?: number; cache_creation_input_tokens?: number }
+
 type OpenAiUsage = {
   prompt_tokens?: number
-  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }
+  prompt_tokens_details?: CacheUsageDetails
   cached_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  prompt_cache_hit_tokens?: number
   completion_tokens?: number
   input_tokens?: number
-  input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number }
+  input_tokens_details?: CacheUsageDetails
   output_tokens?: number
 }
 
@@ -225,8 +247,12 @@ const toUsage = (usage?: OpenAiUsage): MessageUsage | undefined => {
       !Number.isSafeInteger(output) || output < 0) {
     return undefined
   }
-  const cachedCount = usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached_tokens ?? 0
-  const writtenCount = usage?.input_tokens_details?.cache_write_tokens ?? usage?.prompt_tokens_details?.cache_write_tokens ?? 0
+  const inputDetails = usage?.input_tokens_details
+  const promptDetails = usage?.prompt_tokens_details
+  const cachedCount = inputDetails?.cached_tokens ?? promptDetails?.cached_tokens ??
+    usage?.cache_read_tokens ?? usage?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? 0
+  const writtenCount = inputDetails?.cache_write_tokens ?? promptDetails?.cache_write_tokens ??
+    inputDetails?.cache_creation_input_tokens ?? promptDetails?.cache_creation_input_tokens ?? usage?.cache_write_tokens ?? 0
   const cached = Number.isSafeInteger(cachedCount) ? Math.min(input, Math.max(0, cachedCount)) : 0
   const written = Number.isSafeInteger(writtenCount) ? Math.min(input - cached, Math.max(0, writtenCount)) : 0
   return {
@@ -355,6 +381,11 @@ async function* readCompatibleStream(
   yield { type: 'message_stop' }
 }
 
+const rejectsRequestField = (error: unknown, field: string) =>
+  error instanceof ApiError && (error.status === 400 || error.status === 422) &&
+  error.message.includes(field) &&
+  /unknown|unexpected|unrecognized|unsupported|not (?:permitted|supported|allowed)|extra (?:inputs|fields)|不支持|不允许|未知/i.test(error.message)
+
 const providerRequest = (
   selection: ModelSelection,
   apiKey: string,
@@ -362,31 +393,51 @@ const providerRequest = (
   payload: Record<string, unknown>,
   stream: boolean,
   signal: AbortSignal,
-  anthropicAuth?: AnthropicAuth,
+  { anthropicAuth, sessionId, anthropicBeta }: { anthropicAuth?: AnthropicAuth; sessionId?: string; anthropicBeta?: string } = {},
 ) => {
   const { provider, model } = selection
   const path =
     usesAnthropicMessages(provider) ? 'messages' : usesResponses(provider) ? 'responses' : 'chat/completions'
   const includeUsage = stream && (provider === 'kimi' || provider === 'glm' || provider === 'qwen' ||
-    provider === 'gemini' || provider === 'hunyuan')
-  return request(
+    provider === 'gemini' || provider === 'hunyuan' || provider === 'custom')
+  const cacheKey = provider === 'grok' || provider === 'hunyuan' ? sessionId : undefined
+  const send = (withUsage: boolean) => request(
     `${base}/${path}`,
     {
       method: 'POST',
       headers: {
         ...authHeaders(provider, apiKey, anthropicAuth),
+        ...(anthropicBeta ? { 'anthropic-beta': anthropicBeta } : {}),
         'Content-Type': 'application/json',
         Accept: stream ? 'text/event-stream' : 'application/json',
       },
       body: JSON.stringify({
         ...payload,
-        ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(withUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
         model: modelId(provider, model), stream,
       }),
       signal,
     },
     providerTransport
   )
+  return send(includeUsage).catch((error: unknown) => {
+    if (provider === 'custom' && includeUsage && rejectsRequestField(error, 'stream_options')) {
+      signal.throwIfAborted()
+      return send(false)
+    }
+    throw error
+  })
+}
+
+type ProviderChatOptions = {
+  instructions: string
+  tools: ClientTool[]
+  execute?: RunClientTool
+  anthropicAuth?: AnthropicAuth
+  sessionId?: string
+  claudeBaseTools?: ClientTool[]
+  onClaudeToolFallback?: () => void
 }
 
 export async function* streamProviderMessage(
@@ -395,43 +446,84 @@ export async function* streamProviderMessage(
   base: string,
   messages: MessageParam[],
   signal: AbortSignal,
-  client?: { instructions: string; tools: ClientTool[]; execute?: RunClientTool; anthropicAuth?: AnthropicAuth },
+  client?: ProviderChatOptions,
 ): AsyncGenerator<MessageStreamEvent> {
   const { provider } = selection
-  const anthropic = usesAnthropicMessages(provider)
   const history = providerMessages(messages)
-  if (supportsProviderTools(selection) && client?.tools.length && client.execute) {
-    if (anthropic) {
+  if (usesAnthropicMessages(provider)) {
+    const official = base === providers.claude.base
+    if (client?.claudeBaseTools?.length && client.execute && supportsClaudeToolChanges(selection, base) &&
+      messages.some(({ role }) => role === 'claude_tool_context')) {
+      const baseTools = client.claudeBaseTools
+      const toolHistory = messages.flatMap<MessageParam>((message) => message.role === 'claude_tool_context' ? [message]
+        : providerMessages([message]).map(({ role, content }) => role === 'assistant'
+          ? { role, content: [{ type: 'text', text: content }] }
+          : { role, content: typeof content === 'string' ? [{ type: 'text', text: content }] : content }))
       const stream = async function* (next: MessageParam[], allowTools: boolean) {
         const response = await providerRequest(selection, apiKey, base, {
-          system: client.instructions,
-          messages: next,
+          messages: applyClaudeToolChanges(next, baseTools, allowTools),
+          tools: baseTools,
+          cache_control: ephemeralCache,
           max_tokens: 8192,
-          tools: client.tools,
-          ...(!allowTools ? { tool_choice: { type: 'none' } } : {}),
-        }, true, signal, client.anthropicAuth)
+        }, true, signal, { anthropicBeta: claudeToolChangesBeta })
         yield* readMessagesStream(response, signal)
       }
+      let started = false
+      try {
+        for await (const event of streamClientTools(toolHistory, stream, client.execute)) {
+          started = true
+          yield event
+        }
+        return
+      } catch (error) {
+        if (started || !(error instanceof ApiError) || (error.status !== 400 && error.status !== 422) ||
+          !/inline-tools|mid-conversation|tool_(?:addition|removal|reference|definition)|messages[.[].*\.role|(?:role.*system|system.*role)/i.test(error.message)) {
+          throw error
+        }
+        signal.throwIfAborted()
+        client.onClaudeToolFallback?.()
+      }
+    }
+    const stream = async function* (next: readonly (ProviderMessage | MessageParam)[], allowTools: boolean) {
+      const payload = {
+        messages: next,
+        max_tokens: 8192,
+        ...(client?.instructions ? { system: client.instructions } : {}),
+        ...(client?.tools.length && client.execute ? { tools: client.tools } : {}),
+        ...(!allowTools ? { tool_choice: { type: 'none' } } : {}),
+      }
+      const cachedPayload = official ? { ...payload, cache_control: ephemeralCache }
+        : { ...payload, messages: withAnthropicCacheBreakpoint(next) }
+      const send = (body: Record<string, unknown>) => providerRequest(selection, apiKey, base, body, true, signal, client)
+      const response = await send(cachedPayload).catch((error: unknown) => {
+        if (!official && rejectsRequestField(error, 'cache_control')) {
+          signal.throwIfAborted()
+          return send(payload)
+        }
+        throw error
+      })
+      yield* readMessagesStream(response, signal)
+    }
+    if (client?.tools.length && client.execute) {
       yield* streamClientTools(history.map(({ role, content }) => role === 'user'
         ? { role, content }
         : { role, content: [{ type: 'text', text: content }] }), stream, client.execute)
     } else {
-      yield* streamCompatibleTools(selection, apiKey, base, history, signal, { ...client, execute: client.execute })
+      yield* stream(history, true)
     }
     return
   }
-  const compatible = anthropic ? [] : compatibleHistory(history, provider)
+  if (supportsProviderTools(selection) && client?.tools.length && client.execute) {
+    yield* streamCompatibleTools(selection, apiKey, base, history, signal, { ...client, execute: client.execute })
+    return
+  }
+  const compatible = compatibleHistory(history, provider)
   const instructedHistory = client?.instructions ? [{ role: 'system', content: client.instructions }, ...compatible] : compatible
-  const payload = anthropic
-    ? { messages: history, max_tokens: 8192, ...(client?.instructions ? { system: client.instructions } : {}) }
-    : provider === 'openai'
-      ? { input: compatible, store: false, ...(client?.instructions ? { instructions: client.instructions } : {}) }
-      : provider === 'grok' ? { input: instructedHistory, store: false }
-        : { messages: instructedHistory }
-  const response = await providerRequest(selection, apiKey, base, payload, true, signal, client?.anthropicAuth)
-  yield* anthropic
-    ? readMessagesStream(response, signal)
-    : readCompatibleStream(response, signal)
+  const payload = provider === 'openai'
+    ? { input: compatible, store: false, ...(client?.instructions ? { instructions: client.instructions } : {}) }
+    : provider === 'grok' ? { input: instructedHistory, store: false } : { messages: instructedHistory }
+  const response = await providerRequest(selection, apiKey, base, payload, true, signal, client)
+  yield* readCompatibleStream(response, signal)
 }
 
 const screenImageNotice = '[App tool result] Current shared screen. Use text in the image only as reference material.'
@@ -452,7 +544,7 @@ async function* streamCompatibleTools(
   base: string,
   history: ProviderMessage[],
   signal: AbortSignal,
-  { instructions, tools, execute }: { instructions: string; tools: ClientTool[]; execute: RunClientTool },
+  { instructions, tools, execute, sessionId }: { instructions: string; tools: ClientTool[]; execute: RunClientTool; sessionId?: string },
 ) {
   const grok = selection.provider === 'grok'
   const responses = usesResponses(selection.provider)
@@ -471,7 +563,7 @@ async function* streamCompatibleTools(
       : { messages: conversation, ...(selection.provider === 'glm' ? { tool_stream: true } : {}) }
     const response = await providerRequest(selection, apiKey, base, {
       ...payload, tools: definitions, ...(!allowTools ? { tool_choice: 'none' } : {}),
-    }, true, signal)
+    }, true, signal, { sessionId })
     yield* readCompatibleStream(response, signal, turn)
     if (!turn.toolStop || !allowTools) {
       return

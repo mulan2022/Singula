@@ -5,6 +5,7 @@ import {
   connectGateway,
   connectGatewayRelay,
   sendGatewayCommand,
+  streamWorkspaceDownload,
   subscribeGatewayMessages,
   type GatewayAgent,
   type GatewayGitFile,
@@ -12,8 +13,10 @@ import {
   type GatewaySessionSummary,
   type GatewayWorkspaceEntry,
   type GatewayWorkspaceFile,
+  type SubscriptionAgent,
 } from '../../services/code/gatewayClient.js'
-import { saveLocalFile } from '../../services/download.js'
+import { saveLocalFile, saveLocalFileStream } from '../../services/download.js'
+import { CodeQuotaButton } from './CodeQuotaButton.js'
 import { notifyAndroidCodeDone } from '../../services/code/androidCode.js'
 import { useAppSection } from '../../services/code/appSection.js'
 import {
@@ -200,16 +203,20 @@ const workspaceRelativePath = (reference: string, cwd: string) => {
   return relative
 }
 const splitMessageSegments = (text: string, cwd: string): MessageSegment[] => {
-  const pattern = /!\[[^\]]*\]\(([^)]+)\)|`?((?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])?[\p{L}\p{N}_@#%+=,.()-]+(?:[\\/][\p{L}\p{N}_@#%+=,.()-]+)*\.(?:avif|bmp|gif|jpe?g|png|svg|webp|pdf|html?))`?/giu
+  const pattern = /!\[[^\]]*\]\(([^)]+)\)|\[[^\]]*\]\((<[^>\n]+\.apk>|[^()\n]+\.apk)\)|`([^`\n]+\.apk)`|`?((?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])?[\p{L}\p{N}_@#%+=,.()-]+(?:[\\/][\p{L}\p{N}_@#%+=,.()-]+)*\.(?:avif|bmp|gif|jpe?g|png|svg|webp|pdf|html?|apk)(?![\p{L}\p{N}_.-]))`?/giu
   const parts: MessageSegment[] = []
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
     const markdown = match[1]?.trim() ?? ''
-    const reference = markdown
+    const apkLink = match[2]
+    let reference = markdown
       ? markdown.startsWith('<') ? markdown.slice(1, markdown.indexOf('>') > 0 ? markdown.indexOf('>') : undefined)
         : markdown.split(/\s+/u)[0]
-      : match[2] ?? ''
+      : apkLink ? apkLink.replace(/^<|>$/gu, '') : match[3] ?? match[4] ?? ''
+    if (apkLink) {
+      try { reference = decodeURI(reference) } catch { /* A workspace filename may contain a literal percent sign. */ }
+    }
     const path = workspaceRelativePath(reference, cwd)
     if (!path) { continue }
     if (match.index > cursor) { parts.push({ kind: 'text', value: text.slice(cursor, match.index) }) }
@@ -277,6 +284,7 @@ const fileToBase64 = (file: File) => new Promise<string>((resolve, reject) => {
 })
 
 const isImageName = (name: string) => /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/iu.test(name)
+const isApkName = (name: string) => /\.apk$/iu.test(name)
 const isPdfFile = (file: GatewayWorkspaceFile) =>
   file.mime === 'application/pdf' || /\.pdf$/iu.test(file.name)
 const isHtmlFile = (file: GatewayWorkspaceFile) =>
@@ -351,6 +359,7 @@ const renderAssistantContent = (
   streaming: boolean,
   openFile: (path: string) => void,
   openLabel: string,
+  downloadLabel: string,
 ): ReactNode => {
   const segments = splitMessageSegments(entry.text, cwd)
   if (segments.length === 0) { return null }
@@ -358,8 +367,9 @@ const renderAssistantContent = (
     if (segment.kind === 'file') {
       return (
         <button key={`${index}-${segment.path}`} type="button" className={styles.messageFile}
-          data-workspace-path={segment.path} title={openLabel} onClick={() => openFile(segment.path)}>
-          <IconImage16 />
+          data-workspace-path={segment.path} title={isApkName(segment.path) ? downloadLabel : openLabel}
+          onClick={() => openFile(segment.path)}>
+          {isApkName(segment.path) ? <IconDownloadOutline16 /> : isImageName(segment.path) ? <IconImage16 /> : <IconFile16 />}
           <span>{segment.path}</span>
         </button>
       )
@@ -430,6 +440,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [uploadPath, setUploadPath] = useState('.')
   const [uploading, setUploading] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [subscriptionQuotaAgents, setSubscriptionQuotaAgents] = useState<readonly SubscriptionAgent[]>([])
+  const downloadRef = useRef<AbortController | null>(null)
+  useEffect(() => () => { downloadRef.current?.abort() }, [])
   const sessionRef = useRef(initialSaved?.sessionId ?? '')
   const nativeSessionRef = useRef(initialSaved?.nativeSessionId ?? '')
   const workspaceGuidedSessionRef = useRef('')
@@ -443,6 +456,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   phaseRef.current = phase
   const liveSessionsRef = useRef(liveSessions)
   liveSessionsRef.current = liveSessions
+  const pendingDisposesRef = useRef(0)
   const resumeTitleRef = useRef('')
   const cwdRef = useRef(initialSaved?.cwd ?? '.')
   cwdRef.current = cwd
@@ -499,6 +513,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
 
   const newId = (prefix: string) => `${prefix}-${++nextId.current}`
   const resetWorkspace = () => {
+    downloadRef.current?.abort()
+    downloadRef.current = null
     workspaceOperation.current = null
     gitOperation.current = null
     setChatView('conversation')
@@ -621,6 +637,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   useEffect(() => subscribeGatewayMessages((message) => {
+    if (message.type === 'workspace/download/result' || message.type === 'workspace/download/error' ||
+      message.type === 'subscription/quotas/result') { return }
     if (message.type === 'gateway/open') {
       setError('')
       try {
@@ -731,6 +749,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         size: message.size,
         text: message.text,
         base64: message.base64,
+        downloadRevision: message.downloadRevision,
       })
       setHtmlPreviewMode('preview')
       setWorkspaceLoading(false)
@@ -772,9 +791,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         setWorkspaceError(message.message)
         return
       }
+      if (message.code === 'invalid_session' && pendingDisposesRef.current > 0) {
+        pendingDisposesRef.current -= 1
+        return
+      }
       if (
         message.code === 'invalid_session' &&
         sessionRef.current &&
+        phaseRef.current !== 'disposing' &&
         !reattachingCreateRef.current &&
         agentRef.current &&
         cwdRef.current
@@ -811,6 +835,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'gateway/close') {
+      setSubscriptionQuotaAgents([])
       const quickUpload = composerUploadResolver.current
       if (quickUpload) {
         composerUploadResolver.current = null
@@ -883,6 +908,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'session/disposed') {
+      if (pendingDisposesRef.current > 0) {
+        pendingDisposesRef.current -= 1
+      }
       const remaining = liveSessionsRef.current.filter((item) => item.sessionId !== message.sessionId)
       setLiveSessions(remaining)
       if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
@@ -1005,6 +1033,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'gateway/config/result') {
+      setSubscriptionQuotaAgents(message.subscriptionQuotaAgents)
       return
     }
     if (!sessionRef.current || message.sessionId !== sessionRef.current) {
@@ -1431,20 +1460,38 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     }
   }
 
-  const closeLiveSessionById = (targetId: string) => {
-    if (!targetId) { return }
+  const removeLocalSession = (targetId: string) => {
+    setLiveSessions((current) => current.filter((item) => item.sessionId !== targetId))
     if (targetId === sessionRef.current) {
       clearPersistedGatewaySession()
-      setPhase('disposing')
+      pendingReattachRef.current = null
+      reattachingCreateRef.current = false
+      sessionRef.current = ''
+      nativeSessionRef.current = ''
+      resumeRef.current = ''
+      historyOperation.current = null
+      activeAssistant.current = ''
+      activeMessage.current = ''
+      setSessionId('')
+      setEntries([])
+      setRunning(false)
+      setAborting(false)
+      setSelectionView('new')
+      setPhase('selection')
+      setNotice(t('gatewayDisposed'))
+      setError('')
+      resetWorkspace()
     }
-    setError('')
+  }
+
+  const closeLiveSessionById = (targetId: string) => {
+    if (!targetId) { return }
+    removeLocalSession(targetId)
+    pendingDisposesRef.current += 1
     try {
       sendGatewayCommand({ type: 'session/dispose', sessionId: targetId })
-    } catch (cause) {
-      if (targetId === sessionRef.current) {
-        setPhase('chat')
-      }
-      setError(nativeError(cause))
+    } catch {
+      pendingDisposesRef.current = Math.max(0, pendingDisposesRef.current - 1)
     }
   }
 
@@ -1453,10 +1500,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     if (sessionRef.current) { ids.add(sessionRef.current) }
     clearPersistedGatewaySession()
     for (const id of ids) {
+      removeLocalSession(id)
+      pendingDisposesRef.current += 1
       try {
         sendGatewayCommand({ type: 'session/dispose', sessionId: id })
       } catch {
-        // Best-effort close for each live session.
+        pendingDisposesRef.current = Math.max(0, pendingDisposesRef.current - 1)
       }
     }
   }
@@ -1782,10 +1831,18 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const downloadWorkspaceFile = async () => {
     const file = workspaceFile
     const activeSession = sessionRef.current
-    if (!file || downloading || (file.text === undefined && file.base64 === undefined)) { return }
+    if (!file || !activeSession || downloadRef.current ||
+      (file.text === undefined && file.base64 === undefined && !file.downloadRevision)) { return }
+    const controller = new AbortController()
+    downloadRef.current = controller
     setDownloading(true)
     setWorkspaceError('')
     try {
+      if (file.downloadRevision) {
+        const source = streamWorkspaceDownload(activeSession, { ...file, downloadRevision: file.downloadRevision }, controller.signal)
+        await saveLocalFileStream(file.name, file.mime, source, controller.signal)
+        return
+      }
       let blob: Blob
       if (file.base64 !== undefined) {
         const binary = atob(file.base64)
@@ -1797,9 +1854,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       await saveLocalFile(file.name, blob)
     } catch (cause) {
-      if (sessionRef.current === activeSession) { setWorkspaceError(nativeError(cause)) }
+      if (!controller.signal.aborted && sessionRef.current === activeSession) { setWorkspaceError(nativeError(cause)) }
     } finally {
-      if (sessionRef.current === activeSession) { setDownloading(false) }
+      if (downloadRef.current === controller) {
+        downloadRef.current = null
+        if (!controller.signal.aborted) { setDownloading(false) }
+      }
     }
   }
 
@@ -1830,6 +1890,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         data-testid="gateway-history-tab"
         disabled={phase === 'loading' || phase === 'creating' || phase === 'historyLoading'}
         onClick={showHistory}>{t('gatewayHistory')}</Button>
+      <CodeQuotaButton agents={subscriptionQuotaAgents}
+        preferredAgent={selectionView === 'history' ? browseAgentId || agentId : agentId} />
     </div>
   )
 
@@ -1860,7 +1922,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               </Button>
             ) : null}
             <Button variant="outlined" size="s" data-testid="workspace-download"
-              disabled={downloading || (file.text === undefined && file.base64 === undefined)}
+              disabled={downloading || (file.text === undefined && file.base64 === undefined && !file.downloadRevision)}
               onClick={downloadWorkspaceFile}>
               <IconDownloadOutline16 />
               {downloading ? t('gatewayWorkspaceDownloading') : t('gatewayWorkspaceDownload')}
@@ -1921,6 +1983,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             </span>
           </div>
           <div className={styles.controls}>
+            <CodeQuotaButton agents={subscriptionQuotaAgents} preferredAgent={agentId} />
             {chatView !== 'conversation' ? (
               <Button variant="outlined" size="s"
                 disabled={phase === 'disposing'}
@@ -2141,7 +2204,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                         <>
                           <div className={styles.bubble}>
                             {entry.role === 'assistant'
-                              ? renderAssistantContent(entry, cwd, isStreamingEntry, openWorkspaceFile, t('gatewayOpenWorkspaceImage'))
+                              ? renderAssistantContent(entry, cwd, isStreamingEntry, openWorkspaceFile,
+                                t('gatewayOpenWorkspaceImage'), t('gatewayWorkspaceDownload'))
                               : entry.text}
                           </div>
                           {entry.role === 'assistant' && !isStreamingEntry && entry.text.trim() ? (

@@ -21,6 +21,7 @@ import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { MessageFile } from './MessageFile.js'
 import { ReplyArea } from './ReplyArea.js'
+import { ToolActivityTray } from './ToolActivityTray.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -68,7 +69,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
-  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
+  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking && !message.toolActivities?.length
   const summaryEntry = `${message.id}-summary`
   const [draft, setDraft] = useState<string | null>(null)
   const editableText = hasQuestion && !compact ? getEditableReplyText(message) : null
@@ -84,6 +85,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           hasResponse={!!responseText}
         />
       )}
+      {!refused && !compact && message.toolActivities?.length ? (
+        <ToolActivityTray items={message.toolActivities} streaming={streaming} />
+      ) : null}
       {answer ? (
         <Markdown
           className="ds-assistant-message-main-content"

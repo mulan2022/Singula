@@ -4,7 +4,7 @@ import { getReplyText } from './reply.js'
 import type { RccSnapshot } from './types.js'
 
 // Chat recall and BM25 adapted from dsh-mem (MIT, Copyright 2026 mulan2022).
-const SESSION_LIMIT = 40
+export const RECALL_SESSION_LIMIT = 40
 const TURNS_PER_SESSION = 12
 const RECALL_BUDGET = 6_000
 const MAX_PATCH_LENGTH = 600
@@ -23,7 +23,7 @@ type RecallSession = {
 export const loadRecallSessions = async (
   folderId: string,
   currentSessionId?: string,
-  limit = SESSION_LIMIT,
+  limit = RECALL_SESSION_LIMIT,
   selectedIds?: ReadonlySet<string>,
   includeAssistantReplies = false
 ): Promise<RecallSession[]> => {

@@ -136,14 +136,17 @@ try {
     if (!b) throw Error('Button missing: ' + ${JSON.stringify(text)}); b.click()
   })()`)
   const waitForButton = (text) => waitFor(() => evaluate(`[...document.querySelectorAll('button')].some(
-    b => b.getClientRects().length && !b.disabled && b.innerText.trim() === ${JSON.stringify(text)})`))
+    b => b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
+      (b.innerText.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}))`))
   const type = async (text) => {
+    await hasText('默认文件夹')
     await waitFor(() => evaluate('!!document.querySelector("textarea")'))
     await evaluate(`(() => {
       const t = document.querySelector('textarea');
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)});
       t.dispatchEvent(new Event('input', { bubbles: true }));
     })()`)
+    await waitForButton('发送')
   }
   await send('Page.enable')
   await send('Emulation.setDeviceMetricsOverride', {
@@ -152,29 +155,109 @@ try {
   await send('Runtime.enable')
   await send('Log.enable')
   await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.deepseek.com/anthropic/v1/messages' }] })
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: "\n  const provider = localStorage.getItem('test-provider') || 'kimi'\n  const model = {\n    kimi: 'kimi-k3', glm: 'glm-5', qwen: 'qwen-plus', gemini: 'gemini-3-flash',\n    claude: 'claude-sonnet', openai: 'gpt-5', custom: 'custom-test', hunyuan: 'hy4-flash', grok: 'grok-4.7',\n  }[provider]\n  localStorage.setItem('chat-demo:locale', 'zh-CN')\n  localStorage.setItem('chat-demo:selected-model', JSON.stringify({ provider, model }))\n  localStorage.setItem('chat-demo:provider-profiles', JSON.stringify({\n    [provider]: { apiKey: 'mock-key', models: [model], ...(provider === 'custom' ? { base: 'https://example.test/v1' } : {}) },\n  }))\n  const realFetch = window.fetch.bind(window)\n  window.mockBodies = []\n  window.rawBodies = []\n  window.fetch = async (url, options) => {\n    if (options?.method !== 'POST') return realFetch(url, options)\n    window.rawBodies.push(options.body)\n    window.mockBodies.push({ url, ...JSON.parse(options.body) })\n    const answer = '用量测试 ' + provider\n    const request = { prompt_tokens: 1000, completion_tokens: 30 }\n    const usage = provider === 'kimi' ? {\n      ...request, cached_tokens: 350, prompt_tokens_details: { cache_write_tokens: 200 },\n    } : { ...request, prompt_tokens_details: { cached_tokens: 350 } }\n    const frames = provider === 'claude' ? [\n      { type: 'message_start', message: { usage: { input_tokens: 450, cache_read_input_tokens: 350, cache_creation_input_tokens: 200, output_tokens: 1 } } },\n      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: answer } },\n      { type: 'content_block_stop', index: 0 },\n      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 30 } },\n      { type: 'message_stop' },\n    ] : provider === 'openai' || provider === 'grok' ? [\n      { type: 'response.output_text.delta', delta: answer },\n      { type: 'response.completed', response: { usage: { input_tokens: 1000, output_tokens: 30, input_tokens_details: { cached_tokens: 350 } } } },\n    ] : [\n      { choices: [{ delta: { content: answer }, finish_reason: null }] },\n      { choices: [{ delta: {}, finish_reason: 'stop' }] },\n      ...(provider === 'custom' ? [] : [{ choices: [], usage }]),\n      '[DONE]',\n    ]\n    return new Response(frames.map(frame => 'data: ' + (typeof frame === 'string' ? frame : JSON.stringify(frame)) + '\\n\\n').join(''), {\n      headers: { 'content-type': 'text/event-stream' },\n    })\n  }\n" })
+  const installProviderFixture = () => {
+    const testCase = localStorage.getItem('test-provider') || 'kimi'
+    const provider = ({ 'custom-legacy': 'custom', 'claude-tool-toggles': 'claude' })[testCase] || testCase
+    const model = {
+      kimi: 'kimi-k3', glm: 'glm-5', qwen: 'qwen-plus', gemini: 'gemini-3-flash',
+      claude: 'claude-opus-5-5', openai: 'gpt-5', custom: 'custom-test', hunyuan: 'hy4-flash',
+      grok: 'grok-4.7', 'custom-anthropic': 'claude-opus-5-5',
+    }[provider]
+    localStorage.setItem('chat-demo:locale', 'zh-CN')
+    if (testCase === 'claude-tool-toggles') {
+      localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'mock-deepseek-key')
+    }
+    localStorage.setItem('chat-demo:folder:default:chat-demo:selected-model', JSON.stringify({ provider, model }))
+    localStorage.setItem('chat-demo:folder:default:chat-demo:provider-profiles', JSON.stringify({
+      [provider]: {
+        apiKey: 'mock-key', models: [model],
+        ...(['custom', 'custom-anthropic'].includes(provider) ? { base: 'https://example.test/v1' } : {}),
+      },
+    }))
+    const realFetch = window.fetch.bind(window)
+    window.mockBodies = []
+    window.rawBodies = []
+    window.fetch = async (url, options) => {
+      if (options?.method !== 'POST') return realFetch(url, options)
+      const body = JSON.parse(options.body)
+      window.rawBodies.push(options.body)
+      window.mockBodies.push({ url, ...body })
+      if (testCase === 'custom-legacy' && body.stream_options) {
+        return Response.json({ error: { message: 'Unknown field stream_options' } }, { status: 400 })
+      }
+      if (window.rejectClaudeToolBeta && new Headers(options.headers).has('anthropic-beta')) {
+        window.rejectClaudeToolBeta = false
+        return Response.json({ error: { message: 'This account does not support inline-tools-2026-09-15' } }, { status: 400 })
+      }
+      if (window.requestDisabledHeartbeat) {
+        window.requestDisabledHeartbeat = false
+        const frames = [
+          { type: 'message_start', message: {} },
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'phone_heartbeat', id: 'disabled-tool', input: {} } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+          { type: 'message_stop' },
+        ]
+        return new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      const answer = '用量测试 ' + testCase
+      const request = { prompt_tokens: 1000, completion_tokens: 30 }
+      const usage = provider === 'kimi' ? {
+        ...request, cached_tokens: 350, prompt_tokens_details: { cache_write_tokens: 200 },
+      } : provider === 'hunyuan' ? {
+        ...request, cache_read_tokens: 350, cache_write_tokens: 200,
+      } : provider === 'qwen' ? {
+        ...request, prompt_tokens_details: { cached_tokens: 350, cache_creation_input_tokens: 200 },
+      } : { ...request, prompt_tokens_details: { cached_tokens: 350 } }
+      const frames = provider === 'claude' || provider === 'custom-anthropic' ? [
+        { type: 'message_start', message: { usage: { input_tokens: 450, cache_read_input_tokens: 350, cache_creation_input_tokens: 200, output_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: answer } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 30 } },
+        { type: 'message_stop' },
+      ] : provider === 'openai' || provider === 'grok' ? [
+        { type: 'response.output_text.delta', delta: answer },
+        { type: 'response.completed', response: { usage: { input_tokens: 1000, output_tokens: 30, input_tokens_details: { cached_tokens: 350 } } } },
+      ] : [
+        { choices: [{ delta: { content: answer }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ...(testCase === 'custom-legacy' ? [] : [{ choices: [], usage }]),
+        '[DONE]',
+      ]
+      return new Response(frames.map(frame => 'data: ' + (typeof frame === 'string' ? frame : JSON.stringify(frame)) + '\n\n').join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+  }
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${installProviderFixture.toString()})()` })
   await send('Page.navigate', { url: origin })
   try {
 
-    for (const provider of ['kimi', 'glm', 'qwen', 'gemini', 'claude', 'openai', 'custom', 'hunyuan', 'grok']) {
+    for (const provider of ['kimi', 'glm', 'qwen', 'gemini', 'claude', 'custom-anthropic', 'openai', 'custom', 'hunyuan', 'grok']) {
       await evaluate('localStorage.setItem("test-provider",' + JSON.stringify(provider) + ')')
       await send('Page.reload')
-      await hasText('Singula')
       await type('确认模型用量')
       await click('发送')
       await hasText('用量测试 ' + provider)
-      await hasText(provider === 'custom' ? '会话累计 — Token' : '会话累计 1,030 Token')
+      await hasText('会话累计 1,030 Token')
       await evaluate('Array.from(document.querySelectorAll("summary")).find(el => el.textContent.includes("会话累计")).click()')
-      if (provider === 'custom') {
-        await hasText('有些回复没有 API 用量记录')
-      } else {
-        await hasText('输入 1,000（缓存命中 350） · 输出 30')
-      }
+      await hasText('输入 1,000（缓存命中 350） · 输出 30')
       const [body] = await evaluate('window.mockBodies')
-      if (['kimi', 'glm', 'qwen', 'gemini', 'hunyuan'].includes(provider)) {
+      if (['kimi', 'glm', 'qwen', 'gemini', 'hunyuan', 'custom'].includes(provider)) {
         assert.equal(body.stream_options.include_usage, true, provider)
       } else {
         assert.equal(body.stream_options, undefined, provider)
+      }
+      if (provider === 'claude') {
+        assert.equal(body.url, 'https://api.anthropic.com/v1/messages')
+        assert.deepEqual(body.cache_control, { type: 'ephemeral' })
+      }
+      if (provider === 'custom-anthropic') {
+        assert.equal(body.url, 'https://example.test/v1/messages')
+        assert.equal(body.cache_control, undefined)
+        assert.deepEqual(body.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' })
       }
       if (provider === 'hunyuan') {
         assert.equal(body.url, 'https://tokenhub.tencentmaas.com/v1/chat/completions')
@@ -190,19 +273,114 @@ try {
       await waitFor(()=>evaluate('document.querySelector("button[aria-label=收藏回复]")?.disabled===false'))
       await click('收藏回复')
       await waitFor(()=>evaluate('document.querySelector("button[aria-label=取消收藏]")?.getAttribute("aria-pressed")==="true"'))
-      const capture=await evaluate('new Promise(resolve=>{const r=indexedDB.open("chat-demo");r.onsuccess=()=>{const db=r.result;const g=db.transaction("favoriteSnapshots").objectStore("favoriteSnapshots").getAll();g.onsuccess=async()=>{const s=g.result.find(s=>s.session.messages.at(-1).provider==='+JSON.stringify(provider)+');const entries=await Promise.all(s.requestCapture.requests.map(async item=>({url:item.url,headers:item.headers,body:item.payload.encoding==="gzip"?await new Response(item.payload.body.stream().pipeThrough(new DecompressionStream("gzip"))).text():await item.payload.body.text()})));resolve({state:s.requestCapture.state,entries});db.close()}}})')
+      const capture = await waitFor(() => evaluate(`new Promise((resolve, reject) => {
+        const request = indexedDB.open('chat-demo')
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+          const db = request.result
+          const getAll = db.transaction('favoriteSnapshots').objectStore('favoriteSnapshots').getAll()
+          getAll.onerror = () => { db.close(); reject(getAll.error) }
+          getAll.onsuccess = async () => {
+            try {
+              const snapshot = getAll.result.find(item => item.session.messages.at(-1).provider === ${JSON.stringify(provider)})
+              if (!snapshot) return resolve(null)
+              const entries = await Promise.all(snapshot.requestCapture.requests.map(async ({ url, headers, payload }) => ({
+                url, headers,
+                body: payload.encoding === 'gzip'
+                  ? await new Response(payload.body.stream().pipeThrough(new DecompressionStream('gzip'))).text()
+                  : await payload.body.text(),
+              })))
+              resolve({ state: snapshot.requestCapture.state, entries, usage: snapshot.session.messages.at(-1).usage })
+            } catch (error) {
+              reject(error)
+            } finally {
+              db.close()
+            }
+          }
+        }
+      })`))
       assert.equal(capture.state,'complete',provider)
       assert.deepEqual(capture.entries.map(entry=>entry.body),await evaluate('window.rawBodies'),provider)
       assert.equal(capture.entries[0].url,body.url,provider)
       assert(!JSON.stringify(capture.entries[0].headers).includes('mock-key'),provider)
 
-      if (provider === 'kimi') {
-        const session = await evaluate('new Promise((resolve,reject) => { const db=indexedDB.open("chat-demo"); db.onsuccess=()=>{ const req=db.result.transaction("sessions").objectStore("sessions").getAll(); req.onsuccess=()=>resolve(req.result.at(-1)); req.onerror=reject; }; db.onerror=reject; })')
-        assert.equal(session.messages.at(-1).usage.cache_creation_input_tokens, 200)
-        assert.equal(session.messages.at(-1).usage.input_tokens, 450)
+      if (['kimi', 'claude', 'custom-anthropic', 'qwen', 'hunyuan'].includes(provider)) {
+        assert.equal(capture.usage.cache_creation_input_tokens, 200)
+        assert.equal(capture.usage.input_tokens, 450)
+      }
+      if (provider === 'grok' || provider === 'hunyuan') {
+        assert.equal(typeof body.prompt_cache_key, 'string')
+        await type('继续检查缓存')
+        await click('发送')
+        await hasText('会话累计 2,060 Token')
+        const [, followUp] = await evaluate('window.mockBodies')
+        assert.equal(followUp.prompt_cache_key, body.prompt_cache_key, provider)
       }
       console.log('PASS ' + provider)
     }
+
+    await evaluate('localStorage.setItem("test-provider", "custom-legacy")')
+    await send('Page.reload')
+    await type('确认旧中转兼容')
+    await click('发送')
+    await hasText('用量测试 custom-legacy')
+    await hasText('会话累计 — Token')
+    const [first, retry] = await evaluate('window.mockBodies')
+    assert.equal(first.stream_options.include_usage, true)
+    assert.equal(retry.stream_options, undefined)
+    console.log('PASS custom legacy gateway without stream_options')
+
+    const scoped = 'chat-demo:folder:default:chat-demo:'
+    await evaluate(`localStorage.setItem('test-provider', 'claude-tool-toggles');
+      localStorage.setItem('${scoped}search', 'false');
+      localStorage.setItem('${scoped}phone-tools', '{}')`)
+    await send('Page.reload')
+    await type('工具开关缓存测试')
+    await click('发送')
+    await hasText('会话累计 1,030 Token')
+
+    await click('智能搜索')
+    await evaluate(`localStorage.setItem('${scoped}phone-tools', '{"heartbeat":true}')`)
+    await type('开启搜索和心跳后继续')
+    await click('发送')
+    await hasText('会话累计 2,060 Token')
+
+    await click('智能搜索')
+    await evaluate(`localStorage.setItem('${scoped}phone-tools', '{}'); window.requestDisabledHeartbeat = true`)
+    await type('关闭搜索和心跳后继续')
+    await click('发送')
+    await hasText('会话累计 3,090 Token')
+
+    const [before, enabled, disabled, denied] = await evaluate('window.mockBodies')
+    for (const request of [enabled, disabled, denied]) {
+      assert.deepEqual(request.tools, before.tools)
+      assert.deepEqual(request.cache_control, before.cache_control)
+    }
+    assert.deepEqual(enabled.messages.slice(0, before.messages.length), before.messages)
+    const comparable = (messages) => JSON.stringify(messages, (key, value) => key === 'cache_control' ? undefined : value)
+    assert.equal(comparable(disabled.messages.slice(0, enabled.messages.length)), comparable(enabled.messages))
+    assert.deepEqual(denied.messages.slice(0, disabled.messages.length), disabled.messages)
+    const added = enabled.messages.at(-1).content.filter(({ type }) => type === 'tool_addition').map(({ tool }) => tool.definition.name)
+    const removed = disabled.messages.at(-1).content.filter(({ type }) => type === 'tool_removal').map(({ tool }) => tool.name)
+    assert.deepEqual(added.sort(), ['phone_heartbeat', 'web_fetch', 'web_search'])
+    assert.deepEqual(removed.sort(), added)
+    assert.equal(denied.messages.at(-1).content[0].is_error, true)
+    assert.match(denied.messages.at(-1).content[0].content, /disabled or unavailable/)
+
+    await send('Page.reload')
+    await hasText('工具开关缓存测试')
+    await evaluate(`Array.from(document.querySelectorAll('div')).find(node =>
+      node.children.length === 0 && node.innerText === '工具开关缓存测试').click()`)
+    await hasText('关闭搜索和心跳后继续')
+    await evaluate('window.rejectClaudeToolBeta = true')
+    await type('兼容回退后继续')
+    await click('发送')
+    await hasText('会话累计 4,120 Token')
+    const [betaRequest, plainRequest] = await evaluate('window.mockBodies')
+    assert.equal(comparable(betaRequest.messages.slice(0, disabled.messages.length)), comparable(disabled.messages))
+    assert(!plainRequest.messages.some(({ role }) => role === 'system'))
+    assert.deepEqual(plainRequest.cache_control, { type: 'ephemeral' })
+    console.log('PASS Claude tool enable, disable, unchanged cache prefix, denied execution, and beta fallback')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

@@ -354,12 +354,16 @@ test('gateway/config updates sessionIdleMs including disabling auto-close with 0
   assert.deepEqual(await client.next('gateway/config/result'), {
     type: 'gateway/config/result',
     sessionIdleMs: 3_600_000,
+    subscriptionQuotas: true,
+    subscriptionQuotaAgents: ['codex', 'kimi', 'claude', 'antigravity'],
   });
 
   client.send({ type: 'gateway/config', sessionIdleMs: 0 });
   assert.deepEqual(await client.next('gateway/config/result'), {
     type: 'gateway/config/result',
     sessionIdleMs: 0,
+    subscriptionQuotas: true,
+    subscriptionQuotaAgents: ['codex', 'kimi', 'claude', 'antigravity'],
   });
 
   client.send({ type: 'gateway/config', sessionIdleMs: 500 });

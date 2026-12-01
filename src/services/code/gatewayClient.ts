@@ -44,12 +44,25 @@ export type GatewayWorkspaceFile = {
   size: number
   text?: string
   base64?: string
+  downloadRevision?: string
 }
 
 export type GatewayGitFile = {
   path: string
   status: 'M' | 'A' | 'D' | 'R' | '?' | 'U'
   staged: boolean
+}
+
+const legacySubscriptionAgents = ['codex', 'kimi', 'antigravity'] as const
+export const subscriptionAgents = ['codex', 'kimi', 'claude', 'antigravity'] as const
+export type SubscriptionAgent = typeof subscriptionAgents[number]
+const isSubscriptionAgent = (value: unknown): value is SubscriptionAgent =>
+  subscriptionAgents.some((agent) => agent === value)
+export type GatewayQuotaWindow = { minutes: number; remainingPercent: number; resetsAt?: number; group?: string }
+export type GatewayQuotaResult = {
+  type: 'subscription/quotas/result'; requestId: string; agent: SubscriptionAgent
+  status: 'available' | 'unavailable'; windows: GatewayQuotaWindow[]
+  reason?: 'subscription_required' | 'cli_update_required'
 }
 
 export type GatewayActiveSession = {
@@ -64,7 +77,8 @@ export type GatewayActiveSession = {
 
 export type GatewayMessage =
   | { type: 'gateway/open' }
-  | { type: 'gateway/config/result'; sessionIdleMs: number }
+  | { type: 'gateway/config/result'; sessionIdleMs: number; subscriptionQuotaAgents: readonly SubscriptionAgent[] }
+  | GatewayQuotaResult
   | { type: 'agents/list/result'; agents: GatewayAgent[] }
   | { type: 'sessions/list/result'; agent: string; sessions: GatewaySessionSummary[] }
   | { type: 'sessions/active/result'; sessions: GatewayActiveSession[] }
@@ -86,6 +100,8 @@ export type GatewayMessage =
   | { type: 'session/disposed'; sessionId: string }
   | { type: 'workspace/list/result'; entries: GatewayWorkspaceEntry[] }
   | ({ type: 'workspace/read/result' } & GatewayWorkspaceFile)
+  | { type: 'workspace/download/result'; requestId: string; offset: number; base64: string }
+  | { type: 'workspace/download/error'; requestId: string; code: string; message: string }
   | { type: 'workspace/write/result'; relativePath: string; name: string; mime: string; size: number }
   | { type: 'git/status/result'; sessionId: string; branch: string; files: GatewayGitFile[]; truncated: boolean }
   | { type: 'git/diff/result'; sessionId: string; path: string; diff: string; truncated: boolean }
@@ -95,6 +111,7 @@ export type GatewayMessage =
 export type GatewayCommand =
   | { type: 'agents/list' }
   | { type: 'gateway/config'; sessionIdleMs: number }
+  | { type: 'subscription/quotas'; requestId: string; agent?: SubscriptionAgent }
   | { type: 'sessions/list'; agent: string }
   | { type: 'sessions/active' }
   | { type: 'session/sync'; sessionId: string }
@@ -105,6 +122,7 @@ export type GatewayCommand =
   | { type: 'session/dispose'; sessionId: string }
   | { type: 'workspace/list'; sessionId: string; path: string }
   | { type: 'workspace/read'; sessionId: string; path: string }
+  | { type: 'workspace/download'; sessionId: string; path: string; requestId: string; offset: number; revision: string }
   | { type: 'workspace/write'; sessionId: string; path: string; base64: string }
   | { type: 'git/status'; sessionId: string }
   | { type: 'git/diff'; sessionId: string; path?: string }
@@ -121,6 +139,7 @@ let relayPending: string[] = []
 let relaySendQueue: Promise<void> = Promise.resolve()
 
 const RELAY_CHUNK_THRESHOLD = 48_000
+const DOWNLOAD_CHUNK_BASE64_LIMIT = Math.ceil(512 * 1024 / 3) * 4
 const RELAY_CHUNK_SIZE = 48_000
 const RELAY_MAX_INFLIGHT = 16
 const RELAY_MAX_REASSEMBLED_CHARS = 28 * 1024 * 1024
@@ -477,7 +496,16 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         size: value.size,
         text: typeof value.text === 'string' ? value.text : undefined,
         base64: typeof value.base64 === 'string' ? value.base64 : undefined,
+        downloadRevision: typeof value.downloadRevision === 'string' ? value.downloadRevision : undefined,
       }
+    }
+    if (type === 'workspace/download/result' && typeof value.requestId === 'string' && typeof value.offset === 'number' &&
+      Number.isSafeInteger(value.offset) && typeof value.base64 === 'string' && value.base64.length <= DOWNLOAD_CHUNK_BASE64_LIMIT) {
+      return { type, requestId: value.requestId, offset: value.offset, base64: value.base64 }
+    }
+    if (type === 'workspace/download/error' && typeof value.requestId === 'string' &&
+      typeof value.code === 'string' && typeof value.message === 'string') {
+      return { type, requestId: value.requestId, code: value.code, message: value.message }
     }
     if (type === 'workspace/write/result') {
       if (typeof value.relativePath !== 'string' || typeof value.name !== 'string' ||
@@ -494,7 +522,28 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       return { type }
     }
     if (type === 'gateway/config/result' && typeof value.sessionIdleMs === 'number') {
-      return { type, sessionIdleMs: value.sessionIdleMs }
+      const advertised = value.subscriptionQuotaAgents
+      const subscriptionQuotaAgents = Array.isArray(advertised)
+        ? subscriptionAgents.filter((agent) => advertised.includes(agent))
+        : value.subscriptionQuotas === true ? legacySubscriptionAgents : []
+      return { type, sessionIdleMs: value.sessionIdleMs, subscriptionQuotaAgents }
+    }
+    if (type === 'subscription/quotas/result' && typeof value.requestId === 'string' &&
+      isSubscriptionAgent(value.agent) && Array.isArray(value.windows)) {
+      const windows = value.windows.flatMap((item): GatewayQuotaWindow[] => {
+        if (!item || typeof item !== 'object') { return [] }
+        const record = item as Record<string, unknown>
+        const { minutes, remainingPercent, resetsAt, group } = record
+        if (typeof minutes !== 'number' || !Number.isSafeInteger(minutes) || minutes <= 0 ||
+          typeof remainingPercent !== 'number' || !Number.isFinite(remainingPercent) || remainingPercent < 0 || remainingPercent > 100) { return [] }
+        return [{ minutes, remainingPercent,
+          resetsAt: typeof resetsAt === 'number' && resetsAt > 0 && resetsAt < 8.64e15 ? resetsAt : undefined,
+          group: typeof group === 'string' ? group.slice(0, 80) : undefined }]
+      })
+      return { type, requestId: value.requestId, agent: value.agent,
+        status: value.status === 'available' && windows.length ? 'available' : 'unavailable', windows,
+        reason: value.agent === 'claude' && (value.reason === 'subscription_required' || value.reason === 'cli_update_required')
+          ? value.reason : undefined }
     }
     if (type === 'sessions/active/result') {
       if (!Array.isArray(value.sessions)) { return null }
@@ -602,4 +651,49 @@ export const subscribeGatewayMessages = (listener: (message: GatewayMessage) => 
   }
   window.addEventListener('android-gateway-event', onMessage)
   return () => window.removeEventListener('android-gateway-event', onMessage)
+}
+
+export async function* streamWorkspaceDownload(
+  sessionId: string, file: GatewayWorkspaceFile & { downloadRevision: string }, signal: AbortSignal,
+) {
+  let offset = 0
+  do {
+    signal.throwIfAborted()
+    const requestId = crypto.randomUUID()
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const finish = (callback: () => void) => {
+        unsubscribe()
+        window.clearTimeout(timeout)
+        signal.removeEventListener('abort', onAbort)
+        callback()
+      }
+      const onAbort = () => finish(() => reject(signal.reason))
+      const unsubscribe = subscribeGatewayMessages((message) => {
+        if (message.type === 'gateway/close') { finish(() => reject(new Error(message.message || 'Gateway disconnected.'))); return }
+        if (!('requestId' in message) || message.requestId !== requestId) { return }
+        if (message.type === 'workspace/download/error') {
+          finish(() => reject(new Error(message.message)))
+        } else if (message.type === 'workspace/download/result' && message.offset === offset) {
+          finish(() => resolve(message.base64))
+        }
+      })
+      const timeout = window.setTimeout(() => finish(() => reject(new Error('The file transfer timed out.'))), 30_000)
+      signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        sendGatewayCommand({ type: 'workspace/download', sessionId, path: file.relativePath, requestId,
+          offset, revision: file.downloadRevision })
+      } catch (error) {
+        finish(() => reject(error))
+      }
+    })
+    signal.throwIfAborted()
+    const binary = atob(base64)
+    if ((!binary.length && offset < file.size) || offset + binary.length > file.size) {
+      throw new Error('The file transfer returned an invalid range.')
+    }
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) { bytes[index] = binary.charCodeAt(index) }
+    offset += bytes.length
+    if (bytes.length) { yield bytes }
+  } while (offset < file.size)
 }

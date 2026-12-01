@@ -12,12 +12,15 @@
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .content {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .saveError {
@@ -57,6 +60,8 @@
 .codePanel {
   position: absolute;
   inset: 0;
+  overflow: hidden;
+  max-width: 100%;
 }
 
 .chatHidden,
@@ -67,8 +72,13 @@
 @media not all and (min-width: 768px) {
   .frame {
     position: fixed;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100%;
     top: var(--app-viewport-top, 0px);
     bottom: auto;
     height: var(--app-viewport-height, var(--app-viewport-base-height));
+    overflow: hidden;
   }
 }

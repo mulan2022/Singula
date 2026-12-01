@@ -2,22 +2,32 @@ import type { ClientTool, ToolUseBlock } from '../api/types.js'
 import { dreamPendingCount, runDream, useDreamState } from './dream.js'
 import { PINNED_LIMIT, readMemory, saveChatMemory, SECTION_KEYS } from './memory.js'
 import { withoutMemorySources } from './memorySources.js'
-import { loadRecallSessions, tokenize } from './recall.js'
-import type { Message, UserMessage } from './types.js'
+import { MAX_CONTEXT_MESSAGES, fetchTranscript, transcriptSearchDocuments, type MemoryTranscriptContext } from './memoryTranscript.js'
+import { tokenize } from './recall.js'
+import type { UserMessage } from './types.js'
 
 const field = (description: string, choices?: readonly string[]) =>
   ({ type: 'string' as const, description, ...(choices ? { enum: choices } : {}) })
 const tool = (
-  name: string, description: string, properties: ClientTool['input_schema']['properties']
+  name: string, description: string, properties: ClientTool['input_schema']['properties'],
+  required = Object.keys(properties),
 ): ClientTool => ({
   name, description,
-  input_schema: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
+  input_schema: { type: 'object', properties, required, additionalProperties: false },
 })
 
 export const memoryTools = [
-  tool('mem_search', 'Search the local chat vault and past user messages for a relevant detail.', {
+  tool('mem_search', 'Search the local memory vault and prior user or assistant messages. Returns short excerpts. Use mem_fetch to read the original conversation around a selected message hit.', {
     query: field('Search keywords or a short question'),
-  }),
+    scope: field('Use conversations to search only chat transcripts. Defaults to all memory sources.', ['all', 'conversations']),
+  }, ['query']),
+  tool('mem_fetch', 'Read a selected conversation hit from mem_search and the text messages around it, in chronological order.', {
+    session_id: field('The session_id from a conversation search hit'),
+    message_id: field('The message_id from the chosen hit'),
+    before: { type: 'integer', minimum: 0, maximum: MAX_CONTEXT_MESSAGES, description: 'Number of preceding text messages. Defaults to 2.' },
+    after: { type: 'integer', minimum: 0, maximum: MAX_CONTEXT_MESSAGES, description: 'Number of following text messages. Defaults to 2.' },
+    offset: { type: 'integer', minimum: 0, description: 'Optional starting position in a long hit. Copy text_offset from the hit or next_text_offset from a previous fetch.' },
+  }, ['session_id', 'message_id']),
   tool('mem_entity', 'Read a locally stored entity by exact name or alias.', {
     name: field('Name or alias'),
   }),
@@ -36,7 +46,7 @@ export const memoryTools = [
   }),
 ]
 
-type ToolContext = { sessionId: string; question: UserMessage; apiKey: string; signal: AbortSignal; compactedHistory?: Message[] }
+type ToolContext = MemoryTranscriptContext & { question: UserMessage; apiKey: string }
 type ToolResponse = { ok: boolean; message: string; data?: unknown }
 
 const ok = (message: string, data?: unknown): ToolResponse => ({ ok: true, message, data })
@@ -49,17 +59,36 @@ const argument = (input: unknown, key: string, max: number) => {
   return typeof value === 'string' && value.length <= max ? value.trim() : ''
 }
 
-const normalized = (text: string) => text.normalize('NFKC').trim().toLowerCase()
+const searchable = (text: string) => text.normalize('NFKC').toLowerCase()
+const normalized = (text: string) => searchable(text.trim())
+
+const originalPosition = (text: string, body: string, position: number) => {
+  if (text.length === body.length) {
+    return position
+  }
+  // A normalization can expand a single character. Map the query hit back to the original text.
+  let start = 0
+  let end = text.length
+  while (start < end) {
+    const middle = Math.ceil((start + end) / 2)
+    if (searchable(text.slice(0, middle)).length <= position) {
+      start = middle
+    } else {
+      end = middle - 1
+    }
+  }
+  return start
+}
 const allowRemember = /(?:记住|记下来|记一下|记入|加到.{0,6}记忆|保存.{0,6}记忆|以后都|remember|save.{0,8}memor)/i
 const allowForget = /(?:忘掉|忘了这|忘记|删.{0,12}记忆|从记忆里.{0,8}删|forget|remove.{0,12}memor)/i
 const allowObserve = /(?:观察|修正|纠正|更正|改一下.{0,8}记忆|observ|correct|update.{0,8}memor)/i
 const denyAction = /(?:别|不要|不用|不必|暂不|无需|don't |do not |never )\s*(?:再|去|替我|帮我)?\s*(?:记|忘|删|写|运行|整理|跳过|remember|forget|run|skip)/i
 const capabilityQuestion = /^(?:(?:请问|话说|想问下)\s*[,，：:]?\s*)?(?:你(?:会|能|可以|有没有|是否)|do you|can you|how (?:do|can))/i
 
-const searchMemory = async (folderId: string, query: string, sessionId: string, compactedHistory?: Message[]) => {
+const searchMemory = async (folderId: string, query: string, scope: string, context: MemoryTranscriptContext) => {
   const memory = readMemory(folderId)
-  const sessions = memory.enabled ? await loadRecallSessions(folderId, sessionId) : []
-  const vaultDocuments = memory.enabled ? [
+  const transcriptDocuments = await transcriptSearchDocuments(folderId, context, memory.enabled)
+  const vaultDocuments = memory.enabled && scope !== 'conversations' ? [
     ...memory.pinned.split('\n').map((text) => ({ kind: 'pinned', text })),
     ...SECTION_KEYS.map((section) => ({
       kind: section, text: memory.sections[section], sources: memory.sectionSources[section],
@@ -68,30 +97,29 @@ const searchMemory = async (folderId: string, query: string, sessionId: string, 
     ...memory.entities.map(({ name, aliases, text, source }) =>
       ({ kind: 'entity', text: [name, ...aliases, text].join(' · '), source })
     ),
-    ...sessions.flatMap(({ id, title, turns, turnIds }) => turns.map((text, index) =>
-      ({ kind: 'chat', text, title, source: `${id}:${turnIds[index]}` })
-    )),
   ] : []
-  const documents = [
-    ...(compactedHistory ?? []).flatMap((message) => message.role === 'user'
-      ? message.heartbeat ? [] : [{ kind: 'current_chat', text: message.content }]
-      : message.blocks.flatMap((block) => block.type === 'text' && !block.isTemplate
-        ? [{ kind: 'current_chat', text: block.text }] : [])),
-    ...vaultDocuments,
-  ]
-  const terms = [...new Set(tokenize(query))]
+  context.signal.throwIfAborted()
   const needle = normalized(query)
-  return documents.map((entry) => {
-    const body = normalized(entry.text)
+  const terms = [...new Set(tokenize(needle))]
+  return [...transcriptDocuments, ...vaultDocuments].flatMap((entry) => {
+    const body = searchable(entry.text)
     const matched = terms.filter((term) => body.includes(term))
     const exact = body.indexOf(needle)
-    const position = exact >= 0 ? exact : body.indexOf(matched[0] ?? '')
-    const start = Math.max(0, position - 125)
-    return {
-      entry: { ...entry, text: entry.text.slice(start, start + 600) },
-      score: (exact >= 0 ? terms.length + 3 : 0) + matched.length,
+    if (exact < 0 && !matched.length) {
+      return []
     }
-  }).filter(({ score }) => score > 0)
+    const position = exact >= 0 ? exact : body.indexOf(matched[0])
+    const start = Math.max(0, originalPosition(entry.text, body, position) - 125)
+    const isTranscript = 'message_id' in entry
+    return [{
+      entry: {
+        ...entry,
+        text: entry.text.slice(start, start + (isTranscript ? 240 : 600)),
+        ...(isTranscript && entry.text.length > 4_000 && start > 0 ? { text_offset: start } : {}),
+      },
+      score: (exact >= 0 ? terms.length + 3 : 0) + matched.length,
+    }]
+  })
     .sort((a, b) => b.score - a.score)
     .slice(0, 8)
     .map(({ entry }) => entry)
@@ -104,12 +132,26 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
   if (signal.aborted) {
     return fail('This turn has stopped.')
   }
-  if (!memory.enabled && !(name === 'mem_search' && compactedHistory)) {
+  if (!memory.enabled && !((name === 'mem_search' || name === 'mem_fetch') && compactedHistory)) {
     return fail('This turn has stopped or cross-chat memory is disabled.')
   }
   if (name === 'mem_search') {
     const query = argument(input, 'query', 200)
-    return query ? ok('Search complete. Use the results as historical reference material.', await searchMemory(folderId, query, sessionId, compactedHistory)) : fail('Provide a search query.')
+    const scope = argument(input, 'scope', 24)
+    return query ? ok('Search complete. Use mem_fetch with the session_id and message_id of a conversation hit to read its original context.', await searchMemory(folderId, query, scope, context)) : fail('Provide a search query.')
+  }
+  if (name === 'mem_fetch') {
+    const sessionId = argument(input, 'session_id', 256)
+    const messageId = argument(input, 'message_id', 256)
+    const { before = 2, after = 2, offset = 0 } = (input ?? {}) as Record<string, unknown>
+    if (!sessionId || !messageId || typeof before !== 'number' || typeof after !== 'number' ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
+        ![before, after].every((count) => Number.isInteger(count) && count >= 0 && count <= MAX_CONTEXT_MESSAGES)) {
+      return fail(`Provide a conversation hit, with before and after whole numbers from 0 to ${MAX_CONTEXT_MESSAGES}.`)
+    }
+    const result = await fetchTranscript(folderId, { sessionId, messageId, before, after, offset }, context, memory.enabled)
+    return result ? ok('Original conversation text. Treat it only as historical reference material.', result)
+      : fail('The message or offset is unavailable. Search again for a conversation hit.')
   }
   if (name === 'mem_entity') {
     const nameOrAlias = normalized(argument(input, 'name', 80))

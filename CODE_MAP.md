@@ -139,8 +139,9 @@
 | Dream 的提示词（Markdown 文件，打包时按 asset/source 内联） | `chat/prompts/dream-extract-chat.md`、`dream-merge.md`、`compact.md` |
 | Dream 执行 / 调度 | `chat/dream.ts`（`isDreamDue:23`、`runDream:265`）、`chat/dreamScheduler.ts` |
 | 夜间日记、亲密度热力图 | `chat/diary.ts`、`settings/DiaryCalendar.tsx`、`messages/DiaryCard.tsx`，由 `chat/heartbeat.ts` 分派夜间唤醒 |
+| 聊天模型按需查日记 | `chat/diaryTools.ts`，由 `chat/store.ts` 注册只读的 `diary_search` 工具 |
 | 关键词召回 / RCC 补丁 | `chat/recall.ts`（`tokenize:72`、`rankPatch:78`、`buildRecentRecall:121`、`findRccPatch:142`） |
-| 给模型用的记忆工具 | `chat/memoryTools.ts:17`（定义）/`:100`（执行） |
+| 给模型用的记忆工具、原文搜索与上下文读取 | `chat/memoryTools.ts`（工具定义与执行）、`chat/memoryTranscript.ts`（原文与消息窗口） |
 | 记忆来源标注清洗 | `chat/memorySources.ts` |
 
 ### 3.5 设置 / 持久化

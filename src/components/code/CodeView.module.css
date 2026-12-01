@@ -52,7 +52,9 @@
 .setupScroll {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior-x: none;
   padding: 18px 24px 28px;
   scrollbar-color: var(--scroll-color) transparent;
 }

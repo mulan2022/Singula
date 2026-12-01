@@ -3,6 +3,7 @@ import type { ApiErrorKind } from '../api/client.js'
 import type { ProviderId } from '../api/providers.js'
 import type {
   ChatModel,
+  ClaudeToolContext,
   MessageUsage,
   ServerToolBlock,
   StopDetails,
@@ -94,6 +95,14 @@ export type ChatMemoryFrame = {
   relatedQuote?: string
 }
 
+/** 客户端工具调用展示记录（仅用于 UI 展示与折叠，不参与上下文回放） */
+export type ToolActivityItem = {
+  id: string
+  name: string
+  detail?: string
+  status: 'running' | 'done' | 'failed'
+}
+
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
@@ -110,6 +119,8 @@ export type AssistantMessage = MessageBranch & {
   search?: boolean
   /** 本轮请求的系统信息快照；各回答版本独立保存，续写沿用。历史消息中缺省的快照保持为空。 */
   latestReminder?: string
+  /** Claude 官方工具与系统说明在本轮的快照，后续按原顺序回放。 */
+  claudeToolContext?: ClaudeToolContext
   /** 本次发送的记忆资料，按回答版本回放。 */
   memoryFrame?: ChatMemoryFrame
   /** 记录该轮启用过联网说明，续写和历史回放使用当前模板。 */
@@ -125,6 +136,8 @@ export type AssistantMessage = MessageBranch & {
   status: ReplyStatus
   /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
+  /** 客户端工具调用活动记录（仅展示，不回传模型） */
+  toolActivities?: ToolActivityItem[]
   stopReason?: StopReason
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */

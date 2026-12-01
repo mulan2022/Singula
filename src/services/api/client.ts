@@ -144,17 +144,18 @@ export const deleteFile = async (apiKey: string, fileId: string): Promise<void> 
 const hasFile = (body: CreateMessageRequest) =>
   body.messages.some(
     (message) =>
-      typeof message.content !== 'string' &&
+      message.role === 'user' && typeof message.content !== 'string' &&
       message.content.some((block) => (block.type === 'image' || block.type === 'document') && block.source.type === 'file')
   )
 
 const deepSeekMessages = (body: CreateMessageRequest): CreateMessageRequest['messages'] => {
+  const messages = body.messages.filter(({ role }) => role !== 'claude_tool_context')
   const extended = body.safety_check?.level === 'high' || body.title?.enabled ||
     body.tools.some((tool) => tool.name === 'deepseek_web_search' || tool.name === 'deepseek_read_url')
   if (!extended) {
-    return body.messages
+    return messages
   }
-  return body.messages.map((message, index) => {
+  return messages.map((message, index) => {
     if (message.role !== 'user' || typeof message.content === 'string') {
       return message
     }

@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 260" width="920" height="260">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070a12"/>
+      <stop offset="50%" stop-color="#0d1220"/>
+      <stop offset="100%" stop-color="#080c15"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .title { font: 700 13px 'Segoe UI', system-ui, sans-serif; fill: #f8fafc; }
+    .sub { font: 500 10.5px 'Segoe UI', system-ui, sans-serif; fill: #94a3b8; }
+    .mono { font: 600 10px 'Cascadia Mono', Consolas, monospace; fill: #fcd34d; }
+    .hlabel { font: 600 11px 'Segoe UI', system-ui, sans-serif; fill: #e2e8f0; }
+    .flow-fwd { stroke-dasharray: 6 8; animation: dashFwd 1.4s linear infinite; }
+    .flow-rev { stroke-dasharray: 5 9; animation: dashRev 1.6s linear infinite; }
+    .pulse { animation: pulseOp 2.2s ease-in-out infinite; }
+    @keyframes dashFwd { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
+    @keyframes dashRev { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 28; } }
+    @keyframes pulseOp { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+  </style>
+
+  <!-- Frame -->
+  <rect x="1" y="1" width="918" height="258" rx="16" fill="url(#bg)" stroke="rgba(255,255,255,0.10)" stroke-width="1.2"/>
+  <text x="24" y="28" class="title" style="font-size:14px;">Zero-Config End-to-End Encrypted Relay Architecture</text>
+  <text x="24" y="45" class="sub">No public IP · No port forwarding · No SSH setup · Relay sees only Noise_NK_25519 ciphertext</text>
+
+  <!-- Node 1: Phone -->
+  <rect x="24" y="76" width="175" height="148" rx="14" fill="#101626" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.4"/>
+  <text x="42" y="102" class="title">Singula Client</text>
+  <text x="42" y="120" class="sub">Android App / Web</text>
+  <rect x="40" y="136" width="142" height="24" rx="7" fill="rgba(56,189,248,0.12)" stroke="rgba(56,189,248,0.35)"/>
+  <text x="52" y="152" class="mono" style="fill:#7dd3fc;">Paste sgr1. Code</text>
+  <text x="42" y="182" class="sub">• Multi-session UI</text>
+  <text x="42" y="198" class="sub">• Inline Diff &amp; 3D Preview</text>
+  <text x="42" y="214" class="sub">• Instant ■ Pause</text>
+
+  <!-- Encrypted Link 1 -->
+  <line x1="199" y1="138" x2="295" y2="138" stroke="#fbbf24" stroke-width="2.4" class="flow-fwd"/>
+  <line x1="199" y1="162" x2="295" y2="162" stroke="#38bdf8" stroke-width="2.2" class="flow-rev"/>
+  <text x="210" y="128" class="mono">E2EE Noise</text>
+  <text x="212" y="180" class="sub" style="font-size:9.5px;">Ciphertext only</text>
+
+  <!-- Node 2: Relay -->
+  <rect x="295" y="92" width="160" height="116" rx="14" fill="#14131c" stroke="#f59e0b" stroke-opacity="0.65" stroke-width="1.4"/>
+  <circle cx="375" cy="116" r="6" fill="#fbbf24" class="pulse" filter="url(#glow)"/>
+  <text x="375" y="140" text-anchor="middle" class="title">Singula Relay</text>
+  <text x="375" y="157" text-anchor="middle" class="sub">Paseo Blind Relay</text>
+  <text x="375" y="177" text-anchor="middle" class="mono">ChaCha20-Poly1305</text>
+  <text x="375" y="194" text-anchor="middle" class="sub" style="font-size:9.5px;">NAT Traversal</text>
+
+  <!-- Encrypted Link 2 -->
+  <line x1="455" y1="138" x2="545" y2="138" stroke="#fbbf24" stroke-width="2.4" class="flow-fwd"/>
+  <line x1="455" y1="162" x2="545" y2="162" stroke="#38bdf8" stroke-width="2.2" class="flow-rev"/>
+  <text x="466" y="128" class="mono">E2EE Noise</text>
+  <text x="468" y="180" class="sub" style="font-size:9.5px;">Outbound WS</text>
+
+  <!-- Node 3: Local PC Gateway -->
+  <rect x="545" y="76" width="166" height="148" rx="14" fill="#101626" stroke="#818cf8" stroke-opacity="0.58" stroke-width="1.4"/>
+  <text x="562" y="102" class="title">Singula Gateway</text>
+  <text x="562" y="120" class="sub">Your PC (Node 24+)</text>
+  <rect x="560" y="136" width="136" height="24" rx="7" fill="rgba(129,140,248,0.14)" stroke="rgba(129,140,248,0.38)"/>
+  <text x="571" y="152" class="mono" style="fill:#c7d2fe;">start-singula.ps1</text>
+  <text x="562" y="182" class="sub">• Auto-detect Harnesses</text>
+  <text x="562" y="198" class="sub">• Git Diff &amp; Workspace FS</text>
+  <text x="562" y="214" class="sub">• Idle Session Auto-Close</text>
+
+  <!-- Fan-out to 5 Harnesses -->
+  <path d="M 711 110 C 735 110, 735 76, 756 76" fill="none" stroke="#f59e0b" stroke-width="1.6" class="flow-fwd"/>
+  <path d="M 711 130 C 735 130, 735 114, 756 114" fill="none" stroke="#38bdf8" stroke-width="1.6" class="flow-fwd"/>
+  <path d="M 711 150 L 756 150" fill="none" stroke="#4ade80" stroke-width="1.6" class="flow-fwd"/>
+  <path d="M 711 170 C 735 170, 735 186, 756 186" fill="none" stroke="#a78bfa" stroke-width="1.6" class="flow-fwd"/>
+  <path d="M 711 190 C 735 190, 735 224, 756 224" fill="none" stroke="#f472b6" stroke-width="1.6" class="flow-fwd"/>
+
+  <!-- 5 Harness Pills -->
+  <rect x="756" y="61" width="140" height="28" rx="8" fill="#13192a" stroke="rgba(245,158,11,0.55)"/>
+  <circle cx="771" cy="75" r="3.5" fill="#fbbf24"/>
+  <text x="783" y="79" class="hlabel">Claude Code</text>
+
+  <rect x="756" y="99" width="140" height="28" rx="8" fill="#13192a" stroke="rgba(56,189,248,0.55)"/>
+  <circle cx="771" cy="113" r="3.5" fill="#38bdf8"/>
+  <text x="783" y="117" class="hlabel">Codex</text>
+
+  <rect x="756" y="136" width="140" height="28" rx="8" fill="#13192a" stroke="rgba(74,222,128,0.55)"/>
+  <circle cx="771" cy="150" r="3.5" fill="#4ade80"/>
+  <text x="783" y="154" class="hlabel">Kimi Code</text>
+
+  <rect x="756" y="173" width="140" height="28" rx="8" fill="#13192a" stroke="rgba(167,139,250,0.55)"/>
+  <circle cx="771" cy="187" r="3.5" fill="#a78bfa"/>
+  <text x="783" y="191" class="hlabel">Antigravity</text>
+
+  <rect x="756" y="210" width="140" height="28" rx="8" fill="#13192a" stroke="rgba(244,114,182,0.55)"/>
+  <circle cx="771" cy="224" r="3.5" fill="#f472b6"/>
+  <text x="783" y="228" class="hlabel">DSH</text>
+</svg>

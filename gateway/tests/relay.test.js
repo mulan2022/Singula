@@ -8,6 +8,7 @@ import { createRuntimeRegistry } from '@botiverse/oar';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import { exportPublicKey, openClientSecureChannel } from '@getpaseo/relay/e2ee';
 import { Gateway } from '../src/gateway.js';
+import { routeTestRelay } from './helpers.js';
 import {
   createPairingOffer,
   loadRelayIdentity,
@@ -32,43 +33,6 @@ function transportFor(socket) {
   socket.on('close', (code, reason) => transport.onclose?.(code, reason.toString()));
   socket.on('error', (error) => transport.onerror?.(error));
   return transport;
-}
-
-function startRelayRouter(server) {
-  const controls = new Map();
-  const clients = new Map();
-  const daemons = new Map();
-  const observed = [];
-  const key = (serverId, connectionId) => `${serverId}/${connectionId}`;
-  const pipe = (source, target) => {
-    source.on('message', (data, isBinary) => {
-      observed.push(isBinary ? Buffer.from(data).toString('base64') : data.toString());
-      if (target?.readyState === WebSocket.OPEN) target.send(data, { binary: isBinary });
-    });
-  };
-  server.on('connection', (socket, request) => {
-    const url = new URL(request.url, 'http://localhost');
-    const serverId = url.searchParams.get('serverId');
-    const role = url.searchParams.get('role');
-    const connectionId = url.searchParams.get('connectionId');
-    if (role === 'server' && !connectionId) {
-      controls.set(serverId, socket);
-      socket.send(JSON.stringify({ type: 'sync', connectionIds: [] }));
-      return;
-    }
-    const id = key(serverId, connectionId);
-    if (role === 'client') {
-      clients.set(id, socket);
-      controls.get(serverId)?.send(JSON.stringify({ type: 'connected', connectionId }));
-      const daemon = daemons.get(id);
-      if (daemon) { pipe(socket, daemon); pipe(daemon, socket); }
-    } else if (role === 'server') {
-      daemons.set(id, socket);
-      const client = clients.get(id);
-      if (client) { pipe(client, socket); pipe(socket, client); }
-    }
-  });
-  return observed;
 }
 
 function clientInbox(channel, socket) {
@@ -163,7 +127,7 @@ test('Gateway exchanges protected E2EE protocol messages through an opaque relay
   const gateway = new Gateway({ token, runtimes });
   const router = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(router, 'listening');
-  const observed = startRelayRouter(router);
+  const observed = routeTestRelay(router, { observe: true });
   const endpoint = `ws://127.0.0.1:${router.address().port}`;
   const host = new RelayHost({ gateway, identity, endpoint });
   host.start();

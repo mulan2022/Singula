@@ -1,5 +1,7 @@
 .message {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
 
   &:hover .actions,
   &:focus-within .actions {

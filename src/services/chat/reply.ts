@@ -89,7 +89,19 @@ export const applyEvent = (
       const block = toReplyBlock(event.content_block, now)
       if (!block) {
         // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
-        return event.content_block.type === 'tool_use' ? { ...next, prefix: false } : next
+        if (event.content_block.type === 'tool_use') {
+          const { id, name } = event.content_block
+          const existing = next.toolActivities ?? []
+          const already = existing.some((item) => item.id === id)
+          return {
+            ...next,
+            prefix: false,
+            toolActivities: already
+              ? existing
+              : [...existing, { id, name, status: 'running' }],
+          }
+        }
+        return next
       }
       blockIndexes.set(event.index, next.blocks.length)
       return { ...next, blocks: [...next.blocks, block] }
@@ -153,6 +165,13 @@ export const settleReply = (
   ...reply,
   status,
   error,
+  ...(reply.toolActivities?.length
+    ? {
+        toolActivities: reply.toolActivities.map((item) =>
+          item.status === 'running' ? { ...item, status: status === 'done' ? 'done' : 'failed' } : item
+        ),
+      }
+    : {}),
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []
@@ -385,7 +404,7 @@ export const toRequestMessages = (
   question: UserMessage,
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
-  context: Pick<AssistantMessage, 'latestReminder' | 'memoryFrame' | 'webSearchHint' | 'phoneContext' | 'heartbeatContext'> = {},
+  context: Pick<AssistantMessage, 'latestReminder' | 'memoryFrame' | 'webSearchHint' | 'phoneContext' | 'heartbeatContext' | 'claudeToolContext'> = {},
   includeMemory = true,
   includeDeepSeekExtras = true,
   includePhoneContext = true,
@@ -410,6 +429,11 @@ export const toRequestMessages = (
       : message.content
     return { role: 'user', content: [...content, ...parts] }
   }
+  const appendClaudeToolContext = (snapshot?: AssistantMessage['claudeToolContext']) => {
+    if (context.claudeToolContext && snapshot) {
+      messages.push({ role: 'claude_tool_context', content: snapshot })
+    }
+  }
   for (const [user, reply] of getContextRounds(history)) {
     let question = includeDeepSeekExtras ? user : { ...user, files: [] }
     // 原问题的附件无法发送时，为手动编辑的回答保留成对的简短占位。
@@ -421,16 +445,16 @@ export const toRequestMessages = (
       question = { ...question, content: '[Earlier user attachments unavailable.]' }
     }
     appendReminder(reply.latestReminder)
-    messages.push(
-      withAttachments(toChatUserParam(question, reply, includeMemory, includeDeepSeekExtras, includePhoneContext), user.id),
-      toAssistantParam(reply, false, false, includeDeepSeekExtras)
-    )
+    messages.push(withAttachments(toChatUserParam(question, reply, includeMemory, includeDeepSeekExtras, includePhoneContext), user.id))
+    appendClaudeToolContext(reply.claudeToolContext)
+    messages.push(toAssistantParam(reply, false, false, includeDeepSeekExtras))
   }
   appendReminder(context.latestReminder)
   messages.push(withAttachments(toChatUserParam(
     includeDeepSeekExtras ? question : { ...question, files: [] },
     context, includeMemory, includeDeepSeekExtras, includePhoneContext
   ), question.id))
+  appendClaudeToolContext(context.claudeToolContext)
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。
