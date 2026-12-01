@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/version-0.2.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.2.0-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B%20%7C%20Web-38bdf8?style=flat-square)](#-quick-start)
 [![Harnesses](https://img.shields.io/badge/Coding%20Harnesses-5%20Unified-a78bfa?style=flat-square)](#-code--one-phone-five-coding-harnesses)
 [![Providers](https://img.shields.io/badge/LLM%20Providers-11-22c55e?style=flat-square)](#-transparent-tool-activity-tray--30-built-in-tools)
@@ -133,7 +133,7 @@ Run a single command on your PC — `Singula Gateway` auto-scans your logged-in 
 
 ### 1. Install the Android App
 
-1. Install **`Singula-0.2.0.apk`** (Android 8.0 / API 26+; same-signature upgrades preserve all local data).
+1. Download and install **[`Singula-0.2.0.apk`](https://github.com/mulan2022/Singula/releases/latest)** (Android 8.0 / API 26+; same-signature upgrades preserve all local data).
 2. Open **Settings → Models & API** and add your provider API keys (plus optional image-generation providers).
 3. Enable optional superpowers as desired:
    - **Settings → Chat Memory**: Layered memory, nightly Dream, AI Diary & Heatmap.
@@ -189,8 +189,10 @@ Output APK: `build/Singula-0.2.0.apk`.
 
 ## 🙏 Acknowledgments & License
 
-- Originally evolved from [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) (not affiliated with DeepSeek).
+- Originally evolved from [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) (MIT; not affiliated with DeepSeek).
+- Unified coding agent runtime powered by [Open Agent Runtime (`@botiverse/oar`)](https://github.com/botiverse/oar) (Apache-2.0).
 - End-to-end encrypted Relay transport powered by [Paseo Relay](https://github.com/getpaseo/paseo) (Apache-2.0).
+- DSH integration interoperates with the user's local `dsh` CLI & session logs, and layered memory / Dream consolidation draws architectural inspiration from DSH (`dsh-go`) and [dsh-kimi-mem](https://github.com/mulan2022/dsh-kimi-mem) (no `dsh-go` source code is included).
 - Remote coding workbench UX inspired by [T3 Code](https://github.com/pingdotgg/t3code).
 - Real-time WebGL Gargantua raymarching shader inspired by [rinDBeans/gargantua](https://github.com/rinDBeans/gargantua) and [Gargantua-Web-Based-Graphics-Engine](https://github.com/borhanihesam10-beep/Gargantua-Web-Based-Graphics-Engine).
-- Third-party notices and licensing: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE).
+- Full third-party notices and licensing: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE).

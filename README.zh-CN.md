@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/版本-0.2.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/最新版本-v0.2.0-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
 [![Platform](https://img.shields.io/badge/平台-Android%208.0%2B%20%7C%20Web-38bdf8?style=flat-square)](#-快速上手)
 [![Harnesses](https://img.shields.io/badge/统一编程%20Harness-5%20大引擎-a78bfa?style=flat-square)](#-code--一部手机统一五大编程-harness)
 [![Providers](https://img.shields.io/badge/内置模型服务商-11%20家-22c55e?style=flat-square)](#-可折叠工具活动条与-30-项内置工具)
@@ -133,7 +133,7 @@
 
 ### 1. 安装 Android 客户端
 
-1. 安装 **`Singula-0.2.0.apk`**（最低要求 Android 8.0 / API 26；同签名版本可直接覆盖安装并保留全部本地数据）。
+1. 前往 Releases 下载并安装 **[`Singula-0.2.0.apk`](https://github.com/mulan2022/Singula/releases/latest)**（最低要求 Android 8.0 / API 26；同签名版本可直接覆盖安装并保留全部本地数据）。
 2. 打开 **设置 → 模型与 API** 填写你的服务商 API Key（并按需配置 AI 生图通道）。
 3. 按需开启特色能力：
    - **设置 → 聊天记忆**：开启跨会话分层记忆、夜间 Dream、AI 日记与热力图；
@@ -187,8 +187,10 @@ pnpm dev
 
 ## 🙏 致谢、参考项目与许可
 
-- 本项目最初基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo) 演进而来，与 DeepSeek 官方无隶属关系。
+- 本项目最初基于 [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo)（MIT）演进而来，与 DeepSeek 官方无隶属关系。
+- 统一编程 Agent 运行时接口基于 [Open Agent Runtime (`@botiverse/oar`)](https://github.com/botiverse/oar)（Apache-2.0）。
 - 端到端加密 Relay 传输基于 [Paseo Relay](https://github.com/getpaseo/paseo)（Apache-2.0）。
+- DSH 兼容接入用户本机已安装的 `dsh` CLI 与会话日志格式，分层记忆与 Dream 整理架构亦参考了 DSH（`dsh-go`）与 [dsh-kimi-mem](https://github.com/mulan2022/dsh-kimi-mem) 的设计思路（仓库内不含 `dsh-go` 源码）。
 - 远程编程工作台交互参考了 [T3 Code](https://github.com/pingdotgg/t3code)。
 - 实时 WebGL 卡冈图雅光线追踪着色器参考了 [rinDBeans/gargantua](https://github.com/rinDBeans/gargantua) 与 [Gargantua-Web-Based-Graphics-Engine](https://github.com/borhanihesam10-beep/Gargantua-Web-Based-Graphics-Engine) 的 Schwarzschild 测地线积分思路。
-- 第三方组件与开源许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [MIT License](LICENSE)。
+- 完整第三方开源组件与许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [MIT License](LICENSE)。
