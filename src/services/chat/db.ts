@@ -636,10 +636,10 @@ export const updateStagingFileTypes = async (
 }
 
 /**
- * 导入完成后只替换目标文件夹的会话、摘要、原件和请求留档，并清空该文件夹的暂存。
+ * 提交目标文件夹的暂存内容。追加时跳过已存在的键，替换时一并清理旧会话及其相关数据。
  * 逐条游标复制，事务失败时整体回滚，其他文件夹的数据不变。
  */
-export const commitStaging = async (folderId: string): Promise<SessionSummary[]> => {
+export const commitStaging = async (folderId: string, mode: 'replace' | 'append' = 'replace'): Promise<SessionSummary[]> => {
   const summaries: SessionSummary[] = []
   const tx = (await getDB()).transaction(
     ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging', 'requestJournals', 'requestPayloads', 'diaries'],
@@ -658,6 +658,10 @@ export const commitStaging = async (folderId: string): Promise<SessionSummary[]>
       cursor;
       cursor = await cursor.continue()
     ) {
+      if (mode === 'append' && await target.getKey(cursor.primaryKey) !== undefined) {
+        await cursor.delete()
+        continue
+      }
       await target.put(cursor.value)
       if (to === 'sessions') {
         const summary = storedSummary(cursor.value as Session)
@@ -668,16 +672,20 @@ export const commitStaging = async (folderId: string): Promise<SessionSummary[]>
     }
   }
   try {
-    await Promise.all([
-      remove('sessions'), remove('sessionSummaries'), remove('files'),
-      remove('requestJournals'), remove('requestPayloads'),
-    ])
+    if (mode === 'replace') {
+      await Promise.all([
+        remove('sessions'), remove('sessionSummaries'), remove('files'),
+        remove('requestJournals'), remove('requestPayloads'),
+      ])
+    }
     await Promise.all([move('sessionsStaging', 'sessions'), move('filesStaging', 'files')])
-    const kept = new Set(summaries.map(({ id }) => id))
-    const diaries = tx.objectStore('diaries')
-    for (const key of await diaries.index('folderId').getAllKeys(folderId)) {
-      if (!kept.has(key[1])) {
-        await diaries.delete(key)
+    if (mode === 'replace') {
+      const kept = new Set(summaries.map(({ id }) => id))
+      const diaries = tx.objectStore('diaries')
+      for (const key of await diaries.index('folderId').getAllKeys(folderId)) {
+        if (!kept.has(key[1])) {
+          await diaries.delete(key)
+        }
       }
     }
     await tx.done
@@ -686,7 +694,7 @@ export const commitStaging = async (folderId: string): Promise<SessionSummary[]>
     abortTransaction(tx)
     throw error
   }
-  // 直接返回本次提交的列表，调用方无需在替换成功后再发起可能失败的读取。
+  // 返回本次提交的会话摘要，调用方无需额外读取。
   return summaries
 }
 

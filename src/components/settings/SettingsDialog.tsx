@@ -272,7 +272,8 @@ const SettingsContent = () => {
           ) : (
             <div className={styles.groupCard}>
               <ApiKeyField editor={apiKeyEditor} />
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+              <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="replace" />
+              <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="append" />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
                 label={t('deleteAllSessions')}
@@ -529,16 +530,17 @@ const TtsVoiceSetting = () => {
   )
 }
 
-/** 覆盖导入的二次确认，叠在设置弹窗上 */
+/** 导入确认，叠在设置弹窗上 */
 const ImportConfirm = ({
   historyImport,
 }: {
   historyImport: ReturnType<typeof useHistoryImport>
 }) => {
   const t = useTranslate()
+  const append = historyImport.file?.mode === 'append'
   return (
     <Modal
-      title={t('historyImportConfirmTitle')}
+      title={t(append ? 'historyExternalConfirmTitle' : 'historyImportConfirmTitle')}
       className={styles.importConfirm}
       onClose={historyImport.cancel}
       footer={
@@ -546,13 +548,15 @@ const ImportConfirm = ({
           <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
             {t('cancel')}
           </Button>
-          <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
+          <Button variant={append ? 'primary' : 'dangerOutlined'} size="m" onClick={() => void historyImport.confirm()}>
             {t('historyImportConfirm')}
           </Button>
         </>
       }
     >
-      <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
+      <div className={styles.importConfirmText}>
+        {t(append ? 'historyExternalConfirmDescription' : 'historyImportConfirmDescription')}
+      </div>
     </Modal>
   )
 }
@@ -651,9 +655,9 @@ const SettingCell = ({
   )
 }
 
-/** 选文件后先提示覆盖；确认后才检查文件并执行导入。 */
+/** 确认后才读取文件并开始导入。 */
 const useHistoryImport = () => {
-  const [file, setFile] = useState<File | null>(null)
+  const [file, setFile] = useState<{ file: File; mode: 'replace' | 'append' } | null>(null)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<Status>(null)
   const importing = useRef(false)
@@ -667,12 +671,14 @@ const useHistoryImport = () => {
     setBusy(true)
     setStatus({ key: 'historyImportChecking' })
     try {
-      const count = await importHistory(file, (entries) => {
+      const count = await importHistory(file.file, (entries) => {
         setStatus(entries === 'saving'
           ? { key: 'historyImportSaving' }
-          : { key: 'historyImportProgress', params: { count: entries } })
-      })
-      setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
+          : { key: file.mode === 'append' ? 'historyExternalProgress' : 'historyImportProgress',
+              params: { count: entries } })
+      }, file.mode)
+      setStatus({ key: count === 0 && file.mode === 'append' ? 'historyExternalNoNew'
+        : count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
     } catch (error) {
       const key = error instanceof BackupError
         ? error.key
@@ -686,25 +692,33 @@ const useHistoryImport = () => {
     }
   }
 
-  return { file, busy, status, select: setFile, cancel: () => setFile(null), confirm }
+  const [statusMode, setStatusMode] = useState<'replace' | 'append'>('replace')
+  const select = (file: File, mode: 'replace' | 'append') => {
+    setStatus(null)
+    setStatusMode(mode)
+    setFile({ file, mode })
+  }
+  return { file, busy, status, statusMode, select, cancel: () => setFile(null), confirm }
 }
 
-/** 导入 = 覆盖：用选中文件替换本地全部会话与附件。 */
 const ImportHistory = ({
   historyImport,
   disabled,
+  mode,
 }: {
   historyImport: ReturnType<typeof useHistoryImport>
   disabled: boolean
+  mode: 'replace' | 'append'
 }) => {
   const t = useTranslate()
   const inputRef = useRef<HTMLInputElement>(null)
+  const append = mode === 'append'
 
   return (
     <SettingCell
-      label={t('historyImport')}
-      description={t('historyImportDescription')}
-      status={historyImport.status}
+      label={t(append ? 'historyExternalImport' : 'historyImport')}
+      description={t(append ? 'historyExternalDescription' : 'historyImportDescription')}
+      status={historyImport.statusMode === mode ? historyImport.status : null}
       action={
         <>
           <Button
@@ -720,13 +734,15 @@ const ImportHistory = ({
           <input
             ref={inputRef}
             type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
+            data-testid={append ? 'history-external-file' : 'history-backup-file'}
+            accept={append ? '.zip,.json,application/zip,application/json'
+              : '.zip,application/zip,application/x-zip-compressed'}
             hidden
             onChange={(event) => {
               const file = event.target.files?.[0]
               event.target.value = ''
               if (file) {
-                historyImport.select(file)
+                historyImport.select(file, mode)
               }
             }}
           />

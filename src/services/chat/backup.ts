@@ -1,7 +1,7 @@
 import { formatDate } from '../../utils/format.js'
 import * as db from './db.js'
 import { saveChatMemory } from './memory.js'
-import { replaceHistory, useChatStore } from './store.js'
+import { appendHistory, replaceHistory, useChatStore } from './store.js'
 import type { Session } from './types.js'
 
 export { BackupError } from './history/errors.js'
@@ -41,22 +41,33 @@ export const exportHistory = (): Promise<{ name: string; blob: Blob }> =>
   })
 
 /**
- * 确认覆盖后调用：先检查 ZIP 格式与版本，校验失败时保留正在生成的回答；
- * 通过后从 ZIP 流式写入暂存，成功才替换原有会话与图片原件。返回导入的会话数。
+ * 确认后将会话写入暂存。DeepSeek/Singula 归档替换文件夹历史，其他平台的对话按 ID 追加。
+ * 返回实际写入的会话数。
  */
 export const importHistory = (
   file: File,
   onProgress?: (entries: number | 'saving') => void,
-): Promise<number> =>
-  enqueueBackup(async () => {
-    const folderId = useChatStore.getState().activeFolderId
-    const { checkArchiveFormat, importArchive } = await import('./history/importArchive.js')
-    await checkArchiveFormat(file)
-    const count = await replaceHistory(async () => {
-      onProgress?.(0)
-      await importArchive(file, folderId, onProgress)
-      onProgress?.('saving')
-    }, folderId)
+  mode: 'replace' | 'append' = 'replace',
+): Promise<number> => {
+  const folderId = useChatStore.getState().activeFolderId
+  return enqueueBackup(async () => {
+    let count: number
+    if (mode === 'append') {
+      const { importExternalArchive } = await import('./history/importExternalArchive.js')
+      count = await appendHistory(async () => {
+        await importExternalArchive(file, folderId, onProgress)
+        onProgress?.('saving')
+      }, folderId)
+    } else {
+      const { checkArchiveFormat, importArchive } = await import('./history/importArchive.js')
+      await checkArchiveFormat(file)
+      count = await replaceHistory(async () => {
+        onProgress?.(0)
+        await importArchive(file, folderId, onProgress)
+        onProgress?.('saving')
+      }, folderId)
+    }
+    if (count === 0 && mode === 'append') { return count }
     try {
       saveChatMemory({ dreamNeedsSelection: true, nextDreamSessionIds: null }, folderId)
     } catch (error) {
@@ -64,6 +75,7 @@ export const importHistory = (
     }
     return count
   })
+}
 
 /** 确认删除后调用：以空历史原子替换当前文件夹的本地会话与附件，保留 API Key 和其他设置。 */
 export const clearHistory = (): Promise<void> =>

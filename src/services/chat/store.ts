@@ -633,6 +633,38 @@ const removeFolderData = async (id: string): Promise<boolean> => {
 export const removeFolder = (id: string): Promise<boolean> =>
   enqueueLifecycle(() => removeFolderData(id))
 
+const commitImportedHistory = async (
+  folderId: string, write: () => Promise<void>, mode: 'replace' | 'append',
+) => {
+  await db.clearStaging(folderId)
+  try {
+    await write()
+    return await db.commitStaging(folderId, mode)
+  } catch (error) {
+    await db.clearStaging(folderId).catch(db.reportStorageError('clear unfinished history import'))
+    throw error
+  }
+}
+
+/** 追加外部会话，保留已导入的会话及其本地修改。 */
+export const appendHistory = (write: () => Promise<void>, expectedFolderId: string): Promise<number> =>
+  enqueueLifecycle(async () => {
+    await initChat()
+    if (!get().ready || get().activeFolderId !== expectedFolderId) {
+      throw new Error('Active chat folder is unavailable for history import')
+    }
+    set({ importingHistory: true })
+    try {
+      await Promise.all(deletionTasks)
+      const summaries = await commitImportedHistory(expectedFolderId, write, 'append')
+      set((state) => ({ sessions: sortSessions([...state.sessions, ...summaries]) }))
+      return summaries.length
+    } finally {
+      set({ importingHistory: false })
+      retrySaveSessions()
+    }
+  })
+
 /**
  * 替换当前文件夹的历史对话：先写入暂存，成功后原子替换旧记录；写入为空即删除全部会话与附件。
  * 期间停止生成并禁止修改会话；失败时清除暂存，保留原有记录。
@@ -658,15 +690,7 @@ export const replaceHistory = (
       initTask = undefined
       sessionLoads.clear()
       streamFlushes.clear()
-      await db.clearStaging(folderId)
-      let summaries: SessionSummary[]
-      try {
-        await write()
-        summaries = await db.commitStaging(folderId)
-      } catch (error) {
-        await db.clearStaging(folderId).catch(db.reportStorageError('clear unfinished history replacement'))
-        throw error
-      }
+      const summaries = await commitImportedHistory(folderId, write, 'replace')
       sessionAccess.clear()
       unsavedSessions.clear()
       pendingFiles.clear()

@@ -1,7 +1,8 @@
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
-import { useTranslate, type TranslationKey } from '../../i18n/index.js'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { useDreamState } from '../../services/chat/dream.js'
+import { BackupError } from '../../services/chat/history/errors.js'
 import {
   PINNED_LIMIT, saveChatMemory, SECTION_KEYS, SECTION_LIMIT, useChatMemory, type MemorySection,
 } from '../../services/chat/memory.js'
@@ -145,6 +146,48 @@ const RecallPreview = () => {
   )
 }
 
+const ImportKimiVault = ({ folderId }: { folderId: string }) => {
+  const t = useTranslate()
+  const input = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<TranslationMessage>()
+
+  const importFile = async (file: File) => {
+    setBusy(true)
+    setStatus({ key: 'memoryKimiImportLoading' })
+    try {
+      const { importKimiVault } = await import('../../services/chat/importKimiVault.js')
+      const counts = await importKimiVault(file, folderId)
+      setStatus(Object.values(counts).some(Boolean)
+        ? { key: 'memoryKimiImportDone', params: counts }
+        : { key: 'memoryKimiImportNoNew' })
+    } catch (error) {
+      setStatus({ key: error instanceof BackupError ? error.key : 'memorySaveFailed' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={styles.card}>
+      <div className={styles.heroTop}>
+        <p className={styles.heroDesc}>{t('memoryKimiImportDescription')}</p>
+        <Button size="s" variant="outlined" disabled={busy} onClick={() => input.current?.click()}>
+          {t('memoryKimiImport')}
+        </Button>
+      </div>
+      <input ref={input} hidden type="file" data-testid="kimi-vault-file"
+        accept=".zip,application/zip,application/x-zip-compressed"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file && !busy) { void importFile(file) }
+        }} />
+      {status ? <p className={styles.heroDesc} role="status">{t(status.key, status.params)}</p> : null}
+    </div>
+  )
+}
+
 export const ChatMemorySettings = () => {
   const t = useTranslate()
   const memory = useChatMemory()
@@ -212,6 +255,8 @@ export const ChatMemorySettings = () => {
         </div>
       </div> : null}
 
+      {layer !== 'diary' ? <ImportKimiVault key={folderId} folderId={folderId} /> : null}
+
       <div className={styles.layerTabs} role="group" aria-label={t('chatMemory')}>
         {(Object.keys(layers) as Layer[]).map((id) => {
           const count = layerCounts[id]
@@ -254,7 +299,7 @@ export const ChatMemorySettings = () => {
               )
             })}
           </div>
-          <EditMemory key={section} value={memory.sections[section]} limit={SECTION_LIMIT}
+          <EditMemory key={section} value={memory.sections[section]} limit={Math.max(SECTION_LIMIT, memory.sections[section].length)}
             save={(value) => saveChatMemory({ sections: { ...useChatMemory.getState().sections, [section]: value } })} />
         </>
       ) : null}

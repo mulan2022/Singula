@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdtempSync, readdirSync, readFileSync, renameSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 // Run after pnpm build. No model requests are made; all state lives in a temporary browser profile.
 const bundledWeb = resolve(process.argv[2] || 'dist')
@@ -33,8 +33,8 @@ const browser = spawn(process.env.BROWSER_BIN || 'C:/Program Files (x86)/Microso
 ], { stdio: 'ignore', windowsHide: true })
 let socket
 
-async function waitFor(action) {
-  for (let attempt = 0; attempt < 80; attempt++) {
+async function waitFor(action, maxAttempts = 80) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const result = await action()
     if (result) return result
     await pause(150)
@@ -255,28 +255,29 @@ try {
     const before = new Set(readdirSync(downloadDir))
     await click('设置')
     await click('数据管理')
-    await click('下载')
+    await dialogButton('下载')
     const path = await waitFor(() => {
       const names = readdirSync(downloadDir)
       const created = names.filter(name => name.endsWith('.zip') && !before.has(name))
       return created.length === 1 && !names.some(name => name.endsWith('.crdownload'))
         ? join(downloadDir, created[0]) : false
-    })
+    }, 240)
     await click('关闭')
     // Export filenames only contain the date; preserve the first ZIP before downloading the second.
     const preservedPath = join(downloadDir, name + '.zip')
     renameSync(path, preservedPath)
     return preservedPath
   }
+  const chooseFile = async (selector, path) => {
+    const { root } = await send('DOM.getDocument', { depth: 1 })
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector })
+    assert(nodeId, `File input missing: ${selector}`)
+    await send('DOM.setFileInputFiles', { nodeId, files: [path] })
+  }
   const importIntoCurrentFolder = async (path) => {
     await click('设置')
     await click('数据管理')
-    const { root } = await send('DOM.getDocument', { depth: 1 })
-    const { nodeId } = await send('DOM.querySelector', {
-      nodeId: root.nodeId, selector: '[role=dialog] input[type=file]',
-    })
-    assert(nodeId, 'history ZIP input should exist')
-    await send('DOM.setFileInputFiles', { nodeId, files: [path] })
+    await chooseFile('[data-testid=history-backup-file]', path)
     await hasText('确认导入到当前文件夹？')
     await dialogButton('确认导入')
     await hasText('已导入 1 个对话')
@@ -518,6 +519,80 @@ try {
     await selectTitle('默认共享 ID 对话')
     await hasText('默认正文')
     assert(!(await pageText()).includes('工作共享 ID 对话'))
+
+    // Import both account-export formats, and keep the DeepSeek history and its attachment.
+    const officialZip = join(downloadDir, 'chatgpt.zip')
+    const claudeJson = join(downloadDir, 'conversations.json')
+    const corruptZip = join(downloadDir, 'broken-chatgpt.zip')
+    const chatGptNode = (parent, role, text) => ({
+      parent, message: { author: { role }, content: { content_type: 'text', parts: [text] } },
+    })
+    const chatGptChat = { id: 'chatgpt-test', title: 'ChatGPT 导入样例', current_node: 'selected', create_time: 1759305600,
+      mapping: {
+        question: chatGptNode(null, 'user', 'OpenAI 问题'),
+        alternate: chatGptNode('question', 'assistant', '未选择的分支'),
+        selected: chatGptNode('question', 'assistant', 'OpenAI 正文'),
+      } }
+    writeFileSync(officialZip, zipSync({ 'conversations-000.json': strToU8(JSON.stringify([chatGptChat])),
+      'conversations-001.json': strToU8(JSON.stringify([{ ...chatGptChat, id: 'chatgpt-second', title: 'ChatGPT 第二个分卷' }])),
+      'account.json': strToU8('{"metadata":"ignore"}') }))
+    writeFileSync(corruptZip, zipSync({ 'conversations-000.json': strToU8(JSON.stringify([{ ...chatGptChat, id: 'rollback-chat' }])),
+      'conversations-001.json': strToU8('{') }))
+    writeFileSync(claudeJson, JSON.stringify([{ uuid: 'claude-test', name: 'Claude 导入样例',
+      chat_messages: [{ sender: 'human', text: 'Claude 问题' },
+        { sender: 'assistant', content: [{ type: 'text', text: 'Claude 正文' }] }],
+    }]))
+    await click('设置')
+    await click('数据管理')
+    const append = async (path, outcome) => {
+      await chooseFile('[data-testid=history-external-file]', path)
+      await hasText('追加到当前文件夹？')
+      await dialogButton('确认导入')
+      await hasText(outcome)
+    }
+    await append(officialZip, '已导入 2 个对话')
+    await append(claudeJson, '已导入 1 个对话')
+    await append(officialZip, '这些对话已导入')
+    await append(corruptZip, '文件不是有效的 JSON')
+    const newWorkSessions = (await readStore('sessions')).filter(item => item.folderId === workId)
+    assert.equal(newWorkSessions.length, 4)
+    const openAi = newWorkSessions.find(item => item.title === 'ChatGPT 导入样例')
+    assert.equal(openAi.createdAt, 1759305600000)
+    assert.deepEqual(openAi.messages.map(item => item.content ?? item.blocks[0].text), ['OpenAI 问题', 'OpenAI 正文'])
+    const claude = newWorkSessions.find(item => item.title === 'Claude 导入样例')
+    assert.deepEqual(claude.messages.map(item => item.content ?? item.blocks[0].text), ['Claude 问题', 'Claude 正文'])
+    assert.equal(await readFile(workId, 'shared-file'), 'default-file-content')
+    assert.equal((await readStore('sessionsStaging')).filter(item => item.folderId === workId).length, 0)
+    assert.deepEqual(await readProtectedState(), protectedBeforeImport)
+
+    const testVault = join(downloadDir, 'kimi_memory_vault.zip')
+    writeFileSync(testVault, zipSync(Object.fromEntries(Object.entries({
+      'vault/sections.yaml': 'sections:\n  - path: sections/personal_context.md\n',
+      'vault/sections/personal_context.md': '测试分区内容',
+      'vault/sections/archived_month/2025-09/this_month.md': '旧月份内容',
+      'vault/observations.md': '# Observations\n## 2025-09-12\n- 测试观察\n',
+      'vault/entities/测试实体.md': '---\nname: 测试实体\naliases:\n- 测试别名\n---\n测试实体内容',
+      'vault/raw/private.md': 'Raw logs must not become memory',
+    }).map(([path, value]) => [path, strToU8(value)]))))
+    await dialogButton('聊天记忆')
+    await chooseFile('[data-testid=kimi-vault-file]', testVault)
+    await hasText('已合并 2 个分区、1 条观察和 1 个实体')
+    const vaultKey = scopedKey(workId, 'chat-demo:chat-memory')
+    const vault = JSON.parse(await localValue(vaultKey))
+    assert(vault.sections.personal.includes('测试分区内容'))
+    assert(vault.sections.earlierMonths.includes('旧月份内容'))
+    assert(vault.observations.some(item => item.text === '测试观察' && item.confidence === 'observed'))
+    assert(vault.entities.some(item => item.name === '测试实体' && item.aliases.includes('测试别名')))
+    assert(!JSON.stringify(vault).includes('Raw logs'))
+    await chooseFile('[data-testid=kimi-vault-file]', testVault)
+    await hasText('记忆库中没有新的内容')
+    assert.deepEqual(JSON.parse(await localValue(vaultKey)), vault)
+    if (process.argv[3]) {
+      await chooseFile('[data-testid=kimi-vault-file]', resolve(process.argv[3]))
+      await hasText('已合并 6 个分区、23 条观察和 90 个实体')
+    }
+    await click('关闭')
+    console.log('PASS ChatGPT shards and active branch, Claude text, atomic deduplicated append, Kimi vault merge and folder isolation')
 
     // Data-management deletion is scoped to work and never deletes global evidence.
     await click('设置')
