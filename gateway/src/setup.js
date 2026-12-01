@@ -153,7 +153,20 @@ async function main() {
   }
 
   const config = await loadConfig();
-  const identity = await loadRelayIdentity();
+  const relayEnabled = process.env.SINGULA_RELAY_DISABLED !== '1';
+  const identity = pairOnly || relayEnabled ? await loadRelayIdentity() : undefined;
+  if (!pairOnly) {
+    console.log(`正在启动 Singula Gateway${relayEnabled ? ' + Relay' : ''}（保持此窗口运行，按 Ctrl+C 停止）...`);
+    try {
+      await startGatewayServer({ config, identity });
+    } catch (error) {
+      if (error?.code !== 'EADDRINUSE') throw error;
+      throw new Error(`地址 ${config.host}:${config.port} 已被占用。如果 Gateway 已在运行，请使用原来的窗口。否则请释放端口，或设置 SINGULA_GATEWAY_PORT 后重试。`, { cause: error });
+    }
+    if (!relayEnabled) return;
+    console.log('');
+  }
+
   const endpoint = process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT;
   const offer = createPairingOffer({ token: config.token, identity, endpoint });
   const copied = skipCopy ? false : copyToClipboard(offer);
@@ -166,12 +179,6 @@ async function main() {
   console.log('手机端操作：打开 Singula → Code → 粘贴上方 sgr1. 配对码 → 点击「连接」');
   console.log('--------------------------------------------------------------');
   console.log('');
-
-  if (pairOnly) return;
-
-  console.log('正在启动 Singula Gateway + Relay（保持此窗口运行，按 Ctrl+C 停止）...');
-  console.log('');
-  await startGatewayServer({ config, identity });
 }
 
 main().catch((error) => {

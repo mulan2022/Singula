@@ -1,0 +1,2 @@
+start-singula.sh text eol=lf
+start-singula.cmd text eol=crlf

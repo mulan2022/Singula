@@ -142,11 +142,11 @@ Run a single command on your PC — `Singula Gateway` auto-scans your logged-in 
 
 ### 2. Connect Remote Coding (Code Mode) in 1 Command
 
-On your PC (**Node.js 24+** required):
+On your PC, install **Node.js 24+**, then clone this repository or use **Code → Download ZIP** and extract it. Open a terminal in the repository folder.
 
 ```powershell
-# Windows (PowerShell)
-.\gateway\start-singula.ps1
+# Windows (PowerShell or Command Prompt)
+.\gateway\start-singula.cmd
 ```
 
 ```sh
@@ -154,7 +154,7 @@ On your PC (**Node.js 24+** required):
 ./gateway/start-singula.sh
 ```
 
-The setup script automatically detects installed **Claude Code / Codex / Kimi Code / Antigravity / DSH** runtimes, copies your `sgr1.` pairing code to the clipboard, and launches Singula Gateway + Relay. Open Singula on your phone → switch to **Code** → paste the pairing code → tap **Connect**.
+The setup script detects installed **Claude Code / Codex / Kimi Code / Antigravity / DSH** runtimes and starts Singula Gateway + Relay. It then prints your `sgr1.` pairing code and copies it when a clipboard helper is available. Open Singula on your phone → switch to **Code** → paste the pairing code → tap **Connect**.
 
 See [gateway/README.md](gateway/README.md) for protocol, relay, and headless server details.
 

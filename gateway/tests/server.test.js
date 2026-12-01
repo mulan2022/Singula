@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { connect, TEST_TOKEN } from './helpers.js';
 
 test('real index serves HTTP health and WebSocket hello without Codex', async (t) => {
@@ -61,4 +63,42 @@ test('real index serves HTTP health and WebSocket hello without Codex', async (t
   assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
   assert.equal(output.includes(TEST_TOKEN), false);
   assert.equal(errors.includes(TEST_TOKEN), false);
+});
+
+test('setup prints a pairing code only after startup or when explicitly requested', async (t) => {
+  await mkdir('.local', { recursive: true });
+  const cwd = await mkdtemp(path.resolve('.local', 'setup-test-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const listener = net.createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise((resolve) => listener.close(resolve)));
+
+  const launch = (...args) => promisify(execFile)(
+    process.execPath, [path.resolve('src/setup.js'), '--no-copy', ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: cwd,
+        USERPROFILE: cwd,
+        PATH: path.dirname(process.execPath),
+        SINGULA_GATEWAY_HOST: '127.0.0.1',
+        SINGULA_GATEWAY_PORT: String(listener.address().port),
+        SINGULA_RELAY_ENDPOINT: 'ws://127.0.0.1:1',
+        SINGULA_RELAY_DISABLED: '0',
+      },
+      timeout: 32_000,
+    },
+  );
+
+  await assert.rejects(launch(), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /SINGULA_GATEWAY_PORT/u);
+    assert.equal(error.stdout.includes('sgr1.'), false);
+    return true;
+  });
+
+  const pairOnly = await launch('--pair-only');
+  assert.ok(/^sgr1\.[\w-]+$/mu.test(pairOnly.stdout));
+  assert.doesNotMatch(pairOnly.stdout, /Gateway listening/u);
 });

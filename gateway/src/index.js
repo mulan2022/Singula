@@ -50,19 +50,25 @@ export async function startGatewayServer({ config, identity } = {}) {
 
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : resolvedConfig.port;
-  console.log(`Singula Gateway listening on ws://${resolvedConfig.host}:${port}/gateway`);
 
   let relay = null;
-  if (process.env.SINGULA_RELAY_DISABLED !== '1') {
-    const resolvedIdentity = identity ?? await loadRelayIdentity();
-    relay = new RelayHost({
-      gateway,
-      identity: resolvedIdentity,
-      endpoint: process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT,
-    });
-    relay.start();
-    console.log('Singula Relay is enabled.');
+  try {
+    if (process.env.SINGULA_RELAY_DISABLED !== '1') {
+      const resolvedIdentity = identity ?? await loadRelayIdentity();
+      relay = new RelayHost({
+        gateway,
+        identity: resolvedIdentity,
+        endpoint: process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT,
+      });
+      relay.start();
+    }
+  } catch (error) {
+    relay?.close();
+    await new Promise((resolve) => server.close(resolve));
+    throw error;
   }
+  console.log(`Singula Gateway listening on ws://${resolvedConfig.host}:${port}/gateway`);
+  if (relay) console.log('Singula Relay is enabled.');
 
   let shuttingDown = false;
   const shutdown = async () => {

@@ -4,10 +4,12 @@ Minimal local Node.js 24 service that exposes OAR-managed **Codex**, **Claude Co
 
 ## One-Command Setup (Recommended)
 
-Windows (PowerShell):
+Install **Node.js 24+**, clone or extract the repository, and open a terminal in the repository folder.
+
+Windows (PowerShell or Command Prompt):
 
 ```powershell
-.\gateway\start-singula.ps1
+.\gateway\start-singula.cmd
 ```
 
 macOS / Linux:
@@ -15,6 +17,8 @@ macOS / Linux:
 ```sh
 ./gateway/start-singula.sh
 ```
+
+`start-singula.ps1` also works in PowerShell sessions that allow local scripts. The launchers install the locked dependencies on first run and retry an incomplete installation on the next run.
 
 Or inside `gateway/`:
 
@@ -26,8 +30,8 @@ npm run setup
 `npm run setup` automatically:
 1. Detects all installed & authenticated coding harnesses on your PC (`Codex`, `Claude Code`, `Kimi Code`, `Antigravity`, `DSH`) and reports any that need login.
 2. Initializes `.local/config.json` and `.local/relay.json` on first run.
-3. Prints your private `sgr1.` Relay pairing code and automatically copies it to your clipboard.
-4. Starts Singula Gateway + Relay immediately so you can paste the code into **Singula → Code** on your phone and start coding.
+3. Starts Singula Gateway + Relay.
+4. Prints your private `sgr1.` Relay pairing code and copies it when a clipboard helper is available. Paste the code into **Singula → Code** on your phone.
 
 Use `npm run setup -- --pair-only` (or `npm run pair`) if you only want to print the pairing code without starting the server.
 
@@ -39,6 +43,8 @@ npm start
 ```
 
 The default endpoint is `ws://127.0.0.1:8787/gateway`; `GET http://127.0.0.1:8787/health` returns `{ "ok": true }` without authentication. Keep the default loopback binding unless the surrounding network is trusted and secured.
+
+If port 8787 is occupied, use the existing Singula Gateway window if it is already running. If another application owns the port, set `SINGULA_GATEWAY_PORT` to an available port or to `0` and run the launcher again.
 
 On first start, the gateway creates `.local/config.json` with a random token, host, and port. It also mirrors the same config to `~/.singula/gateway.json`, which an SSH client can read for automatic pairing without re-entering the token. The token is never printed. Environment variables override file values for one run:
 

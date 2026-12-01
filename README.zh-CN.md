@@ -142,11 +142,11 @@
 
 ### 2. 一条命令连上电脑端远程编程（Code 模式）
 
-在电脑上（需 **Node.js 24+**）运行：
+在电脑上安装 **Node.js 24+**，然后克隆此仓库，或用 GitHub 的 **Code → Download ZIP** 下载并解压。在仓库目录打开终端：
 
 ```powershell
-# Windows (PowerShell)
-.\gateway\start-singula.ps1
+# Windows（PowerShell 或命令提示符）
+.\gateway\start-singula.cmd
 ```
 
 ```sh
@@ -154,7 +154,7 @@
 ./gateway/start-singula.sh
 ```
 
-脚本会自动检测本机已安装的 **Claude Code / Codex / Kimi Code / Antigravity / DSH**、生成并复制 `sgr1.` 配对码，随后启动 Gateway 与加密 Relay。打开手机端 Singula → 切换到 **Code** → 粘贴配对码点击 **「连接」** 即可开写！更多协议与部署细节见 [gateway/README.md](gateway/README.md)。
+脚本会自动检测本机已安装的 **Claude Code / Codex / Kimi Code / Antigravity / DSH**，启动 Gateway 与加密 Relay，然后显示 `sgr1.` 配对码，并在系统支持时复制到剪贴板。打开手机端 Singula → 切换到 **Code** → 粘贴配对码 → 点击 **「连接」**。更多协议与部署细节见 [gateway/README.md](gateway/README.md)。
 
 ---
 
