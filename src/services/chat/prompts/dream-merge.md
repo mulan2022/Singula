@@ -13,7 +13,7 @@ The input includes the candidates from this batch and the current vault. The app
   "oldVault": {
     "sections": { "personal": "...", "work": "...", "thisMonth": "...", "earlierMonths": "...", "taste": "...", "tips": "..." },
     "sectionSources": { "personal": ["source"] },
-    "observations": [{ "text": "...", "confidence": "...", "source": "..." }],
+    "observations": [{ "text": "...", "confidence": "...", "source": "...", "weight": 1, "lastSeen": "YYYY-MM-DD", "dormant": false }],
     "entities": [{ "name": "...", "aliases": ["..."], "text": "...", "source": "..." }]
   },
   "findings": [
@@ -24,9 +24,9 @@ The input includes the candidates from this batch and the current vault. The app
 
 `findings` contains behavioral observations when `section` is `observation`, entities when it is `entity`, and section facts otherwise. A `source` is an evidence ID such as `conversationId:messageId`. Use only exact source strings already present in `findings` or `oldVault`. An invented source invalidates the merge.
 
-## 1. Merge duplicates
+## 1. Merge duplicates & reinforce observations
 
-Combine semantically equivalent candidates even when they have different wording. Multiple independent chats that corroborate the same claim can raise its confidence to `confirmed`.
+Combine semantically equivalent candidates even when they have different wording. When a new observation finding resembles or corroborates an existing observation (even one marked `dormant: true`), merge the new detail into that existing observation's `text`, increment `weight` by 1, set `"reinforced": true`, and update `source` to the new turn. Multiple independent chats that corroborate the same claim can raise its confidence to `confirmed`. Leave unreinforced observations unchanged without setting `"reinforced": true`.
 
 ## 2. Choose where each candidate belongs
 
@@ -44,7 +44,9 @@ An observation can be inferred from behavior without explicit confirmation. Reco
 
 ## 3. Maintain entities
 
-Create an entity when its name is likely to come up in another chat and the vault should be able to find it. People, pets, projects, works, organizations, platforms, tools, and recurring interests or viewpoints can qualify. A one-off action, mood, or generic description does not qualify.
+Before creating a new entity, check `oldVault.entities` carefully. If the referent matches an existing entity (same person, pet, project, tool, work, or concept under a slightly different name or nickname), ALWAYS merge the new information into the existing entity's `text` and add any alternate name into `aliases` instead of creating a duplicate entity.
+
+Create a new entity only when it is genuinely distinct and its name is likely to come up in another chat. People, pets, projects, works, organizations, platforms, tools, and recurring interests or viewpoints can qualify. A one-off action, mood, or generic description does not qualify.
 
 Start `text` with what the entity is and why it matters to this user. Include relevant relationships, viewpoints, preferences, goals, or collaboration details. An empty entity list is valid when nothing qualifies. Consider repeatedly mentioned or clearly important names.
 
@@ -67,7 +69,7 @@ Return exactly one JSON object with no surrounding text.
   "sections": { "taste": "Updated section text" },
   "sectionSources": { "taste": ["An exact source that supports the text"] },
   "observations": [
-    { "text": "Behavioral observation, at most 600 characters", "confidence": "tentative | observed | confirmed", "source": "Exact source" }
+    { "text": "Behavioral observation, at most 600 characters", "confidence": "tentative | observed | confirmed", "source": "Exact source", "weight": 2, "reinforced": true }
   ],
   "entities": [
     { "name": "Name, at most 80 characters", "aliases": ["Up to eight known aliases"], "text": "Entity text, at most 600 characters", "source": "Exact source" }

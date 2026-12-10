@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  diaryChangedEvent, diaryEnabledAt, loadDiaryCalendar, setDiaryEnabled,
+  diaryChangedEvent, diaryEnabledAt, loadDiaryCalendar, setDiaryEnabled, writeDiaryForDay,
 } from '../../services/chat/diary.js'
 import { diaryDate, diaryDay } from '../../services/chat/diaryTypes.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { useSettings } from '../../services/settings.js'
+import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { IconChevronRightOutline14 } from '../base/icons.js'
 import { DiaryCard } from '../messages/DiaryCard.js'
@@ -36,6 +37,8 @@ export const DiaryCalendar = ({ folderId }: { folderId: string }) => {
   const [enabled, setEnabled] = useState(() => !!diaryEnabledAt(folderId))
   const [data, setData] = useState<Awaited<ReturnType<typeof loadDiaryCalendar>>>()
   const [error, setError] = useState(false)
+  const [catchingUp, setCatchingUp] = useState(false)
+  const [catchUpNote, setCatchUpNote] = useState('')
   const scroll = useRef<HTMLDivElement>(null)
   const year = diaryDate(selected).getFullYear()
   const dates = useMemo(() => daysInYear(year), [year])
@@ -67,6 +70,10 @@ export const DiaryCalendar = ({ folderId }: { folderId: string }) => {
       window.removeEventListener('storage', read)
     }
   }, [folderId, sessions, year])
+
+  useEffect(() => {
+    setCatchUpNote('')
+  }, [selected])
 
   useEffect(() => {
     const container = scroll.current
@@ -111,6 +118,26 @@ export const DiaryCalendar = ({ folderId }: { folderId: string }) => {
   const entries = data?.entries.filter((entry) => entry.day === selected) ?? []
   const formatDay = new Intl.DateTimeFormat(locale, { dateStyle: 'long' })
   const formatMonth = new Intl.DateTimeFormat(locale, { month: 'short' })
+  const selectedTurns = data?.counts.get(selected) ?? 0
+  const canCatchUp = selected < todayKey && selectedTurns > 0 && !entries.length
+  const catchUp = async () => {
+    setCatchingUp(true)
+    setCatchUpNote('')
+    try {
+      const outcome = await writeDiaryForDay(folderId, selected)
+      if (outcome === 'failed') {
+        setCatchUpNote(t('diaryCatchUpFailed'))
+      } else if (outcome === 'busy') {
+        setCatchUpNote(t('diaryCatchUpBusy'))
+      } else if (outcome === 'empty') {
+        setCatchUpNote(t('diaryCatchUpEmpty'))
+      }
+    } catch {
+      setCatchUpNote(t('diaryCatchUpFailed'))
+    } finally {
+      setCatchingUp(false)
+    }
+  }
   return (
     <div className={styles.root}>
       <div className={styles.heading}>
@@ -157,11 +184,23 @@ export const DiaryCalendar = ({ folderId }: { folderId: string }) => {
       <div className={styles.entries}>
         <div className={styles.dayHeading}>
           <h4>{formatDay.format(diaryDate(selected))}</h4>
-          <span>{t('diaryTurns', { count: data?.counts.get(selected) ?? 0 })}</span>
+          <span>{t('diaryTurns', { count: selectedTurns })}</span>
         </div>
         {error ? <p role="alert">{t('diaryLoadFailed')}</p> :
           !data ? <p role="status">{t('diaryLoading')}</p> :
-          !entries.length ? <p>{t('diaryEmpty')}</p> :
+          !entries.length ? (
+            <div>
+              <p>{t('diaryEmpty')}</p>
+              {canCatchUp ? (
+                <div style={{ marginTop: 8 }}>
+                  <Button size="s" variant="outlined" disabled={catchingUp} onClick={() => { void catchUp() }}>
+                    {t(catchingUp ? 'diaryCatchingUp' : 'diaryCatchUp')}
+                  </Button>
+                </div>
+              ) : null}
+              {catchUpNote ? <p role="status" style={{ marginTop: 6 }}>{catchUpNote}</p> : null}
+            </div>
+          ) :
           entries.map((entry) => <DiaryCard key={entry.sessionId} entry={entry} showConversation />)}
       </div>
     </div>

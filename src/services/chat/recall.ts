@@ -123,7 +123,7 @@ export const buildRecentRecall = (sessions: RecallSession[]): RccSnapshot['recen
   let remaining = RECALL_BUDGET
   for (const { id, date, title, turns } of sessions) {
     const quotes: string[] = []
-    for (const turn of turns.slice(0, TURNS_PER_SESSION)) {
+    for (const turn of turns.slice(-TURNS_PER_SESSION).reverse()) {
       const excerpt = clipTurn(turn)
       if (excerpt.length + 16 > remaining) {
         break
@@ -132,6 +132,7 @@ export const buildRecentRecall = (sessions: RecallSession[]): RccSnapshot['recen
       quotes.push(excerpt)
     }
     if (quotes.length) {
+      quotes.reverse()
       remaining = Math.max(0, remaining - title.length - 64)
       recent.push({ id, date, title, quotes })
     }

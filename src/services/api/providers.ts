@@ -40,6 +40,71 @@ export type ProviderId = keyof typeof providers
 export type ModelSelection = { provider: ProviderId; model: string }
 export type AnthropicAuth = 'api-key' | 'bearer'
 export type ProviderProfile = { apiKey?: string; base?: string; models?: string[]; model?: string; anthropicAuth?: AnthropicAuth }
+export type SamplingSettings = {
+  temperature?: number
+  topP?: number
+  topK?: number
+}
+
+const clampRounded = (value: number, min: number, max: number, digits = 2) => {
+  const factor = 10 ** digits
+  return Math.round(Math.min(max, Math.max(min, value)) * factor) / factor
+}
+
+export const normalizeSampling = (raw: unknown): SamplingSettings => {
+  if (!raw || typeof raw !== 'object') {
+    return {}
+  }
+  const { temperature, topP, topK } = raw as Record<string, unknown>
+  const result: SamplingSettings = {}
+  if (typeof temperature === 'number' && Number.isFinite(temperature)) {
+    result.temperature = clampRounded(temperature, 0, 2, 2)
+  }
+  if (typeof topP === 'number' && Number.isFinite(topP)) {
+    result.topP = clampRounded(topP, 0.01, 1, 2)
+  }
+  if (typeof topK === 'number' && Number.isFinite(topK)) {
+    result.topK = Math.round(Math.min(500, Math.max(1, topK)))
+  }
+  return result
+}
+
+export const samplingRequestFields = (
+  selection: ModelSelection,
+  sampling?: SamplingSettings,
+): { temperature?: number; top_p?: number; top_k?: number } => {
+  if (!sampling) {
+    return {}
+  }
+  const { provider, model } = selection
+  if (provider === 'openai' && /^o\d/i.test(model)) {
+    return {}
+  }
+  const out: { temperature?: number; top_p?: number; top_k?: number } = {}
+  if (typeof sampling.temperature === 'number' && Number.isFinite(sampling.temperature)) {
+    const maxTemp = provider === 'claude' || provider === 'glm' || provider === 'kimi'
+      ? 1
+      : provider === 'qwen'
+        ? 1.99
+        : 2
+    out.temperature = clampRounded(sampling.temperature, 0, maxTemp, 2)
+  }
+  if (typeof sampling.topP === 'number' && Number.isFinite(sampling.topP)) {
+    // Official Claude 4.x rejects requests that specify both temperature and top_p.
+    if (!(provider === 'claude' && out.temperature !== undefined)) {
+      const maxTopP = provider === 'glm' ? 0.99 : 1
+      out.top_p = clampRounded(sampling.topP, 0.01, maxTopP, 2)
+    }
+  }
+  if (
+    typeof sampling.topK === 'number' &&
+    Number.isFinite(sampling.topK) &&
+    (provider === 'claude' || provider === 'custom-anthropic' || provider === 'custom')
+  ) {
+    out.top_k = Math.round(Math.min(500, Math.max(1, sampling.topK)))
+  }
+  return out
+}
 
 export const providerIds = Object.keys(providers) as ProviderId[]
 export const isProvider = (value: unknown): value is ProviderId =>

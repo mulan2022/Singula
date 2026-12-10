@@ -44,7 +44,6 @@ export const ChatFilesDialog = ({ folderId, sessionId, onAttach, onClose }: {
       if (cancelled) { return }
       const entries = new Map<string, Entry>()
       for (const message of session?.messages.slice().reverse() ?? []) {
-        if (message.role === 'assistant' && message.stopReason === 'refusal') { continue }
         for (const file of message.files ?? []) {
           if (!entries.has(file.id)) { entries.set(file.id, { file, role: message.role }) }
         }

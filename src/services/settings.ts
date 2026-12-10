@@ -5,7 +5,8 @@ import {
 } from './api/imageGeneration.js'
 import type { TtsVoice } from './api/speech.js'
 import {
-  defaultModel, isProvider, validProviderBase, type ModelSelection, type ProviderId, type ProviderProfile,
+  defaultModel, isProvider, normalizeSampling, validProviderBase,
+  type ModelSelection, type ProviderId, type ProviderProfile, type SamplingSettings,
 } from './api/providers.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 import {
@@ -29,6 +30,7 @@ type Settings = {
   imageProfiles: ImageProfiles
   selectedModel: ModelSelection
   providerProfiles: Partial<Record<ProviderId, ProviderProfile>>
+  sampling: SamplingSettings
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -44,6 +46,7 @@ const KEYS = {
   imageGeneration: 'chat-demo:image-generation',
   selectedModel: 'chat-demo:selected-model',
   providerProfiles: 'chat-demo:provider-profiles',
+  sampling: 'chat-demo:sampling',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -160,6 +163,14 @@ const readCompact = (folderId: string): CompactSettings => {
   }
 }
 
+const readSampling = (folderId: string): SamplingSettings => {
+  try {
+    return normalizeSampling(JSON.parse(readFolderValue(folderId, KEYS.sampling) ?? '{}'))
+  } catch {
+    return {}
+  }
+}
+
 const readImageProfile = (raw: unknown): ImageGenerationSettings | null => {
   if (!raw || typeof raw !== 'object') { return null }
   const { provider, model, apiKey, workspaceId = '', region } = raw as Record<string, unknown>
@@ -207,7 +218,7 @@ export const setImageGeneration = (settings: ImageGenerationSettings | null) => 
 }
 
 type FolderSettings = Pick<Settings,
-  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'providerProfiles' | 'thinking' | 'search' | 'compact'>
+  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'providerProfiles' | 'sampling' | 'thinking' | 'search' | 'compact'>
 
 export const readFolderSettings = (folderId: string): FolderSettings => {
   const selectedModel = readModel(folderId)
@@ -219,6 +230,7 @@ export const readFolderSettings = (folderId: string): FolderSettings => {
     ...readImageGeneration(folderId),
     selectedModel,
     providerProfiles,
+    sampling: readSampling(folderId),
     thinking: readFolderValue(folderId, KEYS.thinking) === 'true',
     search: readFolderValue(folderId, KEYS.search) === 'true',
     compact: readCompact(folderId),
@@ -293,6 +305,13 @@ export const setCompactSettings = (update: Partial<CompactSettings>) => {
   const compact = { ...useSettings.getState().compact, ...update }
   writeFolderValue(getActiveFolderId(), KEYS.compact, JSON.stringify(compact))
   useSettings.setState({ compact })
+}
+
+export const setSamplingSettings = (next: SamplingSettings) => {
+  const sampling = normalizeSampling(next)
+  const hasValue = sampling.temperature !== undefined || sampling.topP !== undefined || sampling.topK !== undefined
+  writeFolderValue(getActiveFolderId(), KEYS.sampling, hasValue ? JSON.stringify(sampling) : null)
+  useSettings.setState({ sampling })
 }
 
 export const setSiderCollapsed = (siderCollapsed: boolean) => {

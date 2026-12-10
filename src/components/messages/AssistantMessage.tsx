@@ -62,12 +62,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   const view = useReplyView(message, streaming)
   const panelEntry = useSearchPanel((state) => state.entry)
   const notice = streaming ? null : describeReply(message)
-  // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
   const refused = message.stopReason === 'refusal'
-  const answer = refused ? null : view.answer
+  // 即使上游中途截断（refusal），也始终保留并展示已下发的思考、工具调用、正文和附件。
+  const answer = view.answer
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
+  const canFavorite = Boolean(answer?.text) || (Boolean(responseText) && !refused)
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking && !message.toolActivities?.length
   const summaryEntry = `${message.id}-summary`
@@ -77,7 +78,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   return (
     <div className={styles.message} data-chat-message-id={message.id}>
       {message.manualEdit && !compact ? <div className={styles.manualEdit}>{t('replyManuallyEdited')}</div> : null}
-      {refused || compact ? null : (
+      {compact ? null : (
         <ReplyArea
           message={message}
           view={view}
@@ -85,7 +86,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           hasResponse={!!responseText}
         />
       )}
-      {!refused && !compact && message.toolActivities?.length ? (
+      {!compact && message.toolActivities?.length ? (
         <ToolActivityTray items={message.toolActivities} streaming={streaming} />
       ) : null}
       {answer ? (
@@ -98,7 +99,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           sources={view.sources}
         />
       ) : null}
-      {!refused && message.files?.length ? (
+      {message.files?.length ? (
         <div className={styles.artifacts}>
           {message.files.map((file) => (
             <MessageFile key={file.id} file={file} folderId={folderId} onRetry={null} generated />
@@ -153,7 +154,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           </span>
         </div>
       ) : null}
-      {!compact && !streaming && !refused && view.searchResults.length > 0 ? (
+      {!compact && !streaming && view.searchResults.length > 0 ? (
         <div
           className={clsx(styles.summary, panelEntry === summaryEntry && styles.summaryActive)}
           onClick={() => toggleSearchPanel(summaryEntry, view.searchResults)}
@@ -181,7 +182,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 onClick={() => setDraft(editableText)}
               />
             ) : null}
-            {responseText && !refused ? <IconButton
+            {canFavorite ? <IconButton
               icon={<IconStar16 filled={saved} />}
               tooltip={t(saved ? 'favoriteRemove' : 'favoriteAdd')}
               tooltipPlacement="bottom"
@@ -194,14 +195,14 @@ export const AssistantMessage = memo(function AssistantMessage({
                 }
               }}
             /> : null}
-            {responseText && !refused ? (
+            {responseText ? (
               <ReadAloudButton messageId={message.id} text={responseText} />
             ) : null}
             <IconButton
               icon={<IconRefreshOutline16 />}
               tooltip={t('regenerate')}
               tooltipPlacement="bottom"
-              disabled={busy || refused}
+              disabled={busy}
               onClick={() => {
                 stopReadAloud()
                 regenerateReply(sessionId, message.id)

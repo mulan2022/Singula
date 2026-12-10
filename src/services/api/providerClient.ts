@@ -1,7 +1,8 @@
 import { API_ORIGIN, ApiError, readMessagesStream, request } from './client.js'
 import { applyClaudeToolChanges, claudeToolChangesBeta, ephemeralCache, supportsClaudeToolChanges } from './claudeToolChanges.js'
 import {
-  providers, supportsProviderTools, usesAnthropicMessages, type AnthropicAuth, type ModelSelection, type ProviderId,
+  providers, samplingRequestFields, supportsProviderTools, usesAnthropicMessages,
+  type AnthropicAuth, type ModelSelection, type ProviderId, type SamplingSettings,
 } from './providers.js'
 import { cameraPhotoToolName } from './phoneBridge.js'
 import { providerTransport } from './providerTransport.js'
@@ -412,7 +413,7 @@ const providerRequest = (
   const includeUsage = stream && (provider === 'kimi' || provider === 'glm' || provider === 'qwen' ||
     provider === 'gemini' || provider === 'hunyuan' || provider === 'custom')
   const cacheKey = provider === 'grok' || provider === 'hunyuan' ? sessionId : undefined
-  const send = (withUsage: boolean) => request(
+  const send = (body: Record<string, unknown>, withUsage: boolean) => request(
     `${base}/${path}`,
     {
       method: 'POST',
@@ -423,7 +424,7 @@ const providerRequest = (
         Accept: stream ? 'text/event-stream' : 'application/json',
       },
       body: JSON.stringify({
-        ...payload,
+        ...body,
         ...(withUsage ? { stream_options: { include_usage: true } } : {}),
         ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
         model: modelId(provider, model), stream,
@@ -432,10 +433,32 @@ const providerRequest = (
     },
     providerTransport
   )
-  return send(includeUsage).catch((error: unknown) => {
-    if (provider === 'custom' && includeUsage && rejectsRequestField(error, 'stream_options')) {
+  return send(payload, includeUsage).catch((error: unknown) => {
+    let nextBody = payload
+    let nextUsage = includeUsage
+    let changed = false
+    if (provider === 'custom' && nextUsage && rejectsRequestField(error, 'stream_options')) {
+      nextUsage = false
+      changed = true
+    }
+    if ('top_k' in nextBody && rejectsRequestField(error, 'top_k')) {
+      nextBody = Object.fromEntries(Object.entries(nextBody).filter(([key]) => key !== 'top_k'))
+      changed = true
+    }
+    if (
+      'temperature' in nextBody &&
+      'top_p' in nextBody &&
+      error instanceof ApiError &&
+      (error.status === 400 || error.status === 422) &&
+      /temperature/i.test(error.message) &&
+      /top_p/i.test(error.message)
+    ) {
+      nextBody = Object.fromEntries(Object.entries(nextBody).filter(([key]) => key !== 'top_p'))
+      changed = true
+    }
+    if (changed) {
       signal.throwIfAborted()
-      return send(false)
+      return send(nextBody, nextUsage)
     }
     throw error
   })
@@ -447,6 +470,7 @@ type ProviderChatOptions = {
   execute?: RunClientTool
   anthropicAuth?: AnthropicAuth
   sessionId?: string
+  sampling?: SamplingSettings
   claudeBaseTools?: ClientTool[]
   onClaudeToolFallback?: () => void
 }
@@ -460,6 +484,7 @@ export async function* streamProviderMessage(
   client?: ProviderChatOptions,
 ): AsyncGenerator<MessageStreamEvent> {
   const { provider } = selection
+  const sampling = samplingRequestFields(selection, client?.sampling)
   const history = providerMessages(messages)
   if (usesAnthropicMessages(provider)) {
     const official = base === providers.claude.base
@@ -476,6 +501,7 @@ export async function* streamProviderMessage(
           tools: baseTools,
           cache_control: ephemeralCache,
           max_tokens: 8192,
+          ...sampling,
         }, true, signal, { anthropicBeta: claudeToolChangesBeta })
         yield* readMessagesStream(response, signal)
       }
@@ -499,6 +525,7 @@ export async function* streamProviderMessage(
       const payload = {
         messages: next,
         max_tokens: 8192,
+        ...sampling,
         ...(client?.instructions ? { system: client.instructions } : {}),
         ...(client?.tools.length && client.execute ? { tools: client.tools } : {}),
         ...(!allowTools ? { tool_choice: { type: 'none' } } : {}),
@@ -540,9 +567,12 @@ export async function* streamProviderMessage(
   }
   const compatible = compatibleHistory(history, provider)
   const instructedHistory = client?.instructions ? [{ role: 'system', content: client.instructions }, ...compatible] : compatible
-  const payload = provider === 'openai'
-    ? { input: compatible, store: false, ...(client?.instructions ? { instructions: client.instructions } : {}) }
-    : provider === 'grok' ? { input: instructedHistory, store: false } : { messages: instructedHistory }
+  const payload = {
+    ...(provider === 'openai'
+      ? { input: compatible, store: false, ...(client?.instructions ? { instructions: client.instructions } : {}) }
+      : provider === 'grok' ? { input: instructedHistory, store: false } : { messages: instructedHistory }),
+    ...sampling,
+  }
   const response = await providerRequest(selection, apiKey, base, payload, true, signal, client)
   yield* readCompatibleStream(response, signal)
 }
@@ -565,10 +595,13 @@ async function* streamCompatibleTools(
   base: string,
   history: ProviderMessage[],
   signal: AbortSignal,
-  { instructions, tools, execute, sessionId }: { instructions: string; tools: ClientTool[]; execute: RunClientTool; sessionId?: string },
+  { instructions, tools, execute, sessionId, sampling: rawSampling }: {
+    instructions: string; tools: ClientTool[]; execute: RunClientTool; sessionId?: string; sampling?: SamplingSettings
+  },
 ) {
   const grok = selection.provider === 'grok'
   const responses = usesResponses(selection.provider)
+  const sampling = samplingRequestFields(selection, rawSampling)
   const compatible = compatibleHistory(history, selection.provider)
   const conversation: unknown[] = selection.provider === 'openai'
     ? [...compatible] : [{ role: 'system', content: instructions }, ...compatible]
@@ -580,8 +613,8 @@ async function* streamCompatibleTools(
     const allowTools = step < 4
     const turn: CompatibleTurn = { text: '', reasoning: '', calls: new Map(), output: [], toolStop: false }
     const payload = responses
-      ? { input: conversation, ...(grok ? {} : { instructions }), store: false, include: ['reasoning.encrypted_content'] }
-      : { messages: conversation, ...(selection.provider === 'glm' ? { tool_stream: true } : {}) }
+      ? { input: conversation, ...(grok ? {} : { instructions }), store: false, include: ['reasoning.encrypted_content'], ...sampling }
+      : { messages: conversation, ...(selection.provider === 'glm' ? { tool_stream: true } : {}), ...sampling }
     const response = await providerRequest(selection, apiKey, base, {
       ...payload, tools: definitions, ...(!allowTools ? { tool_choice: 'none' } : {}),
     }, true, signal, { sessionId })

@@ -345,6 +345,20 @@ test('session_create_failed omits causes that may contain credentials', async (t
   assert.equal(JSON.stringify(error).includes(secret), false);
 });
 
+test('a Codex thread with an active writer reports that the session is in use', async (t) => {
+  const gateway = await startTestGateway(t, undefined, {
+    session: async () => {
+      throw Object.assign(new Error('Native writer details'), { name: 'SessionUnavailableError', reason: 'in_use' });
+    },
+  });
+  const client = await gateway.connect();
+  await client.hello();
+  client.send({ type: 'session/create', agent: 'codex', cwd: process.cwd(), resume: 'thread-1' });
+  assert.deepEqual(await client.next('error'), {
+    type: 'error', code: 'resume_in_use', message: 'Another Codex client is using this conversation.',
+  });
+});
+
 test('gateway/config updates sessionIdleMs including disabling auto-close with 0', async (t) => {
   const gateway = await startTestGateway(t);
   const client = await gateway.connect();

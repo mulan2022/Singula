@@ -13,16 +13,17 @@ async function temporaryDirectory(t, prefix) {
 
 test('config generates a persistent token and applies environment overrides', async (t) => {
   const cwd = await temporaryDirectory(t, 'config-test-');
-  const first = await loadConfig({ cwd, env: {} });
+  const first = await loadConfig({ cwd, homeDir: cwd, env: {} });
   assert.equal(first.host, '127.0.0.1');
   assert.equal(first.port, 8787);
   assert.ok(first.token.length >= 32);
 
-  const second = await loadConfig({ cwd, env: {} });
+  const second = await loadConfig({ cwd, homeDir: cwd, env: {} });
   assert.equal(second.token, first.token);
 
   const overridden = await loadConfig({
     cwd,
+    homeDir: cwd,
     env: {
       SINGULA_GATEWAY_TOKEN: 'environment-token',
       SINGULA_GATEWAY_HOST: '127.0.0.2',
@@ -42,7 +43,7 @@ test('config generates a persistent token and applies environment overrides', as
 test('config rejects an invalid port instead of listening unexpectedly', async (t) => {
   const cwd = await temporaryDirectory(t, 'config-test-');
   await assert.rejects(
-    loadConfig({ cwd, env: { SINGULA_GATEWAY_PORT: 'not-a-port' } }),
+    loadConfig({ cwd, homeDir: cwd, env: { SINGULA_GATEWAY_PORT: 'not-a-port' } }),
     /SINGULA_GATEWAY_PORT/,
   );
 });

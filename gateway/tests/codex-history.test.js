@@ -81,7 +81,7 @@ test('listThreads maps only the public session fields and defaults to 100', asyn
   assert.deepEqual(calls, [{ method: 'thread/list', params: { limit: 100 } }]);
 });
 
-test('readThread resumes with turns and maps text messages in order', async () => {
+test('readThread loads text messages in order without resuming the thread', async () => {
   const calls = [];
   const history = new CodexHistory({
     runner: async (method, params) => {
@@ -121,8 +121,8 @@ test('readThread resumes with turns and maps text messages in order', async () =
     { role: 'assistant', text: 'Second answer' },
   ]);
   assert.deepEqual(calls, [{
-    method: 'thread/resume',
-    params: { threadId: 'thread-1', excludeTurns: false },
+    method: 'thread/read',
+    params: { threadId: 'thread-1', includeTurns: true },
   }]);
 });
 

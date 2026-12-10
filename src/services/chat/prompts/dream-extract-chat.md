@@ -16,10 +16,12 @@ You receive one JSON object.
 | `date` | Conversation start date (`YYYY-MM-DD`) |
 | `previousDigest` | Prior summary, empty on the first batch for this chat |
 | `turns[]` | Incremental turns that have yet to be processed |
+| `existingEntities[]` | Optional catalog of existing entity `name` + `aliases` in the vault |
+| `existingObservations[]` | Optional catalog of existing observations (`text`, `weight`, `dormant`) |
 
 Each turn includes `source`, the exact evidence ID to copy into output, and `date`, the turn date. `text` is the user's original message. Long messages may keep only the beginning and end, separated by `[TL;DR]`. Optional `assistantText` helps interpret context. It is never evidence of a fact about the user.
 
-Use `previousDigest` for earlier context. The input contains no other chats or existing vault contents.
+Use `previousDigest` for earlier context. Use `existingEntities` to reuse exact canonical entity names instead of inventing duplicate names, and use `existingObservations` to notice when new behavior corroborates or refines an existing observation.
 
 ## What to remember
 

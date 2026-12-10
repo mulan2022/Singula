@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_BUFFERED_STDOUT = 16 * 1024 * 1024;
@@ -202,6 +204,13 @@ export async function runAntigravityAcp(method, params, {
 
 export function normalizeAntigravityCwd(rawCwd, platform = process.platform) {
   if (typeof rawCwd !== 'string' || rawCwd === '') return '';
+  if (rawCwd.startsWith('file://')) {
+    try {
+      return fileURLToPath(rawCwd, { windows: platform === 'win32' });
+    } catch {
+      return '';
+    }
+  }
   let decoded = rawCwd;
   if (decoded.includes('%')) {
     try {
@@ -219,6 +228,43 @@ export function normalizeAntigravityCwd(rawCwd, platform = process.platform) {
   return decoded;
 }
 
+function antigravityDataDir(env, homeDir) {
+  return path.join(env.GEMINI_HOME?.trim() || path.join(homeDir, '.gemini'), 'antigravity');
+}
+
+function readNativeSessions(dataDir, limit) {
+  const index = path.join(dataDir, 'conversation_summaries.db');
+  if (!existsSync(index)) return [];
+  let db;
+  try {
+    db = new DatabaseSync(index, { readOnly: true });
+    return db.prepare(`
+      SELECT conversation_id, title, preview, workspace_uris, last_modified_time
+      FROM conversation_summaries
+      WHERE step_count > 0 AND nesting_depth = 0
+      ORDER BY last_modified_time DESC
+      LIMIT ?
+    `).all(limit).map((row) => {
+      let cwd = '';
+      try {
+        const workspaces = JSON.parse(row.workspace_uris);
+        if (Array.isArray(workspaces)) cwd = workspaces.find((uri) => typeof uri === 'string') ?? '';
+      } catch {
+        // A malformed workspace does not prevent the conversation from appearing.
+      }
+      return {
+        sessionId: row.conversation_id, title: row.title || row.preview,
+        cwd, updatedAt: row.last_modified_time,
+      };
+    });
+  } catch {
+    // Older installs and temporarily unavailable indexes can still use ACP.
+    return [];
+  } finally {
+    db?.close();
+  }
+}
+
 function extractUserRequestText(content) {
   const match = content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
   if (match) return match[1].trim();
@@ -227,8 +273,7 @@ function extractUserRequestText(content) {
 
 export async function readNativeAntigravityTranscript(sessionId, { env = process.env, homeDir = os.homedir() } = {}) {
   if (typeof sessionId !== 'string' || !SAFE_SESSION_ID.test(sessionId)) return null;
-  const geminiHome = env.GEMINI_HOME?.trim() || path.join(homeDir, '.gemini');
-  const transcriptPath = path.join(geminiHome, 'antigravity', 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+  const transcriptPath = path.join(antigravityDataDir(env, homeDir), 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
 
   let info;
   try {
@@ -323,9 +368,14 @@ export class AntigravityHistory {
   }
 
   async listThreads(limit = 100) {
-    const result = await this.#runner('session/list', {});
-    if (!Array.isArray(result?.sessions)) throw new Error('Antigravity returned an invalid session list.');
-    const sessions = result.sessions.slice(0, limit).map((session) => mapSession(session, this.#platform));
+    if (limit <= 0) return [];
+    let rows = readNativeSessions(antigravityDataDir(this.#env, this.#homeDir), limit);
+    if (rows.length === 0) {
+      const result = await this.#runner('session/list', {}, { env: this.#env, platform: this.#platform });
+      if (!Array.isArray(result?.sessions)) throw new Error('Antigravity returned an invalid session list.');
+      rows = result.sessions.slice(0, limit);
+    }
+    const sessions = rows.map((session) => mapSession(session, this.#platform));
     for (const session of sessions) {
       if (typeof session.cwd === 'string' && session.cwd !== '') this.#sessionCwds.set(session.id, session.cwd);
     }
@@ -346,6 +396,8 @@ export class AntigravityHistory {
       cwd: this.#sessionCwds.get(nativeSessionId) ?? this.#cwd,
       mcpServers: [],
     }, {
+      env: this.#env,
+      platform: this.#platform,
       onNotification: (notification) => {
         if (notification.method === 'session/update') updates.push(notification.params?.update);
       },

@@ -4,11 +4,10 @@ import { readMemory } from './memory.js'
 import { useChatStore } from './store.js'
 
 export const runDreamForCurrentHistory = (apiKey: string, allow = () => true, options: DreamOptions = {}) => {
-  const { activeFolderId, sessions } = useChatStore.getState()
+  const { activeFolderId } = useChatStore.getState()
   return runDream(activeFolderId, apiKey, () => {
     const current = useChatStore.getState()
-    return current.activeFolderId === activeFolderId && !current.importingHistory &&
-      current.sessions === sessions && allow()
+    return current.activeFolderId === activeFolderId && !current.importingHistory && allow()
   }, options)
 }
 

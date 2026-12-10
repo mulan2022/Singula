@@ -45,7 +45,7 @@ import { WorkspacePdfViewer } from './WorkspacePdfViewer.js'
 import styles from './GatewayPanel.module.css'
 
 type PanelPhase = 'loading' | 'selection' | 'historyLoading' | 'history' | 'creating' |
-  'backfilling' | 'historyError' | 'chat' | 'disposing'
+  'backfilling' | 'historyError' | 'resumeError' | 'chat' | 'disposing'
 type HistoryOperation = 'list' | 'create' | 'history'
 type WorkspaceOperation = { kind: 'list' | 'read' | 'write'; path: string; directory?: string }
 type GitOperation = { kind: 'status' } | { kind: 'diff'; path: string }
@@ -493,6 +493,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const enabledModels = selectedAgent?.models.filter((item) => !item.disabled) ?? []
   const projectGroups = groupHistory(sessions)
   const projectDirectories = projectGroups.map((group) => group.cwd).filter(Boolean)
+  const resumeStatus = entries.length ? 'gatewayHistoryReadOnly' : 'gatewayResumeFailed'
 
   const filterTerm = historyFilter.trim().toLowerCase()
   const filteredGroups = filterTerm
@@ -724,9 +725,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         })
       } catch (cause) {
         historyOperation.current = null
-        resumeRef.current = ''
         setError(nativeError(cause))
-        setPhase('historyError')
+        setNotice('')
+        setPhase('resumeError')
       }
       return
     }
@@ -820,10 +821,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       const operation = historyOperation.current
       historyOperation.current = null
-      setError(message.message)
+      setError(message.code === 'resume_in_use' ? tRef.current('gatewayResumeInUse') : message.message)
+      setNotice('')
       setRunning(false)
       setAborting(false)
-      if (operation === 'list' || operation === 'create') {
+      if (operation === 'create' && resumeRef.current) {
+        setPhase('resumeError')
+      } else if (operation === 'list' || operation === 'create') {
         resumeRef.current = ''
         setPhase('history')
       } else if (operation === 'history') {
@@ -1154,6 +1158,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
 
   const showHistory = () => {
     if (!agentId) { return }
+    resumeRef.current = ''
     historyOperation.current = 'list'
     historyAgent.current = agentId
     setHistoryFilter('')
@@ -1277,6 +1282,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     resumeTitleRef.current = session.name || session.preview || ''
     resumeConfig.current = { agent: targetAgent, cwd: session.cwd, model: nextModel }
     historyOperation.current = 'history'
+    setEntries([])
     setCwd(session.cwd)
     setChatView('conversation')
     setPhase('backfilling')
@@ -1292,14 +1298,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     }
   }
 
-  const resumeWithoutHistory = () => {
+  const retryResume = (ignoreHistory: boolean) => {
     const nativeSessionId = resumeRef.current
     if (!nativeSessionId) { return }
     const options = resumeConfig.current
     historyOperation.current = 'create'
     activeAssistant.current = ''
     activeMessage.current = ''
-    setEntries([])
+    if (ignoreHistory) { setEntries([]) }
     setError('')
     setNotice(t('gatewayCreating'))
     setPhase('creating')
@@ -1311,7 +1317,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     } catch (cause) {
       historyOperation.current = null
       setError(nativeError(cause))
-      setPhase('historyError')
+      setNotice('')
+      setPhase('resumeError')
     }
   }
 
@@ -1948,7 +1955,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     )
   }
 
-  if (phase === 'chat' || phase === 'backfilling' || phase === 'historyError' || phase === 'disposing') {
+  if (phase === 'chat' || phase === 'backfilling' || phase === 'historyError' || phase === 'resumeError' || phase === 'disposing') {
     const currentProject = projectName(cwd)
     return (
       <div className={styles.panel}>
@@ -1979,7 +1986,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               ) : null}
             </div>
             <span className={styles.statusSubtitle}>
-              {running ? t('gatewayRunning') : notice || t('gatewayReady')}
+              {running ? t('gatewayRunning') : phase === 'resumeError' ? t(resumeStatus) : notice || t('gatewayReady')}
             </span>
           </div>
           <div className={styles.controls}>
@@ -1994,11 +2001,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           </div>
         </div>
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
-        {phase === 'historyError' && resumeRef.current ? (
+        {(phase === 'historyError' || phase === 'resumeError') && resumeRef.current ? (
           <div className={styles.historyRecovery}>
-            <Button variant="outlined" size="s" onClick={resumeWithoutHistory}>
-              {t('gatewayIgnoreHistoryResume')}
+            <Button variant="outlined" size="s" onClick={() => retryResume(phase === 'historyError')}>
+              {t(phase === 'historyError' ? 'gatewayIgnoreHistoryResume' : 'gatewayRetryResume')}
             </Button>
+            <Button variant="outlined" size="s" onClick={showHistory}>{t('gatewayBackToHistory')}</Button>
           </div>
         ) : null}
         {chatView === 'changes' ? (
@@ -2342,6 +2350,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             <h3>{t('gatewayHistory')}</h3>
             {agentId ? <span className={styles.agentBadge}>{harnessLabel(agentId)}</span> : null}
           </div>
+          {agentId === 'codex' && sessions.length > 0 ? <p className={styles.notice}>{t('gatewayCodexHistoryHint')}</p> : null}
           {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
           {error ? <p className={styles.error} role="alert">{error}</p> : null}
           {enabledModels.length > 0 ? (

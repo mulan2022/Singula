@@ -34,7 +34,11 @@ declare const styles: {
   readonly saveStatus: string
   readonly itemList: string
   readonly obsCard: string
+  readonly obsDormant: string
   readonly obsTop: string
+  readonly obsBadges: string
+  readonly weightBadge: string
+  readonly dormantBadge: string
   readonly obsText: string
   readonly confBadge: string
   readonly confConfirmed: string

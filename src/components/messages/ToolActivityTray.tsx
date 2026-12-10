@@ -19,6 +19,8 @@ const TOOL_META: Record<string, ToolDisplayMeta> = {
   mem_search: { category: 'memoryRead', activeKey: 'toolActiveMemSearch', doneKey: 'toolDoneMemSearch' },
   mem_fetch: { category: 'memoryRead', activeKey: 'toolActiveMemFetch', doneKey: 'toolDoneMemFetch' },
   mem_entity: { category: 'memoryRead', activeKey: 'toolActiveMemEntity', doneKey: 'toolDoneMemEntity' },
+  mem_entity_upsert: { category: 'memoryWrite', activeKey: 'toolActiveMemEntityUpsert', doneKey: 'toolDoneMemEntityUpsert' },
+  mem_section: { category: 'memoryWrite', activeKey: 'toolActiveMemSection', doneKey: 'toolDoneMemSection' },
   mem_remember: { category: 'memoryWrite', activeKey: 'toolActiveMemRemember', doneKey: 'toolDoneMemRemember' },
   mem_forget: { category: 'memoryWrite', activeKey: 'toolActiveMemForget', doneKey: 'toolDoneMemForget' },
   mem_observe: { category: 'memoryWrite', activeKey: 'toolActiveMemObserve', doneKey: 'toolDoneMemObserve' },

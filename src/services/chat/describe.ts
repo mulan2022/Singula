@@ -15,6 +15,14 @@ const getTemplateText = (reply: AssistantMessage) =>
     .map((block) => (block.type === 'text' && block.isTemplate ? block.text : ''))
     .join('')
 
+const hasPreservedContent = (reply: AssistantMessage) =>
+  Boolean(reply.files?.length) ||
+  reply.blocks.some(
+    (block) =>
+      (block.type === 'text' && !block.isTemplate && block.text.trim() !== '') ||
+      (block.type === 'thinking' && block.thinking.trim() !== '')
+  )
+
 /** 回复出错或未正常结束时展示的提示 */
 export const describeReply = (reply: AssistantMessage): Notice | null => {
   if (reply.status === 'error' && reply.error) {
@@ -52,7 +60,10 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     return { text: template }
   }
   if (reply.stopReason === 'refusal') {
-    // 导入的拒绝回复优先展示归档中的模板，普通正文仍不可展示。
+    // 已有思考/正文/生成附件时保留已输出内容，仅在下方提示被上游截断；完全无内容时才展示兜底提示。
+    if (hasPreservedContent(reply)) {
+      return { text: translate('replyRefusedTruncated') }
+    }
     return { text: template || translate('replyRefused'), presentation: 'response' }
   }
   if (template) {

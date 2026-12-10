@@ -1,11 +1,12 @@
-import { streamMessage } from '../api/client.js'
+import { ApiError, streamMessage } from '../api/client.js'
+import { isRetryableApiError } from '../api/errors.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import { providers } from '../api/providers.js'
 import { getProviderKey, readFolderSettings } from '../settings.js'
 import { getVisibleMessages, normalizeSession } from './branches.js'
 import { loadDiaries, loadSession, loadSessionSummaries, reportStorageError, saveDiary } from './db.js'
 import { DIARY_STORAGE_KEY, readFolderValue, writeFolderValue } from './folderStorage.js'
-import { diaryDay } from './diaryTypes.js'
+import { diaryDate, diaryDay } from './diaryTypes.js'
 import { getEditableReplyText } from './reply.js'
 import { initChat, useChatStore } from './store.js'
 import type { AssistantMessage, Session } from './types.js'
@@ -94,10 +95,12 @@ const diarySource = (session: Session, start: number, end: number) => {
   return latest ? { latest, turns: turns.reverse() } : null
 }
 
-const writeDiary = async (session: Session, start: number, end: number, enabledAt: number, signal: AbortSignal) => {
+const writeDiary = async (
+  session: Session, start: number, end: number, enabledAt: number | null, signal: AbortSignal
+): Promise<boolean> => {
   const source = diarySource(session, start, end)
   if (!source) {
-    return
+    return false
   }
   const settings = readFolderSettings(session.folderId)
   const { latest, turns } = source
@@ -107,42 +110,59 @@ const writeDiary = async (session: Session, start: number, end: number, enabledA
   const profile = settings.providerProfiles[model.provider]
   const base = profile?.base ?? providers[model.provider].base
   if (!key || !base) {
-    return
+    return false
   }
   const day = diaryDay(new Date(start))
   const messages = [{ role: 'user' as const, content: JSON.stringify({ day, turns }) }]
-  const stream = model.provider === 'deepseek'
+  const request = () => model.provider === 'deepseek'
     ? streamMessage(key, {
-        model: model.model, max_tokens: 700, system: diaryPrompt, messages,
+        model: model.model, max_tokens: 900, system: diaryPrompt, messages,
         thinking: { type: 'disabled' }, tools: [],
       }, signal)
     : streamProviderMessage(model, key, base, messages, signal, {
         instructions: diaryPrompt, tools: [], anthropicAuth: profile?.anthropicAuth,
       })
-  let text = ''
-  let finished = false
-  for await (const event of stream) {
-    if (event.type === 'content_block_start' && event.content_block.type === 'text') {
-      text += event.content_block.text
-    } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-      text += event.delta.text
-    } else if (event.type === 'message_delta' && event.delta.stop_reason === 'refusal') {
-      return
-    } else if (event.type === 'message_stop') {
-      finished = true
+  const readDiary = async (): Promise<string | undefined> => {
+    let text = ''
+    for await (const event of request()) {
+      if (event.type === 'content_block_start' && event.content_block.type === 'text') {
+        text += event.content_block.text
+      } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+        text += event.delta.text
+      } else if (event.type === 'message_delta' && event.delta.stop_reason === 'refusal') {
+        return
+      } else if (event.type === 'message_stop') {
+        return text.trim().slice(0, 4_000).trimEnd() || undefined
+      }
+      if (text.length >= 4_000) {
+        return text.trim().slice(0, 4_000).trimEnd() || undefined
+      }
     }
-    if (text.length > 4_000) {
-      return
-    }
+    return text.trim().slice(0, 4_000).trimEnd() || undefined
   }
+  const canWrite = () =>
+    (enabledAt === null || diaryEnabledAt(session.folderId) === enabledAt) &&
+    !useChatStore.getState().importingHistory
+  const text = await readDiary().catch(async (error: unknown) => {
+    signal.throwIfAborted()
+    if (!(error instanceof ApiError) || (error.kind !== 'interrupted' && !isRetryableApiError(error))) {
+      throw error
+    }
+    // Retry the same request once within the existing per-session deadline.
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 2_000))
+    signal.throwIfAborted()
+    return canWrite() ? readDiary() : undefined
+  })
   signal.throwIfAborted()
-  if (finished && text.trim() && diaryEnabledAt(session.folderId) === enabledAt && !useChatStore.getState().importingHistory &&
+  if (text && canWrite() &&
       await saveDiary({
         folderId: session.folderId, sessionId: session.id, title: session.title,
-        day, anchorMessageId: latest.id, model, text: text.trim(), createdAt: Date.now(),
+        day, anchorMessageId: latest.id, model, text, createdAt: Date.now(),
       })) {
     window.dispatchEvent(new Event(diaryChangedEvent))
+    return true
   }
+  return false
 }
 
 let writing = false
@@ -161,7 +181,7 @@ export const runDiaryWake = async (dueAt: number, signal: AbortSignal) => {
   const day = diaryDay(start)
   const run = async () => {
     writing = true
-    const deadline = Date.now() + 110_000
+    const deadline = Date.now() + 155_000
     let deferred = false
     try {
       for (const { id: folderId } of useChatStore.getState().folders) {
@@ -192,12 +212,13 @@ export const runDiaryWake = async (dueAt: number, signal: AbortSignal) => {
             const controller = new AbortController()
             const abort = () => controller.abort()
             signal.addEventListener('abort', abort, { once: true })
-            const timer = window.setTimeout(abort, 50_000)
+            const timer = window.setTimeout(abort, 90_000)
             try {
               signal.throwIfAborted()
               await writeDiary(session, +start, +end, enabledAt, controller.signal)
             } catch (error) {
               signal.throwIfAborted()
+              deferred = true
               reportStorageError('write diary')(error)
             } finally {
               window.clearTimeout(timer)
@@ -213,6 +234,55 @@ export const runDiaryWake = async (dueAt: number, signal: AbortSignal) => {
   }
   return navigator.locks
     ? navigator.locks.request('singula-diary', { ifAvailable: true }, (lock) => lock ? run() : busy)
+    : run()
+}
+
+export const writeDiaryForDay = async (
+  folderId: string, day: string
+): Promise<'written' | 'empty' | 'busy' | 'failed'> => {
+  await initChat()
+  if (!useChatStore.getState().ready || writing || useChatStore.getState().importingHistory || !navigator.onLine) {
+    return 'busy'
+  }
+  const start = diaryDate(day)
+  start.setHours(0, 0, 0, 0)
+  const end = new Date(start)
+  end.setDate(end.getDate() + 1)
+  const run = async (): Promise<'written' | 'empty' | 'busy' | 'failed'> => {
+    writing = true
+    let count = 0
+    let failed = false
+    try {
+      const [sessions, diaries] = await Promise.all([loadSessionSummaries(folderId), loadDiaries(folderId)])
+      const written = new Set(diaries.filter((entry) => entry.day === day).map((entry) => entry.sessionId))
+      for (const { id, updatedAt, createdAt } of sessions) {
+        if (written.has(id) || updatedAt < +start || createdAt >= +end) {
+          continue
+        }
+        const session = await loadSession(folderId, id)
+        if (!session) {
+          continue
+        }
+        const controller = new AbortController()
+        const timer = window.setTimeout(() => controller.abort(), 90_000)
+        try {
+          if (await writeDiary(session, +start, +end, null, controller.signal)) {
+            count += 1
+          }
+        } catch (error) {
+          failed = true
+          reportStorageError('write diary')(error)
+        } finally {
+          window.clearTimeout(timer)
+        }
+      }
+      return count > 0 ? 'written' : failed ? 'failed' : 'empty'
+    } finally {
+      writing = false
+    }
+  }
+  return navigator.locks
+    ? navigator.locks.request('singula-diary', { ifAvailable: true }, (lock) => lock ? run() : 'busy')
     : run()
 }
 
@@ -242,9 +312,11 @@ export const bindDiarySchedule = () => {
       if (enabled !== nativeEnabled && bridge.configureDiary(enabled)) {
         nativeEnabled = enabled
       }
-      if (nativeEnabled === enabled) {
-        return
-      }
+    }
+    // Always allow foreground catch-up on Android too: if the 00:15 background wake was killed
+    // by Doze/battery optimization or lacked network, opening the app catches up missed entries.
+    if (bridge?.isHeadless()) {
+      return
     }
     const due = previousDiaryWake()
     if (browserWriting || due === lastBrowserWake || !enabledAt.some((at) => at <= due) ||

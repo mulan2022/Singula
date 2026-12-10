@@ -173,7 +173,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
   const hasTemplate = blocks.some((block) => block.type === 'text' && block.isTemplate)
   if (
     (message.status === 'error' && message.error) ||
-    (!hasTemplate && message.stopReason === 'refusal')
+    (!hasTemplate && message.stopReason === 'refusal' && fragments.length === 0)
   ) {
     const notice = describeReply(message)
     if (notice) {

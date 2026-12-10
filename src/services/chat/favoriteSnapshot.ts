@@ -10,7 +10,7 @@ export const createFavoriteSnapshot = (source: Session, messageId: string, liked
   const byId = new Map(session.messages.map(message => [message.id, message]))
   const target = byId.get(messageId)
   if (target?.role !== 'assistant' || target.status === 'pending' || target.status === 'streaming' ||
-      target.stopReason === 'refusal' || !likedText.trim()) {
+      !likedText.trim()) {
     throw new Error('Reply is not ready to favorite')
   }
   const path: Message[] = []

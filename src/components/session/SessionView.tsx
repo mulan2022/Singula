@@ -19,9 +19,13 @@ import styles from './SessionView.module.css'
 const ConversationUsage = ({ session, streaming }: { session: Session; streaming: boolean }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
-  const lastReply = getVisibleMessages(session).findLast((message) =>
+  const visible = getVisibleMessages(session)
+  const lastReply = visible.findLast((message) =>
     message.role === 'assistant' && !message.manualEdit)
+  const contextReply = visible.findLast((message) =>
+    message.role === 'assistant' && !message.manualEdit && Boolean(message.usage))
   const latest = lastReply?.role === 'assistant' ? lastReply.usage : undefined
+  const contextUsage = contextReply?.role === 'assistant' ? contextReply.usage : undefined
   let total: MessageUsage | undefined
   let missing = false
   for (const message of session.messages) {
@@ -44,13 +48,14 @@ const ConversationUsage = ({ session, streaming }: { session: Session; streaming
   return (
     <details className={styles.tokenUsage}>
       <summary>
-        {t('tokenConversation', { count: total ? format(totalTokens(total)) : '—' })}
+        {t('tokenContext', { count: contextUsage ? format(totalTokens(contextUsage)) : '—' })}
       </summary>
       <div className={styles.tokenDetails}>
         <div>{t('tokenLatest', {
           count: streaming ? t('tokenWaiting') : latest ? format(totalTokens(latest)) : '—',
         })}</div>
         {!streaming && latest ? <div>{breakdown(latest)}</div> : null}
+        <div>{t('tokenConversation', { count: total ? format(totalTokens(total)) : '—' })}</div>
         {total ? <div>{t('tokenTotalDetails', { breakdown: breakdown(total) })}</div> : null}
         {missing ? <div>{t('tokenMissing')}</div> : null}
         <div>{t('tokenScope')}</div>

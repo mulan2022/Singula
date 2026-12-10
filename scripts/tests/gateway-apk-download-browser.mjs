@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { extname, join, resolve, sep } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createPairingOffer, loadRelayIdentity, RelayHost } from '../../gateway/src/relay.js'
-import { routeTestRelay, startTestGateway, TEST_TOKEN } from '../../gateway/tests/helpers.js'
+import { routeTestRelay, scriptedRuntime, startTestGateway, TEST_TOKEN } from '../../gateway/tests/helpers.js'
 
 const { WebSocketServer } = createRequire(new URL('../../gateway/package.json', import.meta.url))('ws')
 const dist = resolve(process.argv[2] || 'dist')
@@ -22,10 +22,23 @@ const cleanup = []
 const quotaReads = []
 let claudeSubscription = true
 const quotaReset = Date.parse('2026-12-10T15:00:00Z')
+const codexRuntime = scriptedRuntime({ id: 'codex', turn: ({ say }) => say(`安装包 [下载 APK](<${name}>)`) })
+const codexHistory = {
+  listThreads: async () => [{ id: 'busy-codex', name: '占用中的 Codex 会话', cwd: fixture, updatedAt: 1796300000 }],
+  readThread: async () => [{ role: 'assistant', text: '占用期间依然能看历史正文' }],
+}
+let resumeAttempts = 0
 const { gateway } = await startTestGateway({ after: (callback) => cleanup.push(callback) },
   ({ say }) => say(`安装包 [下载 APK](<${name}>)`), {
+    session(installation, options) {
+      if (options.resume === 'busy-codex') {
+        resumeAttempts++
+        throw Object.assign(new Error('Native writer details'), { name: 'SessionUnavailableError', reason: 'in_use' })
+      }
+      return codexRuntime.session(installation, options)
+    },
     histories: Object.fromEntries(['codex', 'kimi', 'claude', 'antigravity', 'dsh'].map((agent) =>
-      [agent, { listThreads: async () => [] }])),
+      [agent, agent === 'codex' ? codexHistory : { listThreads: async () => [] }])),
     readQuotas: async (agent) => {
       quotaReads.push(agent)
       if (agent === 'claude' && !claudeSubscription) {
@@ -188,6 +201,20 @@ try {
     assert.deepEqual(quotaReads, ['claude', 'claude', 'kimi', 'antigravity'])
     await clickText('关闭')
     await setValue('#gateway-agent', 'codex')
+    await clickSelector('[data-testid="gateway-history-tab"]')
+    await waitFor(() => evaluate(`document.body.innerText.includes('同一个 Gateway 已打开的会话可以直接切回。')`), 'the Codex history hint')
+    await clickSelector('[data-testid="gateway-history-busy-codex"]')
+    await waitFor(() => evaluate(`document.body.innerText.includes('另一端的 Codex 正在使用这条会话。')`), 'the active Codex writer error')
+    assert.match(await evaluate('document.body.innerText'), /占用期间依然能看历史正文/u)
+    assert.match(await evaluate('document.body.innerText'), /只读历史/u)
+    assert.doesNotMatch(await evaluate('document.body.innerText'), /正在创建会话/u)
+    assert.equal(await evaluate('document.querySelector("#gateway-prompt").disabled'), true)
+    await clickText('重试恢复')
+    await waitFor(() => resumeAttempts === 2, 'retrying the original Codex session')
+    await clickText('返回历史')
+    await waitFor(() => evaluate('!!document.querySelector("[data-testid=gateway-history-busy-codex]:not([disabled])")'), 'returning to history')
+    await clickSelector('[data-testid="gateway-new-tab"]')
+    console.log('PASS the locked Codex session preserves readable history and offers retry and back navigation')
     await setValue('#gateway-cwd', fixture)
     await clickText('加载')
     await clickSelector('#gateway-prompt')
@@ -197,6 +224,7 @@ try {
     await clickText('关闭')
     console.log('PASS current harness loads first and each switch requests only that harness via the encrypted Relay')
     await clickText('打开边栏')
+    await waitFor(() => evaluate(`document.body.innerText.includes('同一个 Gateway 已打开的会话可以直接切回。')`), 'the Codex sidebar hint')
     await clickText('项目文件')
     await clickSelector(`[data-testid="workspace-entry-${name}"]`)
     await clickSelector('[data-testid="workspace-download"]')

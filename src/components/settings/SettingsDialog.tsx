@@ -274,6 +274,7 @@ const SettingsContent = () => {
               <ApiKeyField editor={apiKeyEditor} />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="replace" />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="append" />
+              <ImportKimiVault disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
                 label={t('deleteAllSessions')}
@@ -743,6 +744,67 @@ const ImportHistory = ({
               event.target.value = ''
               if (file) {
                 historyImport.select(file, mode)
+              }
+            }}
+          />
+        </>
+      }
+    />
+  )
+}
+
+/** 导入 Kimi 记忆库 ZIP 并合并到当前文件夹记忆 */
+const ImportKimiVault = ({ disabled }: { disabled: boolean }) => {
+  const t = useTranslate()
+  const folderId = useChatStore((state) => state.activeFolderId)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<Status>(null)
+
+  const importFile = async (file: File) => {
+    setBusy(true)
+    setStatus({ key: 'memoryKimiImportLoading' })
+    try {
+      const { importKimiVault } = await import('../../services/chat/importKimiVault.js')
+      const counts = await importKimiVault(file, folderId)
+      setStatus(Object.values(counts).some(Boolean)
+        ? { key: 'memoryKimiImportDone', params: counts }
+        : { key: 'memoryKimiImportNoNew' })
+    } catch (error) {
+      setStatus({ key: error instanceof BackupError ? error.key : 'memorySaveFailed', error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <SettingCell
+      label={t('memoryKimiImport')}
+      description={t('memoryKimiImportDescription')}
+      status={status}
+      action={
+        <>
+          <Button
+            variant="outlined"
+            size="m"
+            className={clsx(styles.cellButton, styles.uploadButton)}
+            disabled={disabled || busy}
+            onClick={() => inputRef.current?.click()}
+          >
+            <IconUploadOutline14 />
+            {t('upload')}
+          </Button>
+          <input
+            ref={inputRef}
+            type="file"
+            data-testid="kimi-vault-file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file && !busy) {
+                void importFile(file)
               }
             }}
           />

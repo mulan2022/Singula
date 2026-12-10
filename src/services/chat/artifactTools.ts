@@ -44,7 +44,6 @@ export const chatImageReferences = (history: Message[], question?: UserMessage) 
   const seen = new Set<string>()
   const messages = question ? [...history, question] : history.slice()
   for (const message of messages.reverse()) {
-    if (message.role === 'assistant' && message.stopReason === 'refusal') { continue }
     for (const file of message.files ?? []) {
       if (!file.isImage || seen.has(file.id)) { continue }
       seen.add(file.id)

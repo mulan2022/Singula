@@ -262,8 +262,8 @@ public final class HeartbeatJob extends JobService {
         if (revision == null || !matches(context, folderId, revision, dueAt)
                 || (current != null && current.folderId.equals(folderId))) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (Build.VERSION.SDK_INT >= 31 && HeartbeatClockReceiver.canScheduleExact(context)
-                && submitJob(context, folderId, revision, dueAt, 0, true)) return;
+        // Once the alarm arrives, either kind of alarm can hand off to an expedited job.
+        if (Build.VERSION.SDK_INT >= 31 && submitJob(context, folderId, revision, dueAt, 0, true)) return;
         if (scheduler.getPendingJob(jobId(folderId)) == null) {
             submitJob(context, folderId, revision, dueAt, 0, false);
         }

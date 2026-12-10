@@ -244,13 +244,9 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
       compact: { summary: message.local_compact.summary, createdAt: time(message.local_compact.created_at) },
     } : {}),
     ...(message.local_edited ? { manualEdit: true } : {}),
-    // 拒绝回复丢弃模型正文和思考，保留模板提示与工具步骤。
+    // 保留已输出的正文与思考，不再因 CONTENT_FILTER 在导入时抹除内容。
     ...(refused ? { stopReason: 'refusal' as const } : {}),
-    blocks: refused
-      ? blocks.filter(
-          (block) => block.type !== 'thinking' && (block.type !== 'text' || block.isTemplate)
-        )
-      : blocks,
+    blocks,
   }
 }
 

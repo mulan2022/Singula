@@ -203,6 +203,9 @@ export type ClaudeToolContext = { instructions: string; tools: ClientTool[] }
 export type CreateMessageRequest = {
   model: ChatModel
   max_tokens?: number
+  temperature?: number
+  top_p?: number
+  top_k?: number
   system: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }

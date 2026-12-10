@@ -17,6 +17,7 @@ import {
   setApiKey,
   setImageGeneration,
   setProviderProfile,
+  setSamplingSettings,
   setSelectedModel,
   useSettings,
 } from '../../services/settings.js'
@@ -46,7 +47,169 @@ export const ModelSettings = () => {
       </label>
       <ProviderSettings key={`${folderId}:${provider}`} provider={provider} />
       <p>{t('modelSharingNotice')}</p>
+      <SamplingSettingsSection key={`sampling:${folderId}`} />
       <ImageModelSettings key={folderId} />
+    </div>
+  )
+}
+
+const SamplingSettingsSection = () => {
+  const t = useTranslate()
+  const sampling = useSettings((state) => state.sampling)
+  const [tempText, setTempText] = useState(() => sampling.temperature === undefined ? '' : String(sampling.temperature))
+  const [topPText, setTopPText] = useState(() => sampling.topP === undefined ? '' : String(sampling.topP))
+  const [topKText, setTopKText] = useState(() => sampling.topK === undefined ? '' : String(sampling.topK))
+
+  useEffect(() => {
+    setTempText(sampling.temperature === undefined ? '' : String(sampling.temperature))
+    setTopPText(sampling.topP === undefined ? '' : String(sampling.topP))
+    setTopKText(sampling.topK === undefined ? '' : String(sampling.topK))
+  }, [sampling.temperature, sampling.topP, sampling.topK])
+
+  const hasCustom = sampling.temperature !== undefined || sampling.topP !== undefined || sampling.topK !== undefined
+
+  const updateField = (key: 'temperature' | 'topP' | 'topK', raw: string) => {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      setSamplingSettings({ ...sampling, [key]: undefined })
+      return
+    }
+    const parsed = Number(trimmed)
+    if (Number.isFinite(parsed)) {
+      setSamplingSettings({ ...sampling, [key]: parsed })
+    }
+  }
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <strong>{t('modelSamplingTitle')}</strong>
+        <Button
+          size="s"
+          variant="outlined"
+          disabled={!hasCustom}
+          onClick={() => setSamplingSettings({})}
+        >
+          {t('modelSamplingReset')}
+        </Button>
+      </div>
+      <div className={styles.presets}>
+        <Button size="s" variant="outlined" onClick={() => setSamplingSettings({})}>
+          {t('modelSamplingPresetDefault')}
+        </Button>
+        <Button size="s" variant="outlined" onClick={() => setSamplingSettings({ temperature: 0.3, topP: 0.9 })}>
+          {t('modelSamplingPresetPrecise')}
+        </Button>
+        <Button size="s" variant="outlined" onClick={() => setSamplingSettings({ temperature: 1, topP: 0.95 })}>
+          {t('modelSamplingPresetBalanced')}
+        </Button>
+        <Button size="s" variant="outlined" onClick={() => setSamplingSettings({ temperature: 1.3, topP: 0.95 })}>
+          {t('modelSamplingPresetCreative')}
+        </Button>
+      </div>
+      <div className={styles.paramRow}>
+        <div className={styles.paramLabel}>
+          <span>Temperature</span>
+          <span className={styles.paramValue}>
+            {sampling.temperature === undefined ? t('modelSamplingDefault') : sampling.temperature}
+          </span>
+        </div>
+        <div className={styles.paramControls}>
+          <input
+            className={styles.slider}
+            type="range"
+            min={0}
+            max={2}
+            step={0.05}
+            value={sampling.temperature ?? 1}
+            onChange={({ target }) => setSamplingSettings({ ...sampling, temperature: Number(target.value) })}
+          />
+          <input
+            className={styles.numberInput}
+            type="number"
+            min={0}
+            max={2}
+            step={0.05}
+            inputMode="decimal"
+            placeholder={t('modelSamplingDefault')}
+            value={tempText}
+            onChange={({ target }) => {
+              setTempText(target.value)
+              updateField('temperature', target.value)
+            }}
+            onBlur={() => setTempText(sampling.temperature === undefined ? '' : String(sampling.temperature))}
+          />
+        </div>
+      </div>
+      <div className={styles.paramRow}>
+        <div className={styles.paramLabel}>
+          <span>Top P</span>
+          <span className={styles.paramValue}>
+            {sampling.topP === undefined ? t('modelSamplingDefault') : sampling.topP}
+          </span>
+        </div>
+        <div className={styles.paramControls}>
+          <input
+            className={styles.slider}
+            type="range"
+            min={0.05}
+            max={1}
+            step={0.05}
+            value={sampling.topP ?? 1}
+            onChange={({ target }) => setSamplingSettings({ ...sampling, topP: Number(target.value) })}
+          />
+          <input
+            className={styles.numberInput}
+            type="number"
+            min={0.01}
+            max={1}
+            step={0.05}
+            inputMode="decimal"
+            placeholder={t('modelSamplingDefault')}
+            value={topPText}
+            onChange={({ target }) => {
+              setTopPText(target.value)
+              updateField('topP', target.value)
+            }}
+            onBlur={() => setTopPText(sampling.topP === undefined ? '' : String(sampling.topP))}
+          />
+        </div>
+      </div>
+      <div className={styles.paramRow}>
+        <div className={styles.paramLabel}>
+          <span>Top K</span>
+          <span className={styles.paramValue}>
+            {sampling.topK === undefined ? t('modelSamplingDefault') : sampling.topK}
+          </span>
+        </div>
+        <div className={styles.paramControls}>
+          <input
+            className={styles.slider}
+            type="range"
+            min={1}
+            max={200}
+            step={1}
+            value={sampling.topK ?? 40}
+            onChange={({ target }) => setSamplingSettings({ ...sampling, topK: Number(target.value) })}
+          />
+          <input
+            className={styles.numberInput}
+            type="number"
+            min={1}
+            max={500}
+            step={1}
+            inputMode="numeric"
+            placeholder={t('modelSamplingDefault')}
+            value={topKText}
+            onChange={({ target }) => {
+              setTopKText(target.value)
+              updateField('topK', target.value)
+            }}
+            onBlur={() => setTopKText(sampling.topK === undefined ? '' : String(sampling.topK))}
+          />
+        </div>
+      </div>
+      <p>{t('modelSamplingHint')}</p>
     </div>
   )
 }

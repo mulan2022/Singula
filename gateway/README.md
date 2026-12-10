@@ -20,6 +20,8 @@ macOS / Linux:
 
 `start-singula.ps1` also works in PowerShell sessions that allow local scripts. The launchers install the locked dependencies on first run and retry an incomplete installation on the next run.
 
+Gateway installs default to the official HTTPS npm registry via `gateway/.npmrc`. If your network requires a different registry, set `npm_config_registry` for the terminal session before running setup.
+
 Or inside `gateway/`:
 
 ```sh

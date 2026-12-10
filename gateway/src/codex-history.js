@@ -212,7 +212,7 @@ export class CodexHistory {
   }
 
   async readThread(nativeSessionId) {
-    const result = await this.#runner('thread/resume', { threadId: nativeSessionId, excludeTurns: false });
+    const result = await this.#runner('thread/read', { threadId: nativeSessionId, includeTurns: true });
     return mapEntries(result?.thread);
   }
 }

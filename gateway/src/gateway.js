@@ -99,6 +99,9 @@ function operationError(error, fallbackCode, fallbackMessage, agent = DEFAULT_AG
     return new GatewayError('resume_not_found', `The requested ${name} session was not found.`);
   }
   if (error?.name === 'SessionUnavailableError') {
+    if (agent === 'codex' && error.reason === 'in_use') {
+      return new GatewayError('resume_in_use', 'Another Codex client is using this conversation.');
+    }
     return new GatewayError('resume_unavailable', `The requested ${name} session is unavailable.`);
   }
   if (error?.name === 'UnsupportedOptionError' || error?.name === 'ModelConfirmationError') {

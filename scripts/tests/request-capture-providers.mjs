@@ -158,7 +158,8 @@ try {
   const installProviderFixture = () => {
     const testCase = localStorage.getItem('test-provider') || 'kimi'
     const provider = ({
-      'custom-legacy': 'custom', 'claude-tool-toggles': 'claude', 'claude-relay-image': 'custom-anthropic',
+      'custom-legacy': 'custom', 'claude-tool-toggles': 'claude',
+      'claude-relay-image': 'custom-anthropic', 'claude-relay-diary': 'custom-anthropic',
     })[testCase] || testCase
     const model = {
       kimi: 'kimi-k3', glm: 'glm-5', qwen: 'qwen-plus', gemini: 'gemini-3-flash',
@@ -173,6 +174,17 @@ try {
       localStorage.setItem('chat-demo:folder:default:chat-demo:image-generation', JSON.stringify({
         provider: 'qwen', model: 'qwen-image-3.0', apiKey: 'image-fixture', workspaceId: '', region: 'cn-beijing',
       }))
+    }
+    if (testCase === 'claude-relay-diary') {
+      window.diaryResults = []
+      window.AndroidHeartbeat = {
+        configureDiary: () => true,
+        pending: () => JSON.stringify(window.diaryWake ?? null),
+        complete(id, state) {
+          window.diaryResults.push({ id, state })
+          window.diaryWake = null
+        },
+      }
     }
     localStorage.setItem('chat-demo:folder:default:chat-demo:selected-model', JSON.stringify({ provider, model }))
     localStorage.setItem('chat-demo:folder:default:chat-demo:provider-profiles', JSON.stringify({
@@ -209,6 +221,9 @@ try {
       }
       window.rawBodies.push(options.body)
       window.mockBodies.push({ url, ...body })
+      if (testCase === 'claude-relay-diary' && window.mockBodies.length === 1) {
+        return Response.json({ error: { message: 'Service temporarily unavailable' } }, { status: 503 })
+      }
       const responseBlocks = body.messages?.at(-1)?.content
       if (window.rejectToolResultBreakpoint && Array.isArray(responseBlocks) &&
         responseBlocks.some(block => block.type === 'tool_result' && block.cache_control)) {
@@ -485,6 +500,63 @@ try {
     assert.equal(retriedToolResult.messages.at(-1).content.at(-1).cache_control, undefined)
     assert.deepEqual(await evaluate('window.imageCacheReads'), [0, 350, 350, 0, 350])
     console.log('PASS relay rejecting cache_control on the tool result falls back to the original cache breakpoint')
+
+    await evaluate("localStorage.setItem('test-provider', 'claude-relay-diary')")
+    await send('Page.reload')
+    await hasText('默认文件夹')
+    await evaluate(`new Promise((resolve, reject) => {
+      const start = new Date(2026, 10, 18, 12).getTime();
+      const dueAt = new Date(2026, 10, 19, 0, 15).getTime();
+      localStorage.setItem('${scoped}diary-enabled-at', String(start - 1));
+      const request = indexedDB.open('chat-demo');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction(['sessions', 'sessionSummaries'], 'readwrite');
+        const session = { id: 'diary-retry', folderId: 'default', title: '日记重试测试', createdAt: start, updatedAt: start + 1 };
+        tx.objectStore('sessionSummaries').put({ ...session, fileIds: [] });
+        tx.objectStore('sessions').put({ ...session, messages: [
+          { id: 'diary-user', role: 'user', createdAt: start, content: '昨天看见了月亮' },
+          { id: 'diary-reply', role: 'assistant', createdAt: start + 1, model: 'claude-opus-5-5',
+            provider: 'custom-anthropic', status: 'done', blocks: [{ type: 'text', text: '我记得这件事' }] },
+        ] });
+        tx.onabort = () => reject(tx.error);
+        tx.oncomplete = () => {
+          db.close();
+          window.wakeDiary = id => {
+            window.diaryWake = { id, kind: 'diary', dueAt };
+            window.dispatchEvent(new Event('android-heartbeat'));
+          };
+          window.wakeDiary('first');
+          resolve(true);
+        };
+      };
+    })`)
+    await waitFor(() => evaluate('window.diaryResults.length === 1'))
+    assert.equal(await evaluate('window.mockBodies.length'), 2)
+    const [firstDiaryRequest, secondDiaryRequest] = await evaluate('window.mockBodies')
+    assert.deepEqual(firstDiaryRequest, secondDiaryRequest)
+    assert.deepEqual(secondDiaryRequest.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' })
+    assert.equal(secondDiaryRequest.tools, undefined)
+    await evaluate("window.wakeDiary('duplicate')")
+    await waitFor(() => evaluate('window.diaryResults.length === 2'))
+    assert.equal(await evaluate('window.mockBodies.length'), 2)
+    assert.deepEqual(await evaluate('window.diaryResults'), [{ id: 'first', state: 'done' }, { id: 'duplicate', state: 'done' }])
+    const diaries = await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('chat-demo');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const request = db.transaction('diaries').objectStore('diaries').getAll();
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => { db.close(); resolve(request.result); };
+      };
+    })`)
+    assert.equal(diaries.length, 1)
+    assert.equal(diaries[0].anchorMessageId, 'diary-reply')
+    assert.equal(diaries[0].day, '2026-11-18')
+    assert.equal(diaries[0].text, '用量测试 claude-relay-diary')
+    console.log('PASS nightly diary retries once after a temporary provider failure and saves one copy')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

@@ -16,6 +16,8 @@ test('real index serves HTTP health and WebSocket hello without Codex', async (t
     cwd,
     env: {
       ...process.env,
+      HOME: cwd,
+      USERPROFILE: cwd,
       SINGULA_GATEWAY_TOKEN: TEST_TOKEN,
       SINGULA_GATEWAY_HOST: '127.0.0.1',
       SINGULA_GATEWAY_PORT: '0',

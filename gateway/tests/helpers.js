@@ -4,6 +4,7 @@ import { createRuntimeRegistry } from '@botiverse/oar';
 import { scriptedRuntime } from '@botiverse/oar/testing';
 import { Gateway } from '../src/gateway.js';
 
+export { scriptedRuntime };
 export const TEST_TOKEN = 'test-pairing-token';
 
 export function routeTestRelay(server, { observe = false } = {}) {

@@ -254,6 +254,9 @@ export const CodeSiderBody = () => {
                 </div>
               ) : null}
 
+              {selectedAgentId === 'codex' && folderGroups.length > 0 ? (
+                <div className={siderStyles.searchStatus}>{t('gatewayCodexHistoryHint')}</div>
+              ) : null}
               {historyLoading && folderGroups.length === 0 ? (
                 <div className={siderStyles.searchStatus} role="status">{t('gatewayLoading')}</div>
               ) : folderGroups.length === 0 ? (
