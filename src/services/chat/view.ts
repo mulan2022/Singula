@@ -239,7 +239,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       // 相邻思考块沿用同一个圆点和 Markdown；原始块与签名不变。
       if (mergedThinking) {
         mergedThinking.blocks.push(block)
-      } else if (block.thinking) {
+      } else if (block.thinking.trim()) {
         flushPreamble()
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)

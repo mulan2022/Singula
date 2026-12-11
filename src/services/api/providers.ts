@@ -117,6 +117,14 @@ export const usesDeepSeekWebTools = ({ provider, model }: ModelSelection) =>
 
 export const usesAnthropicMessages = (provider: ProviderId) => provider === 'claude' || provider === 'custom-anthropic'
 
+/** Providers whose chat input exposes the DeepThink toggle. */
+export const supportsThinkingToggle = (provider: ProviderId) =>
+  provider === 'deepseek' || usesAnthropicMessages(provider)
+
+/** Chat-completions providers whose reasoning models preserve prior-turn reasoning_content across turns. */
+export const preservesChatReasoning = (provider: ProviderId) =>
+  provider === 'kimi' || provider === 'glm' || provider === 'qwen' || provider === 'hunyuan' || provider === 'custom'
+
 export const supportsProviderTools = ({ provider, model }: ModelSelection) =>
   provider !== 'hunyuan' || !/^(?:hy-mt|(?:hy|hunyuan)-role)/i.test(model)
 

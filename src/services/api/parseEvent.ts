@@ -48,6 +48,8 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
         ...value,
         signature: isOptionalString(value.signature) ? value.signature : undefined,
       } as OutputBlockStart
+    case 'redacted_thinking':
+      return isString(value.data) ? ({ ...value, type: 'redacted_thinking', data: value.data } as OutputBlockStart) : null
     case 'server_tool_use': {
       const input = value.input
       if (

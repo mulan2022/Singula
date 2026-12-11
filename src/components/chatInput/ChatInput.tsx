@@ -9,7 +9,7 @@ import {
   IconThinkOutline14,
 } from '../base/icons.js'
 import { getProviderKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
-import { supportsLocalAttachments, supportsProviderTools, usesDeepSeekWebTools } from '../../services/api/providers.js'
+import { supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesDeepSeekWebTools } from '../../services/api/providers.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { isChatInputBusy, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -273,7 +273,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
           >
             {model.model}
           </button>
-          {model.provider === 'deepseek' ? <Tooltip content={t('deactivatedThinkTooltip')}>
+          {supportsThinkingToggle(model.provider) ? <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
               className={clsx(styles.toggle, thinking && styles.selected)}

@@ -2,6 +2,7 @@ import { ApiError } from '../api/client.js'
 import type { ModelSelection } from '../api/providers.js'
 import type { ClientTool, InlineImageBlock, TextBlockParam, ToolResultBlock, ToolUseBlock } from '../api/types.js'
 import { isLocalTextMime, localAttachmentType, type LocalTextMime } from '../attachments.js'
+import { acceptsVisionImage } from './chatFileTools.js'
 import { pdfPageText, renderPdfPage, withPdf } from './pdfAttachments.js'
 import { readTextAttachment } from './textAttachments.js'
 import type { FileAttachment, UserMessage } from './types.js'
@@ -10,6 +11,8 @@ export type LocalAttachmentBlock = TextBlockParam | InlineImageBlock
 type ImageMime = InlineImageBlock['source']['media_type']
 const MIB = 1024 * 1024
 const ORIGINAL_IMAGE_LIMIT = 16
+const HISTORY_IMAGE_LIMIT = 2
+const HISTORY_IMAGE_BYTES = 4 * MIB
 const PDF_IMAGE_LIMIT = 4
 const PDF_PREVIEW_PAGES = 80
 const PDF_PREVIEW_CHARACTERS = 24_000
@@ -158,8 +161,11 @@ export const prepareLocalAttachments = async (
   }
 
   // Give current attachments the text budget first, then the most recent history.
+  const visionCapable = acceptsVisionImage(selection)
+  let historyImages = 0
+  let historyImageBytes = 0
   for (const message of [...previous].reverse()) {
-    const references: TextBlockParam[] = []
+    const references: LocalAttachmentBlock[] = []
     for (const file of message.files) {
       const mime = localAttachmentType(selection, file.name)
       if (mime === 'application/pdf') {
@@ -182,7 +188,34 @@ export const prepareLocalAttachments = async (
         }
         references.push(textBlock(`Earlier attachment text unavailable: ${JSON.stringify(file.name)}`))
       } else if (file.isImage) {
-        references.push(textBlock(`Earlier image attachment: ${JSON.stringify(file.name)}`))
+        const tag = JSON.stringify({ name: file.name, file_id: file.id })
+        let inlined = false
+        if (
+          visionCapable &&
+          mime &&
+          historyImages < HISTORY_IMAGE_LIMIT
+        ) {
+          try {
+            const blob = await load(file)
+            signal.throwIfAborted()
+            if (
+              blob &&
+              historyImageBytes + blob.size <= HISTORY_IMAGE_BYTES &&
+              await hasImageSignature(blob, mime)
+            ) {
+              references.push(textBlock(`Earlier image attachment: ${tag}`))
+              references.push(await imageBlock(blob, mime, signal))
+              historyImages += 1
+              historyImageBytes += blob.size
+              inlined = true
+            }
+          } catch {
+            signal.throwIfAborted()
+          }
+        }
+        if (!inlined) {
+          references.push(textBlock(`Earlier image attachment: ${tag}. Call chat_file_read with this file_id when you need to view it.`))
+        }
       }
     }
     if (references.length) {

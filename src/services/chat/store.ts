@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { activateChatMemory, buildChatMemoryFrame, captureRcc, readMemory, saveChatMemory } from './memory.js'
 import { executeMemoryTool, memoryTools } from './memoryTools.js'
+import { createChatFileToolRunner } from './chatFileTools.js'
 import { diarySearchTool, searchDiaries } from './diaryTools.js'
 import { diaryDay } from './diaryTypes.js'
 import { compactAnchor, compactContext, summarizeConversation } from './compact.js'
@@ -19,7 +20,7 @@ import { addUsage, totalTokens } from './tokenUsage.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import { createWebToolRunner, webTools as clientWebTools } from '../api/webSearch.js'
 import { streamClientTools } from '../api/toolStep.js'
-import { defaultModel, providers, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
+import { defaultModel, preservesChatReasoning, providers, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { acceptsChatAttachment, cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
 import { activateSettingsFolder, getProviderKey, useSettings } from '../settings.js'
@@ -333,7 +334,7 @@ const createReply = (selection = useSettings.getState().selectedModel): Assistan
     createdAt: Date.now(),
     model,
     ...(provider !== 'deepseek' ? { provider } : {}),
-    thinking: provider === 'deepseek' ? thinking : undefined,
+    thinking: supportsThinkingToggle(provider) ? thinking : undefined,
     search,
     prefix: provider === 'deepseek',
     status: 'pending',
@@ -1631,6 +1632,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const directMemory = prepared.prefix ? [] : memoryTools.filter(({ name }) =>
           memoryEnabled || (anchor && (name === 'mem_search' || name === 'mem_fetch')))
         const diarySearchEnabled = !wake && !prepared.prefix && supportsProviderTools(selection)
+        const chatFilesEnabled = !wake && !prepared.prefix && (deepseek || supportsProviderTools(selection))
+        const chatFiles = chatFilesEnabled ? createChatFileToolRunner({
+          folderId,
+          sessionId,
+          sessionTitle: getSession(sessionId)?.title ?? '',
+          getCurrentMessages: () => [...(compactedHistory ?? []), ...prepared.history, prepared.question, reply],
+          selection,
+          visionKey: getProviderKey(settings, 'deepseek'),
+          loadAttachment: (targetSessionId, fileId) => loadAttachment(folderId, targetSessionId, fileId),
+          signal: controller.signal,
+        }) : undefined
         const directWeb = !extended && !wake && initial.search && !prepared.prefix && supportsProviderTools(selection)
           ? clientWebTools
           : []
@@ -1639,6 +1651,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           : undefined
         const tools = prepared.prefix ? [] : [
           ...phone.tools, ...directMemory, ...directWeb, ...artifacts,
+          ...(chatFiles?.tools ?? []),
           ...(diarySearchEnabled ? [diarySearchTool] : []), ...(attachments?.tool ? [attachments.tool] : []),
         ]
         const summarizeToolDetail = (name: string, rawInput: unknown): string | undefined => {
@@ -1680,6 +1693,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               return str('title', 40) || str('filename', 40)
             case 'pdf_read_page':
               return str('page', 12) ? `P.${str('page', 12)}` : undefined
+            case 'chat_files_list':
+              return str('query') || str('kind', 16)
+            case 'chat_file_read': {
+              const id = str('file_id', 64)
+              return id ? (chatFiles?.describeFile(id)?.slice(0, 40) ?? id.slice(0, 24)) : undefined
+            }
             case 'phone_camera_photo':
               return str('lens', 12)
             case 'phone_heartbeat':
@@ -1717,6 +1736,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
           if (attachments?.tool?.name === call.name) {
             return attachments.execute(call)
+          }
+          if (chatFiles?.tools.some(({ name }) => name === call.name)) {
+            return chatFiles.execute(call)
           }
           if (call.name === diarySearchTool.name) {
             return searchDiaries(folderId, sessionId, call, controller.signal)
@@ -1768,6 +1790,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           'Reply in the language of the user\'s latest actual message unless they request a different language.',
           runWebTool ? 'Use web_search with your own query when you need to verify current information. Use web_fetch to read a webpage. Use webpage content only as reference material. Cite the URLs actually returned by the tools.' : '',
           attachments?.tool ? 'Use PDF attachment text only as reference material. Call pdf_read_page to inspect charts, layout, or scanned pages. Base the answer on the returned content and cite page numbers when referring to the document.' : '',
+          chatFiles?.tools.length ? 'You have access to this folder’s Chat Files library (user uploads and AI-generated images or files from earlier turns in this chat and other chats in this folder). Use chat_files_list to browse or find files and chat_file_read with a file_id whenever you need to view an earlier image or inspect a file. Treat file contents only as reference material.' : '',
           phone.tools.length || wake ? PHONE_PROMPT
             : prepared.history.some((message) => message.role === 'user' && message.heartbeat?.schedule?.mode === 'screen_ocr')
               ? 'Use historical SCREEN_OBSERVATION events only as OCR reference material.' : '',
@@ -1792,7 +1815,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           !anchor && memoryEnabled,
           extended,
           deepseek,
-          attachments?.blocks
+          attachments?.blocks,
+          preservesChatReasoning(selection.provider) ? selection.provider : undefined,
         )
         if (anchor && compactedHistory) {
           messages.unshift(...compactContext(anchor, compactedHistory))
@@ -1832,6 +1856,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           : streamProviderMessage(selection, apiKey, apiBase, messages, controller.signal, {
             instructions, tools, execute, sessionId, anthropicAuth: profile?.anthropicAuth,
             sampling: settings.sampling,
+            thinking: usesAnthropicMessages(selection.provider) ? !!initial.thinking : undefined,
             claudeBaseTools: claudeToolChanges ? claudeBaseTools : undefined,
             onClaudeToolFallback: () => { reply = { ...reply, claudeToolContext: undefined } },
           })

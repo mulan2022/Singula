@@ -31,6 +31,8 @@ const TOOL_META: Record<string, ToolDisplayMeta> = {
   create_spreadsheet: { category: 'file', activeKey: 'toolActiveCreateSpreadsheet', doneKey: 'toolDoneCreateSpreadsheet' },
   create_document: { category: 'file', activeKey: 'toolActiveCreateDocument', doneKey: 'toolDoneCreateDocument' },
   pdf_read_page: { category: 'file', activeKey: 'toolActivePdfReadPage', doneKey: 'toolDonePdfReadPage' },
+  chat_files_list: { category: 'file', activeKey: 'toolActiveChatFilesList', doneKey: 'toolDoneChatFilesList' },
+  chat_file_read: { category: 'image', activeKey: 'toolActiveChatFileRead', doneKey: 'toolDoneChatFileRead' },
   phone_camera_photo: { category: 'camera', activeKey: 'toolActivePhoneCamera', doneKey: 'toolDonePhoneCamera' },
   phone_capture: { category: 'phone', activeKey: 'toolActivePhoneCapture', doneKey: 'toolDonePhoneCapture' },
   screen_get_images: { category: 'phone', activeKey: 'toolActiveScreenImages', doneKey: 'toolDoneScreenImages' },

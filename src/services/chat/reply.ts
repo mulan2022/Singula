@@ -1,3 +1,4 @@
+import type { ProviderId } from '../api/providers.js'
 import type {
   AssistantBlockParam,
   FileBlockParam,
@@ -237,7 +238,8 @@ const toUserParam = ({ content, files }: UserMessage, context?: string): Message
 
 /**
  * assistant 的内容块按历史与续写场景转换：
- * - 历史思考及其签名不回传；开启思考时续写只保留本轮非空白思考及其签名；
+ * - 默认历史思考及其签名不回传；开启保留式思考的服务商（如 Kimi/GLM/Qwen/Hunyuan）回传同服务商非空白历史思考；
+ *   开启思考时续写只保留本轮非空白思考及其签名；
  * - 文本块去掉 citations（服务端忽略）。相邻文本直接拼接，被思考或工具隔开的文本用空行连接；
  *   省略历史思考后仍保留其前后正文的空行；
  * - 工具调用和结果只保留 kind 为 read_link 的块，其他历史工具块不回传；
@@ -247,7 +249,8 @@ const toAssistantParam = (
   { blocks }: AssistantMessage,
   prefix = false,
   thinking = false,
-  includeWebBlocks = true
+  includeWebBlocks = true,
+  includeHistoryThinking = false,
 ): Extract<MessageParam, { role: 'assistant' }> => {
   const content: AssistantBlockParam[] = []
   // 成功阅读的网页靠签名恢复正文；缺少有效签名时，调用与结果都不回传。
@@ -264,8 +267,8 @@ const toAssistantParam = (
   /** 正在拼接的文本块；遇到任何非文本块（含不回传的思考块）就结束 */
   let text: TextBlockParam | null = null
   for (const block of blocks) {
-    // 空思考不改变续写位置，也不应把两段正文隔开，导致后端额外插入空行。
-    if (prefix && block.type === 'thinking' && !block.thinking.trim()) {
+    // 空思考不改变续写位置，也不应把两段正文隔开或作为空 reasoning_content 回传。
+    if ((prefix || includeHistoryThinking) && block.type === 'thinking' && !block.thinking.trim()) {
       continue
     }
     if (block.type === 'text') {
@@ -282,8 +285,8 @@ const toAssistantParam = (
       continue
     }
     text = null
-    if (prefix && thinking && block.type === 'thinking') {
-      // 续写保留本轮思考，历史轮次的思考省略。
+    if (((prefix && thinking) || includeHistoryThinking) && block.type === 'thinking') {
+      // 续写保留本轮思考；支持保留式思考的服务商在同服务商多轮历史中保留非空白思考。
       const { type, thinking, signature } = block
       content.push({ type, thinking, signature: signature ?? '' })
     } else if (
@@ -409,6 +412,7 @@ export const toRequestMessages = (
   includeDeepSeekExtras = true,
   includePhoneContext = true,
   localAttachments?: ReadonlyMap<string, LocalAttachmentBlock[]>,
+  preserveReasoningProvider?: ProviderId,
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -447,7 +451,11 @@ export const toRequestMessages = (
     appendReminder(reply.latestReminder)
     messages.push(withAttachments(toChatUserParam(question, reply, includeMemory, includeDeepSeekExtras, includePhoneContext), user.id))
     appendClaudeToolContext(reply.claudeToolContext)
-    messages.push(toAssistantParam(reply, false, false, includeDeepSeekExtras))
+    const includeHistoryThinking =
+      !!preserveReasoningProvider &&
+      !reply.manualEdit &&
+      (reply.provider ?? 'deepseek') === preserveReasoningProvider
+    messages.push(toAssistantParam(reply, false, false, includeDeepSeekExtras, includeHistoryThinking))
   }
   appendReminder(context.latestReminder)
   messages.push(withAttachments(toChatUserParam(

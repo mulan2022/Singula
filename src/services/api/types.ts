@@ -26,6 +26,9 @@ export type TextBlock = { type: 'text'; text: string; citations?: TextCitation[]
 /** 思考块：签名在块结束前经 signature_delta 下发，值为本次响应的消息 id */
 export type ThinkingBlock = { type: 'thinking'; thinking: string; signature: string }
 
+/** Anthropic 加密思考块：客户端不展示，但工具调用回合内需原样回传 */
+export type RedactedThinkingBlock = { type: 'redacted_thinking'; data: string }
+
 /** 服务端识别调用所属联网能力用的 kind，区分文字搜索、图搜及边想边搜。 */
 export type ServerToolKind =
   | 'search'
@@ -159,6 +162,7 @@ export type WebFetchToolResultBlockParam = WebFetchToolResultBlock
 export type AssistantBlockParam =
   | TextBlockParam
   | ThinkingBlock
+  | RedactedThinkingBlock
   | ToolUseBlock
   | ServerToolUseBlockParam
   | WebSearchToolResultBlockParam
@@ -233,7 +237,7 @@ export type MessageUsage = {
 }
 
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */
-export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | ToolUseBlock
+export type OutputBlockStart = TextBlock | ThinkingBlock | RedactedThinkingBlock | ServerToolBlock | ToolUseBlock
 
 export type ContentBlockDelta =
   | { type: 'text_delta'; text: string }
