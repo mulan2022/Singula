@@ -78,7 +78,9 @@ export const importHistory = (
 }
 
 /** 确认删除后调用：以空历史原子替换当前文件夹的本地会话与附件，保留 API Key 和其他设置。 */
-export const clearHistory = (): Promise<void> =>
-  enqueueBackup(async () => {
-    await replaceHistory(async () => {})
+export const clearHistory = (): Promise<void> => {
+  const folderId = useChatStore.getState().activeFolderId
+  return enqueueBackup(async () => {
+    await replaceHistory(async () => {}, folderId, 'clear')
   })
+}

@@ -39,6 +39,7 @@ public final class ChatWebView {
     private final Context context;
     private final MutableContextWrapper viewContext;
     private final ProviderApi providerApi = new ProviderApi();
+    private final HistoryBridge history;
     private final String cameraCapability = java.util.UUID.randomUUID().toString();
     private volatile MainActivity activity;
     private volatile boolean floating;
@@ -68,6 +69,8 @@ public final class ChatWebView {
         settings.setMediaPlaybackRequiresUserGesture(false);
         phoneTools = new PhoneToolsBridge(context, this::notifyIntentResult, this::notifyCameraResult, cameraCapability);
         view.setWebViewClient(new LocalContent());
+        history = new HistoryBridge(context, view);
+        view.addJavascriptInterface(history, "AndroidHistory");
         view.addJavascriptInterface(providerApi, "AndroidProviderApi");
         view.addJavascriptInterface(phoneTools, "AndroidPhoneTools");
         view.addJavascriptInterface(new HeartbeatJob.Bridge(context), "AndroidHeartbeat");
@@ -283,6 +286,7 @@ public final class ChatWebView {
     private void releaseIfIdle() {
         if (activity != null || runningHeartbeat || observing) return;
         current = null;
+        history.close();
         providerApi.close();
         view.destroy();
     }
@@ -292,6 +296,14 @@ public final class ChatWebView {
     }
 
     public final class ExportFiles {
+        @JavascriptInterface public long resumeDownload(String key, long size) {
+            MainActivity owner = activity;
+            return owner == null ? -1 : owner.localFiles.resumeDownload(key, size);
+        }
+        @JavascriptInterface public void pauseDownload() {
+            MainActivity owner = activity;
+            if (owner != null) owner.localFiles.pauseDownload();
+        }
         @JavascriptInterface public boolean begin() {
             MainActivity owner = activity;
             return owner != null && owner.localFiles.begin();
@@ -311,11 +323,16 @@ public final class ChatWebView {
     }
 
     private final class LocalContent extends WebViewClient {
+        @Override public void onPageStarted(WebView page, String url, android.graphics.Bitmap icon) {
+            history.resetPage();
+        }
+
         @Override public void onPageFinished(WebView finishedView, String url) {
             Uri page = Uri.parse(url);
             if (current == ChatWebView.this && isLocal(page) && "/index.html".equals(page.getPath())) {
                 // JavascriptInterface is visible to subframes. Only the trusted top page receives this capability.
                 finishedView.evaluateJavascript("window.__singulaCameraCapability=" + JSONObject.quote(cameraCapability), null);
+                finishedView.evaluateJavascript("window.__singulaHistory=" + JSONObject.quote(history.authorizeMainPage()), null);
             }
         }
 

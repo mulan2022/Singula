@@ -2,7 +2,11 @@ param(
     [Parameter(Mandatory)] [string] $Jdk,
     [Parameter(Mandatory)] [string] $BuildTools,
     [Parameter(Mandatory)] [string] $AndroidJar,
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$')] [string] $OutputName
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$')] [string] $OutputName,
+    [switch] $Recovery,
+    [switch] $RecoveryLite,
+    [string] $UsbRecoveryPublicKey,
+    [string] $UsbRestoreWork
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +15,14 @@ $BuildTools = (Resolve-Path -LiteralPath $BuildTools).Path
 $AndroidJar = (Resolve-Path -LiteralPath $AndroidJar).Path
 $root = Split-Path -Parent $PSScriptRoot
 $version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version
-$apkName = if ($OutputName) { $OutputName } else { "Singula-$version.apk" }
+if ($RecoveryLite) { $Recovery = $true }
+if ($UsbRestoreWork -and (-not $RecoveryLite -or -not $OutputName -or $UsbRecoveryPublicKey)) {
+    throw 'An offline import build requires -RecoveryLite, a separate -OutputName and no snapshot key.'
+}
+if ($UsbRecoveryPublicKey -and (-not $Recovery -or -not $OutputName)) {
+    throw 'USB diagnostics require a recovery build with a distinct output name.'
+}
+$apkName = if ($OutputName) { $OutputName } elseif ($RecoveryLite) { "Singula-rescue-lite.apk" } elseif ($Recovery) { "Singula-$version-recovery.apk" } else { "Singula-$version.apk" }
 $android = Join-Path $root 'android'
 $build = Join-Path $root 'build'
 $env:JAVA_HOME = $Jdk
@@ -41,7 +52,8 @@ try {
     Invoke-BuildTool 'pnpm.cmd' @('build')
     Copy-Item -LiteralPath (Join-Path $root 'dist') -Destination $web -Recurse
     $libraryRoot = Join-Path $ocr 'extracted'
-    $libraryDirs = @(Get-ChildItem -LiteralPath $libraryRoot -Directory)
+    $libraryDirs = @()
+    if (-not $RecoveryLite) { $libraryDirs = @(Get-ChildItem -LiteralPath $libraryRoot -Directory) }
     foreach ($library in $libraryDirs) {
         $libraryAssets = Join-Path $library.FullName 'assets'
         if (-not (Test-Path -LiteralPath $libraryAssets)) { continue }
@@ -79,6 +91,52 @@ try {
     [xml] $manifestXml = Get-Content -LiteralPath $manifestPath -Raw
     $packageName = $manifestXml.manifest.package
     $application = $manifestXml.manifest.application
+    $sourceRoots = @((Join-Path $android 'src'))
+    if ($Recovery) {
+        # Only the one-off recovery build boots into the native snapshot screen.
+        # No chat page or background job should open WebView before preservation.
+        if (-not (Test-Path -LiteralPath (Join-Path $build 'debug.keystore'))) {
+            throw 'The existing APK signing key is required for an in-place recovery build.'
+        }
+        $recoveryRoot = Join-Path $android 'recovery'
+        $sourceRoots += Join-Path $recoveryRoot 'src'
+        Copy-Item -LiteralPath (Join-Path $recoveryRoot 'scan.js') -Destination $assets
+        foreach ($locale in 'values', 'values-zh') {
+            Copy-Item -LiteralPath (Join-Path $recoveryRoot "res/$locale/recovery.xml") -Destination (Join-Path $staging "res/$locale")
+        }
+        $ns = 'http://schemas.android.com/apk/res/android'
+        $main = $application.activity
+        $entry = $main.CloneNode($true)
+        $entry.SetAttribute('name', $ns, '.RecoveryActivity') | Out-Null
+        $main.SetAttribute('exported', $ns, 'false') | Out-Null
+        [void] $main.RemoveChild($main.'intent-filter')
+        [void] $application.AppendChild($entry)
+        if ($UsbRecoveryPublicKey) {
+            $sourceRoots += Join-Path $recoveryRoot 'usb'
+            Copy-Item -LiteralPath $UsbRecoveryPublicKey -Destination (Join-Path $assets 'recipient.der')
+            $usb = $manifestXml.CreateElement('activity')
+            $usb.SetAttribute('name', $ns, '.UsbSnapshotActivity') | Out-Null
+            $usb.SetAttribute('exported', $ns, 'true') | Out-Null
+            $usb.SetAttribute('permission', $ns, 'android.permission.DUMP') | Out-Null
+            [void] $application.AppendChild($usb)
+        }
+        if ($UsbRestoreWork) {
+            $sourceRoots += Join-Path $recoveryRoot 'restore'
+            Copy-Item -LiteralPath (Join-Path $UsbRestoreWork 'import-web/restore.js') -Destination $assets
+            Copy-Item -LiteralPath (Join-Path $UsbRestoreWork 'import-plan.json') -Destination $assets
+            $restore = $manifestXml.CreateElement('activity')
+            $restore.SetAttribute('name', $ns, '.UsbRestoreActivity') | Out-Null
+            $restore.SetAttribute('exported', $ns, 'true') | Out-Null
+            $restore.SetAttribute('permission', $ns, 'android.permission.DUMP') | Out-Null
+            $restore.SetAttribute('configChanges', $ns, 'keyboardHidden|orientation|screenSize|uiMode') | Out-Null
+            [void] $application.AppendChild($restore)
+        }
+        foreach ($component in @($application.service) + @($application.receiver)) {
+            if ($component.GetAttribute('name', $ns) -in '.HeartbeatJob', '.HeartbeatClockReceiver') {
+                $component.SetAttribute('enabled', $ns, 'false') | Out-Null
+            }
+        }
+    }
     foreach ($library in $libraryDirs) {
         $libraryManifest = Join-Path $library.FullName 'AndroidManifest.xml'
         if (-not (Test-Path -LiteralPath $libraryManifest)) { continue }
@@ -123,7 +181,10 @@ try {
         $nestedLibs = Join-Path $_.FullName 'libs'
         if (Test-Path -LiteralPath $nestedLibs) { Get-ChildItem -LiteralPath $nestedLibs -File -Filter '*.jar' | ForEach-Object FullName }
     })
-    $libraryJars += @(Get-ChildItem -LiteralPath $ocr -File -Filter '*.jar' | ForEach-Object FullName)
+    # The Code transport still needs OkHttp and the Kotlin standard library.
+    $libraryJars += @(Get-ChildItem -LiteralPath $ocr -File -Filter '*.jar' |
+        Where-Object { -not $RecoveryLite -or $_.Name -like 'kotlin-stdlib*.jar' -or $_.Name -like 'annotations-*.jar' } |
+        ForEach-Object FullName)
     $libraryJars += @(Get-ChildItem -LiteralPath $ssh -File -Filter '*.jar' | ForEach-Object FullName)
 
     $aapt2 = Join-Path $staging 'aapt2.exe'
@@ -140,8 +201,12 @@ try {
         Pop-Location
     }
 
-    $sources = @(Get-ChildItem -LiteralPath (Join-Path $android 'src'), $generated -Recurse -File -Filter '*.java' |
+    $sources = @(Get-ChildItem -LiteralPath ($sourceRoots + $generated) -Recurse -File -Filter '*.java' |
         ForEach-Object FullName)
+    if ($RecoveryLite) {
+        $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -ne 'ScreenObserver.java' })
+        $sources += Join-Path $recoveryRoot 'lite/ScreenObserver.java'
+    }
     Invoke-BuildTool "$Jdk\bin\javac.exe" (@('--release', '8', '-encoding', 'UTF-8',
         '-classpath', ((@($platform) + $libraryJars) -join ';'), '-d', $classes) + $sources)
     $classFiles = @(Get-ChildItem -LiteralPath $classes -Recurse -File -Filter '*.class' |

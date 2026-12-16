@@ -22,6 +22,7 @@ export const FolderSwitcher = () => {
   const folders = useChatStore((state) => state.folders)
   const activeFolderId = useChatStore((state) => state.activeFolderId)
   const busy = useChatStore((state) => state.switchingFolder || state.importingHistory)
+  const protectedHistory = useChatStore((state) => !!state.historyWarning)
   const [editor, setEditor] = useState<Editor>(null)
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
@@ -98,7 +99,7 @@ export const FolderSwitcher = () => {
             />
           </label>
           {editor === 'manage' && activeFolderId !== DEFAULT_FOLDER_ID ? (
-            <Button variant="dangerOutlined" disabled={pending} onClick={() => setEditor('delete')}>
+            <Button variant="dangerOutlined" disabled={pending || protectedHistory} onClick={() => setEditor('delete')}>
               {t('folderDelete')}
             </Button>
           ) : null}

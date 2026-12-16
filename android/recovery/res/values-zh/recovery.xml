@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rescue_title">Singula · 本机记录复查</string>
+    <string name="rescue_copying">正在保存并校验原始存储文件，请保持此页打开。</string>
+    <string name="rescue_copied">第二版快照已校验，共 %1$d 个文件，%2$s。\n可识别的 IndexedDB 文件 %3$d 个，%4$s。\n快照仅在应用内，卸载或清除数据会丢失。</string>
+    <string name="rescue_empty_copy">未复制到非空存储文件，尚无有效的新快照。无法据此断定数据已删除。请保留应用数据及已有副本。</string>
+    <string name="rescue_no_index">快照未识别出非空 IndexedDB 文件，无法核对磁盘痕迹。</string>
+    <string name="rescue_digests">记忆中有非空文字摘要的会话 ID 数量为 %1$s。摘要只记录部分内容。</string>
+    <string name="rescue_matching">正在本机快照中核对旧会话 ID…</string>
+    <string name="rescue_matches">在 IndexedDB 文件中比对了 %1$d 个会话 ID，找到 %2$d 个明文匹配。\n匹配只能证明 ID 出现过。压缩、编码等可能导致漏检，不能据此判断正文是否可恢复。</string>
+    <string name="rescue_match_failed">未能完成快照比对，请保留现有数据。</string>
+    <string name="rescue_space">空间不足，已暂停。请保留应用数据，腾出空间后重新打开。</string>
+    <string name="rescue_failed">快照保存或校验失败，已暂停。请保留应用数据并截图。</string>
+    <string name="rescue_scan">只读检查</string>
+    <string name="rescue_scanning">正在逐条检查所有文件夹的对话…</string>
+    <string name="rescue_database">聊天数据库版本 %1$s</string>
+    <string name="rescue_created">默认文件夹创建于 %1$s</string>
+    <string name="rescue_absent">当前 WebView 未列出聊天数据库。</string>
+    <string name="rescue_counts">对话 %1$s　可读取 %2$s　消息 %3$s\n文件夹 %4$s　会话摘要 %5$s\n缺摘要的对话 %6$s　缺文件夹的对话 %7$s\n收藏 %8$s　收藏快照 %9$s　日记 %10$s\n附件 %11$s　暂存对话 %12$s　暂存附件 %13$s\n请求留档 %14$s　请求内容 %15$s\n记忆存储项 %16$s　记忆引用的会话 ID %17$s\n\n“—”表示缺表或未取得数量。记忆中的 ID 仅供核对。</string>
+    <string name="rescue_partial">部分数据无法读取，统计可能不完整。</string>
+    <string name="rescue_scan_error">检查未完成，无法判定记录是否存在。</string>
+    <string name="rescue_export">保存可读文字副本</string>
+    <string name="rescue_privacy">可将本页的数量截图发给排查人员。文字副本包含私密对话、暂存、收藏上下文、日记及记忆，请选本机目录保存并自行保管。JSONL 仅供提取文字，不适用“导入历史对话”。</string>
+    <string name="rescue_writing">正在写入文字副本，请等待保存完成。</string>
+    <string name="rescue_saved">已保存 %1$d 条记录（含文件夹和记忆）。请核对文件。</string>
+    <string name="rescue_write_error">未能完成保存，请保留快照并重新导出。</string>
+    <string name="rescue_enter">进入 Singula</string>
+    <string name="rescue_enter_warning">进入后将恢复正常读写，聊天页面可能初始化空库。建议先保存检查结果和可读文字。救援版暂停了系统定时唤醒。</string>
+</resources>

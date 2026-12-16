@@ -38,6 +38,7 @@ import {
 import {
   copyFolderStorage,
   deleteFolderStorage,
+  historyStoreChanged,
   migrateLegacyFolderStorage,
   readActiveFolderId,
   setActiveFolderId,
@@ -95,6 +96,7 @@ type MessageJump = { sessionId: string; messageId: string }
 type ChatState = {
   ready: boolean
   initError: boolean
+  historyWarning: 'historyIncomplete' | 'historyChanged' | null
   folders: ChatFolder[]
   activeFolderId: string
   switchingFolder: boolean
@@ -117,6 +119,7 @@ type ChatState = {
 export const useChatStore = create<ChatState>(() => ({
   ready: false,
   initError: false,
+  historyWarning: null,
   folders: [],
   activeFolderId: DEFAULT_FOLDER_ID,
   switchingFolder: false,
@@ -177,8 +180,8 @@ const enqueueLifecycle = <T>(run: () => Promise<T>): Promise<T> => {
   return task
 }
 
-const activateFolder = (folderId: string) => {
-  setActiveFolderId(folderId)
+const activateFolder = (folderId: string, remember = true) => {
+  setActiveFolderId(folderId, remember)
   activateSettingsFolder(folderId)
   activateChatMemory(folderId)
   activatePhoneToolsFolder(folderId)
@@ -295,6 +298,15 @@ export const retrySaveSessions = () => {
   }
 }
 
+// Do not advance the folder epoch or drop the last in-memory copy until SQLite
+// (or the browser transaction) has acknowledged every dirty session and original.
+const flushBeforeReset = async () => {
+  await Promise.all(Array.from(unsavedSessions, persist))
+  if (unsavedSessions.size || pendingFiles.size) {
+    throw new Error(translate('sessionSaveFailed'))
+  }
+}
+
 /** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。 */
 export const bindChatPersistence = () => {
   const save = () => {
@@ -373,29 +385,29 @@ export const initChat = (): Promise<void> => {
   initTask = (async () => {
     try {
       migrateLegacyFolderStorage()
-      let folders = await db.loadFolders()
+      const { folders, missing, inconsistent, empty } = await db.inspectHistory()
       if (epoch !== historyEpoch) {
         return
       }
+      const historyWarning = inconsistent ? 'historyIncomplete' : historyStoreChanged(folders, empty) ? 'historyChanged' : null
+      // Unlisted folders and missing summaries are projected in memory only.
       if (!folders.some((folder) => folder.id === DEFAULT_FOLDER_ID)) {
-        const now = Date.now()
-        const fallback: ChatFolder = {
-          id: DEFAULT_FOLDER_ID,
-          name: DEFAULT_FOLDER_NAME,
-          createdAt: now,
-          updatedAt: now,
-        }
-        await db.saveFolder(fallback)
-        folders = [fallback, ...folders]
+        folders.unshift({ id: DEFAULT_FOLDER_ID, name: DEFAULT_FOLDER_NAME, createdAt: 0, updatedAt: 0 })
+      }
+      missing.delete(DEFAULT_FOLDER_ID)
+      let number = 0
+      for (const id of missing) {
+        const name = translate('historyUnlistedFolder', { number: String(++number) })
+        folders.push({ id, name, createdAt: 0, updatedAt: 0 })
       }
       const storedFolderId = readActiveFolderId()
       const folderId = folders.some((folder) => folder.id === storedFolderId)
         ? storedFolderId
         : DEFAULT_FOLDER_ID
-      activateFolder(folderId)
       const summaries = await db.loadSessionSummaries(folderId)
       if (epoch === historyEpoch) {
-        set({ ready: true, folders, activeFolderId: folderId, sessions: sortSessions(summaries) })
+        activateFolder(folderId, !historyWarning)
+        set({ ready: true, historyWarning, folders, activeFolderId: folderId, sessions: sortSessions(summaries) })
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -443,7 +455,7 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
       const session = sameSummary(settled, summary) ? settled : { ...settled, ...summary }
       touchSession(id)
       set((state) => ({ sessionCache: { ...state.sessionCache, [id]: session } }))
-      if (session !== stored) {
+      if (session !== stored && !get().historyWarning) {
         persist(id)
       }
       trimSessionCache()
@@ -498,6 +510,7 @@ const switchFolderData = async (folderId: string): Promise<boolean> => {
     }
     await Promise.all(deletionTasks)
     await waitForIdle()
+    await flushBeforeReset()
     const previous = {
       ready: get().ready,
       initError: get().initError,
@@ -591,7 +604,15 @@ export const renameFolder = (id: string, name: string): Promise<boolean> =>
       return false
     }
     try {
-      await db.renameFolder(id, title)
+      const folder = get().folders.find(item => item.id === id)
+      if (folder?.createdAt === 0) {
+        // Only an explicit rename persists a temporary folder. Never replace an existing record.
+        const now = Date.now()
+        await db.addRecoveredFolder({ id, name: title, createdAt: now, updatedAt: now })
+        set(state => ({ folders: state.folders.map(item => item.id === id ? { ...item, createdAt: now } : item) }))
+      } else {
+        await db.renameFolder(id, title)
+      }
       set((state) => ({
         folders: state.folders.map((folder) =>
           folder.id === id ? { ...folder, name: title, updatedAt: Date.now() } : folder
@@ -605,7 +626,7 @@ export const renameFolder = (id: string, name: string): Promise<boolean> =>
   })
 
 const removeFolderData = async (id: string): Promise<boolean> => {
-  if (id === DEFAULT_FOLDER_ID || !get().folders.some((folder) => folder.id === id)) {
+  if (get().historyWarning || id === DEFAULT_FOLDER_ID || !get().folders.some((folder) => folder.id === id)) {
     return false
   }
   if (get().activeFolderId === id && !(await switchFolderData(DEFAULT_FOLDER_ID))) {
@@ -634,7 +655,7 @@ export const removeFolder = (id: string): Promise<boolean> =>
   enqueueLifecycle(() => removeFolderData(id))
 
 const commitImportedHistory = async (
-  folderId: string, write: () => Promise<void>, mode: 'replace' | 'append',
+  folderId: string, write: () => Promise<void>, mode: 'replace' | 'append' | 'clear',
 ) => {
   await db.clearStaging(folderId)
   try {
@@ -666,14 +687,16 @@ export const appendHistory = (write: () => Promise<void>, expectedFolderId: stri
   })
 
 /**
- * 替换当前文件夹的历史对话：先写入暂存，成功后原子替换旧记录；写入为空即删除全部会话与附件。
+ * 先写入暂存，成功后原子替换旧记录。仅显式清空操作允许空暂存。
  * 期间停止生成并禁止修改会话；失败时清除暂存，保留原有记录。
  */
 export const replaceHistory = (
   write: () => Promise<void>,
   expectedFolderId?: string,
+  mode: 'replace' | 'clear' = 'replace',
 ): Promise<number> =>
   enqueueLifecycle(async () => {
+    if (!get().ready || get().historyWarning) { throw new Error(translate('historyProtect')) }
     const folderId = get().activeFolderId
     if (expectedFolderId !== undefined && expectedFolderId !== folderId) {
       throw new Error('Active chat folder changed before history replacement')
@@ -686,11 +709,12 @@ export const replaceHistory = (
       // 已开始的单条删除先同步到内存，避免本次替换失败后列表残留已被删除的记录。
       await Promise.all(deletionTasks)
       await waitForIdle()
+      await flushBeforeReset()
       historyEpoch += 1
       initTask = undefined
       sessionLoads.clear()
       streamFlushes.clear()
-      const summaries = await commitImportedHistory(folderId, write, 'replace')
+      const summaries = await commitImportedHistory(folderId, write, mode)
       sessionAccess.clear()
       unsavedSessions.clear()
       pendingFiles.clear()
@@ -816,6 +840,11 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     await waitForIdle(id)
     if (epoch !== historyEpoch) {
       return false
+    }
+    // The pre-delete snapshot must include the last stopped reply and pending originals.
+    const cached = getSession(id)
+    if (cached && unsavedSessions.has(id)) {
+      await db.saveSession(cached, pendingFiles.get(id) ?? [])
     }
     await db.deleteSession(folderId, id)
     if (epoch !== historyEpoch) {
@@ -1060,7 +1089,6 @@ export const sendMessage = (targetSessionId: string | null, spokenText?: string)
       files.forEach(({ id }) => cancelUpload(id))
     }
   }
-  persist(sessionId)
   if (spokenText === undefined) { clearSentDraft(targetSessionId) }
   void streamReply(sessionId, reply, { history, question, seedRcc: targetSessionId === null })
   return true
@@ -1089,7 +1117,6 @@ export const regenerateReply = (sessionId: string, messageId?: string) => {
     ...appendBranch(s, question.id, [reply]),
     updatedAt: Date.now(),
   }))
-  persist(sessionId)
   void streamReply(sessionId, reply, { history, question, reusePhoneContext: previous })
 }
 
@@ -1121,7 +1148,6 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
     ...appendBranch(s, path[index - 1]?.id ?? null, [question, reply]),
     updatedAt: Date.now(),
   }))
-  persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index), question })
   return true
 }
@@ -1213,7 +1239,6 @@ export const continueReply = (sessionId: string, messageId: string) => {
   }
   updateReply(sessionId, reply)
   updateSession(sessionId, (s) => ({ ...s, updatedAt: Date.now() }))
-  persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
 }
 
@@ -1239,7 +1264,6 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   }
   const reply: AssistantMessage = { ...previous, status: 'pending', error: undefined }
   updateReply(sessionId, reply)
-  persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
 }
 
@@ -1466,6 +1490,7 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   const folderId = getSession(sessionId)?.folderId ?? get().activeFolderId
   const controller = new AbortController()
+  const saved = request.wakeSignal ? true : persist(sessionId)
   const requestJournal = beginRequestJournal(folderId, sessionId, initial.id, controller.signal, !!request.prefix)
   const wake = request.question.heartbeat
   const scheduled = !!request.wakeSignal
@@ -1571,9 +1596,32 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }
   }
   streamFlushes.set(sessionId, flush)
+  // A renderer crash does not dispatch pagehide. Bound the unsaved stream tail
+  // without accumulating a backlog of full-session rewrites on slow storage.
+  let checkpointing = false
+  let checkpointed = reply
+  const checkpoint = scheduled ? undefined : window.setInterval(async () => {
+    if (checkpointing || checkpointed === reply || controller.signal.aborted) { return }
+    checkpointing = true
+    const current = reply
+    try {
+      flush()
+      if (await persist(sessionId)) { checkpointed = current }
+    } finally { checkpointing = false }
+  }, 5000)
 
   try {
     for (let attempt = 0; ; attempt += 1) {
+      if (attempt === 0 && !(await saved)) {
+        reply = settleReply(reply, 'error', Date.now(), {
+          kind: 'protocol', message: translate('sessionSaveFailed'),
+        })
+        break
+      }
+      if (controller.signal.aborted) {
+        reply = settleReply(reply, 'stopped', Date.now())
+        break
+      }
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
@@ -1939,6 +1987,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
   } finally {
+    window.clearInterval(checkpoint)
     recordUsage()
     const captureState = await requestJournal.finish(reply.status)
     reply = { ...reply, requestCapture: { runId: requestJournal.runId, state: captureState } }

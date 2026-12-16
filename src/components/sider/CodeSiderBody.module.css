@@ -103,6 +103,35 @@
   margin-top: 4px;
 }
 
+.rename {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  height: 34px;
+  color: inherit;
+  opacity: .62;
+  border: 0;
+  cursor: pointer;
+  background: transparent;
+}
+.renameForm {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px;
+  align-items: center;
+}
+.renameForm input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
+  background: transparent;
+  color: inherit;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+.renameForm small { width: 100%; opacity: .72; }
+.renameForm button { color: inherit; cursor: pointer; background: transparent; border: none; padding: 6px; }
 .sessionRow {
   display: flex;
   align-items: center;

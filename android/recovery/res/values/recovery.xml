@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rescue_title">Singula · Recheck local data</string>
+    <string name="rescue_copying">Saving and verifying the original storage files. Keep this screen open.</string>
+    <string name="rescue_copied">Verified v2 snapshot with %1$d files, %2$s total.\nIdentified %3$d IndexedDB files, %4$s.\nClearing app data or uninstalling removes this private copy.</string>
+    <string name="rescue_empty_copy">No nonempty files were copied. No new snapshot is available. This cannot establish deletion. Keep app data and existing backups.</string>
+    <string name="rescue_no_index">No nonempty IndexedDB files were identified for comparison.</string>
+    <string name="rescue_digests">Chat IDs with nonempty memory summaries · %1$s. Summaries only cover part of each chat.</string>
+    <string name="rescue_matching">Comparing chat IDs against the private snapshot…</string>
+    <string name="rescue_matches">Checked %1$d IDs in IndexedDB files and found %2$d plain text matches.\nMatches only indicate an ID appeared. Compression or encoding can obscure IDs. This cannot establish recovery of messages.</string>
+    <string name="rescue_match_failed">Comparison unavailable. Keep existing data.</string>
+    <string name="rescue_space">Insufficient space. Keep the app data, free up space elsewhere and reopen.</string>
+    <string name="rescue_failed">Snapshot or verification failed. Inspection paused. Keep app data and take a screenshot.</string>
+    <string name="rescue_scan">Run read-only check</string>
+    <string name="rescue_scanning">Checking conversations across all folders…</string>
+    <string name="rescue_database">Chat database version %1$s</string>
+    <string name="rescue_created">Default folder created on %1$s</string>
+    <string name="rescue_absent">The current WebView did not list the chat database.</string>
+    <string name="rescue_counts">Chats %1$s · Readable %2$s · Messages %3$s\nFolders %4$s · Summaries %5$s\nMissing summaries %6$s · Missing folders %7$s\nFavorites %8$s · Snapshots %9$s · Diaries %10$s\nFiles %11$s · Staged chats %12$s · Staged files %13$s\nRequest logs %14$s · Payloads %15$s\nMemory entries %16$s · Chat IDs in memory %17$s\n\nA dash means missing or unavailable. Memory IDs are for comparison only.</string>
+    <string name="rescue_partial">Some records were unreadable. Counts may be incomplete.</string>
+    <string name="rescue_scan_error">The check could not determine whether records remain.</string>
+    <string name="rescue_export">Save readable text</string>
+    <string name="rescue_privacy">You may share a screenshot of the counts. The text file includes private chats, staged imports, favorite context, diaries and memory. Keep it in a private local folder. JSONL is for text recovery only and cannot be imported as chat history.</string>
+    <string name="rescue_writing">Saving text. Keep this screen open.</string>
+    <string name="rescue_saved">Saved %1$d records including folders and memory. Check the saved file.</string>
+    <string name="rescue_write_error">Save incomplete. Keep the snapshot and try exporting again.</string>
+    <string name="rescue_enter">Open Singula</string>
+    <string name="rescue_enter_warning">Opening Singula resumes normal writes and may initialize an empty database. Save your results and readable text first. Scheduled background wakeups are paused in this build.</string>
+</resources>

@@ -156,6 +156,78 @@ test('abort and explicit dispose control the native session', async (t) => {
   assert.equal((await client.next('error')).code, 'invalid_session');
 });
 
+test('completion before acknowledgement stays final and the same input is not run twice', async (t) => {
+  let calls = 0;
+  let emit;
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const server = await startTestGateway(t, undefined, { session: async () => ({
+    id: 'mock-fast',
+    events(listener) { emit = listener; return () => {}; },
+    async prompt(text, { inputId }) {
+      calls++;
+      emit({ kind: 'text_delta', text: 'done' });
+      emit({ kind: 'turn_ended', outcome: { kind: 'completed' } });
+      await waiting;
+      return { kind: 'accepted', request: { body: { inputId } } };
+    },
+    async dispose() {},
+  }) });
+  const client = await server.connect();
+  await client.hello();
+  client.send({ type: 'session/create', agent: 'codex', cwd: process.cwd() });
+  const { sessionId } = await client.next('session/created');
+  const inputId = randomUUID();
+  const ask = { type: 'session/prompt', sessionId, inputId, text: 'question' };
+  client.send(ask);
+  await client.next('session/event', evt => evt.event.kind === 'turn_ended');
+  client.send({ type: 'session/status', sessionId, requestId: randomUUID() });
+  assert.equal((await client.next('session/status/result')).pending, true);
+  release();
+  assert.equal((await client.next('session/prompt/result')).running, false);
+  client.send(ask);
+  assert.equal((await client.next('session/prompt/result')).running, false);
+  assert.equal(calls, 1);
+  client.send({ type: 'session/sync', sessionId });
+  const sync = await client.next('session/sync/result');
+  assert.equal(sync.running, false);
+  assert.deepEqual(sync.entries.map(e => e.text), ['question', 'done']);
+});
+
+test('discovery and a stalled adapter do not block sync and abort or revive the cancelled turn', async (t) => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const server = await startTestGateway(t, undefined, {
+    kimiInstallation: async () => { await waiting; return { kind: 'missing' }; },
+    session: async () => ({
+      id: 'mock-blocked',
+      events() { return () => {}; },
+      async prompt(text, { inputId }) {
+        await waiting;
+        return { kind: 'accepted', request: { body: { inputId } } };
+      },
+      async abort() { return { kind: 'accepted' }; },
+      async dispose() {},
+    }),
+  });
+  const client = await server.connect();
+  await client.hello();
+  client.send({ type: 'agents/list' });
+  client.send({ type: 'session/create', agent: 'codex', cwd: process.cwd() });
+  const { sessionId } = await client.next('session/created');
+  client.send({ type: 'session/prompt', sessionId, inputId: randomUUID(), text: 'slow' });
+  client.send({ type: 'session/sync', sessionId });
+  assert.equal((await client.next('session/sync/result')).pending, true);
+  client.send({ type: 'session/abort', sessionId });
+  assert.equal((await client.next('session/abort/result')).accepted, true);
+  release();
+  await client.next('agents/list/result');
+  client.send({ type: 'session/sync', sessionId });
+  const sync = await client.next('session/sync/result');
+  assert.equal(sync.pending, false);
+  assert.equal(sync.running, false);
+});
+
 test('an unknown session returns a sanitized invalid_session error', async (t) => {
   const gateway = await startTestGateway(t);
   const client = await gateway.connect();

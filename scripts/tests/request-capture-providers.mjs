@@ -128,7 +128,16 @@ try {
     return result.result.value
   }
   const pageText = () => evaluate('document.body?.innerText || ""')
-  const hasText = (text) => waitFor(async () => (await pageText()).includes(text))
+  const hasText = (text) => waitFor(async () => {
+    // Totals are now inside the current-context disclosure.
+    if (text.startsWith('会话累计')) {
+      await evaluate(`(() => {
+        const summary = Array.from(document.querySelectorAll('summary')).find(el => el.textContent.includes('当前上下文'))
+        if (summary && !summary.parentElement.open) summary.click()
+      })()`)
+    }
+    return (await pageText()).includes(text)
+  })
   const click = (text) => evaluate(`(() => {
     const b = [...document.querySelectorAll('button')].find(x =>
       x.getClientRects().length && !x.disabled &&
@@ -307,7 +316,7 @@ try {
       await click('发送')
       await hasText('用量测试 ' + provider)
       await hasText('会话累计 1,030 Token')
-      await evaluate('Array.from(document.querySelectorAll("summary")).find(el => el.textContent.includes("会话累计")).click()')
+      await hasText('当前上下文 1,030 Token')
       await hasText('输入 1,000（缓存命中 350） · 输出 30')
       const [body] = await evaluate('window.mockBodies')
       if (['kimi', 'glm', 'qwen', 'gemini', 'hunyuan', 'custom'].includes(provider)) {

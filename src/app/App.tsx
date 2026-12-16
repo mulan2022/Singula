@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { historyState, lastSnapshot, nativeCall, reportHistory } from '../services/chat/historyNative.js'
+import { useDrafts } from '../services/chat/drafts.js'
+import { startWithRetainedData } from '../services/chat/historyStorage.js'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { bindDreamScheduler } from '../services/chat/dreamScheduler.js'
@@ -48,7 +51,29 @@ export const App = () => {
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const ready = useChatStore((state) => state.ready)
   const initError = useChatStore((state) => state.initError)
+  const [storage, setStorage] = useState({ ...historyState })
+  const [confirmRestore, setConfirmRestore] = useState(false)
+  const [confirmNewHistory, setConfirmNewHistory] = useState(false)
+  useEffect(() => {
+    const refresh = () => setStorage({ ...historyState })
+    const backup = (event: Event) => {
+      if (historyState.stage === 'ready' || historyState.stage === 'backupFailed') {
+        reportHistory((event as CustomEvent<boolean>).detail ? 'ready' : 'backupFailed')
+      }
+    }
+    refresh()
+    window.addEventListener('singula-history-state', refresh)
+    window.addEventListener('singula-backup', backup)
+    return () => {
+      window.removeEventListener('singula-history-state', refresh)
+      window.removeEventListener('singula-backup', backup)
+    }
+  }, [])
+  const historyWarning = useChatStore((state) => state.historyWarning)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
+  const drafts = useDrafts((state) => state.drafts.size > 0)
+  const busy = useChatStore((state) => state.switchingFolder || state.importingHistory ||
+    Object.keys(state.streaming).length > 0 || Object.keys(state.compacting).length > 0)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const session = useChatStore((state) =>
     state.activeId !== null && Object.hasOwn(state.sessionCache, state.activeId)
@@ -151,9 +176,11 @@ export const App = () => {
   useEffect(() => {
     void initChat().then(() => {
       // 文件夹配置完成 rehydrate 后，再判断是否缺少当前文件夹的 API Key。
-      ensureApiKey()
+      if (useChatStore.getState().ready) {
+        ensureApiKey()
+        void initFavorites()
+      }
     })
-    void initFavorites()
   }, [])
 
   return (
@@ -162,6 +189,20 @@ export const App = () => {
       <div ref={frameRef} className={styles.frame}>
         {floating ? null : isMobile ? <MobileSider /> : siderCollapsed && !codeActive ? null : <Sider />}
         <main className={styles.main}>
+          {ready && (storage.stage === 'backupFailed' || storage.stage === 'failed' || storage.stage === 'protected') ? (
+            <div className={styles.saveError} role="alert">
+              <span>{t(storage.stage === 'protected' ? 'historyProtected'
+                : storage.stage === 'backupFailed' ? 'historyBackupFailed' : 'historyNativeFailed')}</span>
+              {storage.stage === 'protected' && !saveError && !busy && !drafts ? (
+                <Button variant="outlined" size="s" onClick={() => window.location.reload()}>{t('historyRecheck')}</Button>
+              ) : null}
+            </div>
+          ) : null}
+          {historyWarning && !codeActive && !floating ? (
+            <div className={styles.saveError} role="alert" data-testid="history-warning">
+              <span>{t(historyWarning)}</span>
+            </div>
+          ) : null}
           {saveError ? (
             <div className={styles.saveError} role="alert">
               <span>{t('sessionSaveFailed')}</span>
@@ -184,17 +225,40 @@ export const App = () => {
                   {isMobile && !floating ? <MobileHeader /> : null}
                   <div className={styles.loadingState} role="status" aria-live="polite">
                     <span>
-                      {(!ready ? initError : sessionLoadError)
+                      {!ready && storage.stage === 'copying' ? t('historyCopying', { count: String(storage.copied) })
+                        : !ready && storage.stage === 'missingLegacy' ? t(confirmNewHistory ? 'historyKeepConfirm' : 'historyLegacyAbsent')
+                        : !ready && storage.stage === 'protected' ? t(confirmRestore ? 'historyRestoreConfirm' : 'historyProtected')
+                        : !ready && storage.stage === 'failed' ? t('historyNativeFailed')
+                        : (!ready ? initError : sessionLoadError)
                         ? t(!ready ? 'sessionListLoadFailed' : 'sessionLoadFailed')
                         : t('sessionLoading')}
                     </span>
+                    {!ready && storage.stage === 'missingLegacy' ? (
+                      <Button variant="outlined" size="m" onClick={async () => {
+                        if (!confirmNewHistory) { setConfirmNewHistory(true); return }
+                        setConfirmNewHistory(false)
+                        try {
+                          await startWithRetainedData(n => t('historyUnlistedFolder', { number: String(n) }))
+                          window.location.reload()
+                        } catch { reportHistory('failed') }
+                      }}>{t(confirmNewHistory ? 'historyKeepStart' : 'historyKeep')}</Button>
+                    ) : null}
+                    {!ready && storage.stage === 'protected' && lastSnapshot() > 0 ? (
+                      <Button variant="outlined" size="m" onClick={() => {
+                        if (!confirmRestore) { setConfirmRestore(true); return }
+                        try { nativeCall('restore'); window.location.reload() }
+                        catch { setConfirmRestore(false); reportHistory('failed') }
+                      }}>{t(confirmRestore ? 'historyRestoreAction' : 'historyRestore')}</Button>
+                    ) : null}
                     {(!ready ? initError : sessionLoadError) ? (
                       <Button
                         variant="outlined"
                         size="m"
                         onClick={() => {
                           if (!ready) {
-                            void initChat()
+                            setConfirmRestore(false)
+                            setConfirmNewHistory(false)
+                            void initChat().then(() => { if (useChatStore.getState().ready) { void initFavorites() } })
                           } else if (activeId !== null) {
                             selectSession(activeId)
                           }

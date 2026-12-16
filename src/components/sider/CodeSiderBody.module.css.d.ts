@@ -1,4 +1,6 @@
 declare const styles: {
+  readonly rename: string
+  readonly renameForm: string
   readonly harnessRow: string
   readonly harnessSelect: string
   readonly folderHeader: string

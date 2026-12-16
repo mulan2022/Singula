@@ -5,7 +5,7 @@ import {
   harnessLabel,
   useCodeWorkspace,
 } from '../../services/code/codeWorkspaceStore.js'
-import type { GatewaySessionSummary } from '../../services/code/gatewayClient.js'
+import { codeTitle, type GatewaySessionSummary } from '../../services/code/gatewayClient.js'
 import { Button } from '../base/Button.js'
 import {
   IconChevronRightOutline14,
@@ -75,6 +75,15 @@ const groupByFolder = (sessions: GatewaySessionSummary[]) => {
   return [...groups].map(([cwd, items]) => ({ cwd, items }))
 }
 
+const aliasKey = (agent: string, cwd: string, id: string) => JSON.stringify([agent, cwd, id])
+const aliasStorage = 'singula:code:aliases:v1'
+const loadAliases = (): Record<string, string> => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(aliasStorage) || '{}')
+    return Object.fromEntries(Object.entries(stored).filter((item): item is [string, string] => typeof item[1] === 'string'))
+  } catch { return {} }
+}
+
 export const CodeSiderBody = () => {
   const t = useTranslate()
   const connected = useCodeWorkspace((state) => state.connected)
@@ -83,8 +92,43 @@ export const CodeSiderBody = () => {
   const activeSessionId = useCodeWorkspace((state) => state.activeSessionId)
   const activeNativeSessionId = useCodeWorkspace((state) => state.activeNativeSessionId)
   const activeChatView = useCodeWorkspace((state) => state.activeChatView)
-  const liveSessions = useCodeWorkspace((state) => state.liveSessions)
-  const historySessions = useCodeWorkspace((state) => state.historySessions)
+  const live = useCodeWorkspace((state) => state.liveSessions)
+  const history = useCodeWorkspace((state) => state.historySessions)
+  const [aliases, setAliases] = useState(loadAliases)
+  const [editing, setEditing] = useState<{ key: string; row: string; text: string } | null>(null)
+  const [renameFailed, setRenameFailed] = useState(false)
+  const liveSessions = useMemo(() => live.map(item => ({
+    ...item, title: aliases[aliasKey(item.agent, item.cwd, item.nativeSessionId || item.sessionId)] || item.title,
+  })), [aliases, live])
+  const historySessions = useMemo(() => history.map(item => ({
+    ...item, name: aliases[aliasKey(selectedAgentId, item.cwd, item.id)] || item.name || codeTitle(item.preview)
+      || projectName(item.cwd) + ' · ' + item.id.slice(-6),
+  })), [aliases, history, selectedAgentId])
+  const rename = (key: string, row: string, text: string) => (
+    <button type="button" className={styles.rename} title={t('codeRename')} aria-label={t('codeRename')}
+      onClick={() => { setRenameFailed(false); setEditing({ key, row, text }) }}>
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M2 14l3.4-.8L14 4.6 11.4 2 2.8 10.6 2 14ZM9.5 4l2.6 2.6" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      </svg>
+    </button>
+  )
+  const editor = (row: string) => editing?.row === row && (
+    <form key={row} className={styles.renameForm} onSubmit={event => {
+      event.preventDefault()
+      const next = Object.fromEntries(Object.entries(aliases).filter(([key]) => key !== editing.key))
+      if (editing.text.trim()) { next[editing.key] = editing.text.trim() }
+      try { localStorage.setItem(aliasStorage, JSON.stringify(next)) } catch { setRenameFailed(true); return }
+      setAliases(next)
+      setEditing(null)
+    }}>
+      <input autoFocus maxLength={80} value={editing.text} aria-label={t('codeRename')}
+        onFocus={event => event.target.select()} onKeyDown={event => { if (event.key === 'Escape') { setEditing(null) } }}
+        onChange={event => setEditing({ ...editing, text: event.target.value })} />
+      <small>{t(renameFailed ? 'codeRenameFailed' : 'codeRenameHint')}</small>
+      <button type="button" onClick={() => setEditing(null)}>{t('cancel')}</button>
+      <button type="submit">{t('confirm')}</button>
+    </form>
+  )
   const historyLoading = useCodeWorkspace((state) => state.historyLoading)
   const gitChangedCount = useCodeWorkspace((state) => state.gitChangedCount)
   const handlers = useCodeWorkspace((state) => state.handlers)
@@ -211,6 +255,8 @@ export const CodeSiderBody = () => {
                   <div className={styles.sessionGroup}>
                     {filteredLive.map((item) => {
                       const isActive = item.sessionId === activeSessionId
+                      const row = 'live:' + item.sessionId
+                      if (editing?.row === row) { return editor(row) }
                       return (
                         <div
                           key={item.sessionId}
@@ -235,6 +281,7 @@ export const CodeSiderBody = () => {
                               </span>
                             </span>
                           </button>
+                          {rename(aliasKey(item.agent, item.cwd, item.nativeSessionId || item.sessionId), row, item.title)}
                           <button
                             type="button"
                             className={styles.closeBtn}
@@ -297,6 +344,8 @@ export const CodeSiderBody = () => {
                     {!collapsed ? (
                       <div className={styles.sessionGroup}>
                         {group.items.map((session) => {
+                          const row = 'history:' + selectedAgentId + ':' + session.id
+                          if (editing?.row === row) { return editor(row) }
                           const openInfo = liveByNativeKey.get(`${selectedAgentId}:${session.id}`)
                           const isActive = Boolean(
                             (openInfo && openInfo.sessionId === activeSessionId) ||
@@ -327,6 +376,7 @@ export const CodeSiderBody = () => {
                                   </span>
                                 </span>
                               </button>
+                              {rename(aliasKey(selectedAgentId, session.cwd, session.id), row, session.name)}
                               {openInfo ? (
                                 <button
                                   type="button"

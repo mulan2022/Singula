@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Release](https://img.shields.io/badge/最新版本-v0.2.0-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
+[![Release](https://img.shields.io/badge/最新版本-v0.2.4-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
 [![Platform](https://img.shields.io/badge/平台-Android%208.0%2B%20%7C%20Web-38bdf8?style=flat-square)](#-快速上手)
 [![Harnesses](https://img.shields.io/badge/统一编程%20Harness-5%20大引擎-a78bfa?style=flat-square)](#-code--一部手机统一五大编程-harness)
 [![Providers](https://img.shields.io/badge/内置模型服务商-11%20家-22c55e?style=flat-square)](#-可折叠工具活动条与-30-项内置工具)
@@ -14,6 +14,8 @@
 <h3>
   <a href="README.md">English</a> · 简体中文 · <a href="CHANGELOG.md">更新日志</a>
 </h3>
+
+**[下载 Android 安装包](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-0.2.4.apk)** · [下载电脑端 Gateway](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-Gateway-for-0.2.4.zip)
 
 <p>
   <strong>Singula</strong> 是一款<strong>本地优先、无需自建后端的全能型 AI 客户端</strong>（Android 原生 &amp; 静态 Web）。<br/>
@@ -133,7 +135,7 @@
 
 ### 1. 安装 Android 客户端
 
-1. 前往 Releases 下载并安装 **[`Singula-0.2.0.apk`](https://github.com/mulan2022/Singula/releases/latest)**（最低要求 Android 8.0 / API 26；同签名版本可直接覆盖安装并保留全部本地数据）。
+1. 下载 **[`Singula-0.2.4.apk`](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-0.2.4.apk)**，支持 Android 8.0 及以上版本。升级前请导出重要对话，给 SQLite 迁移和本机快照预留空间。直接覆盖安装，卸载或清除应用数据会同时删除本机快照。
 2. 打开 **设置 → 模型与 API** 填写你的服务商 API Key（并按需配置 AI 生图通道）。
 3. 按需开启特色能力：
    - **设置 → 聊天记忆**：开启跨会话分层记忆、夜间 Dream、AI 日记与热力图；
@@ -142,7 +144,9 @@
 
 ### 2. 一条命令连上电脑端远程编程（Code 模式）
 
-在电脑上安装 **Node.js 24+**，然后克隆此仓库，或用 GitHub 的 **Code → Download ZIP** 下载并解压。在仓库目录打开终端：
+在电脑上安装 **Node.js 24+**，解压 [Gateway 压缩包](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-Gateway-for-0.2.4.zip) 或克隆此仓库。在包含 `gateway/` 的目录打开终端。
+
+升级时请先等任务结束，停止旧 Gateway，保留 `gateway/.local/`，在原目录更新文件后用下方命令重新启动。Code 经加密中转完成配对后，先尝试局域网直连，再借助 STUN 尝试跨网直连。直连失败时自动回到中转。启动前设置 `SINGULA_P2P=lan` 可关闭外部 STUN 探测，`SINGULA_P2P=off` 可仅使用中转。
 
 ```powershell
 # Windows（PowerShell 或命令提示符）
@@ -181,7 +185,7 @@ pnpm dev
   -AndroidJar 'C:/path/to/android-35/android.jar'
 ```
 
-构建产物输出至 `build/Singula-0.2.0.apk`。
+构建产物输出至 `build/Singula-0.2.4.apk`。
 
 ---
 

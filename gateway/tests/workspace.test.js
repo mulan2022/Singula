@@ -31,6 +31,52 @@ async function expectError(client, type, sessionId, requestedPath, code) {
   assert.equal(JSON.stringify(error).includes(requestedPath), false);
 }
 
+test('chunked upload is bounded, retryable and atomically published without clobbering', async (t) => {
+  const { client, cwd, sessionId } = await openWorkspace(t);
+  const name = 'chunks.bin';
+  const transferId = randomUUID();
+  const part = 192 * 1024;
+  const size = part + 1;
+  const upload = async (offset, bytes, options = {}, error = false) => {
+    const requestId = randomUUID();
+    client.send({ type: 'workspace/upload', sessionId, transferId, requestId, size, path: name, offset,
+      base64: bytes.toString('base64'), ...options });
+    return client.next(error ? 'workspace/upload/error' : 'workspace/upload/result', m => m.requestId === requestId);
+  };
+  const head = Buffer.alloc(part, 11);
+  const tail = Buffer.from([13]);
+  assert.equal((await upload(0, head, { path: '../nope' }, true)).code, 'workspace_path_rejected');
+  assert.equal((await upload(0, head, { size: 129 * MIB }, true)).code, 'invalid_request');
+  assert.equal((await upload(part, tail, {}, true)).code, 'upload_gap');
+  assert.equal((await upload(0, head)).next, part);
+  await assert.rejects(stat(path.join(cwd, name)), { code: 'ENOENT' });
+  assert.equal((await upload(0, Buffer.alloc(part), {}, true)).code, 'upload_gap');
+  assert.equal((await upload(0, head)).next, part);
+  assert.equal((await upload(part, tail)).next, size);
+  assert.equal((await upload(part, tail)).next, size);
+  assert.equal((await upload(0, head, { transferId: randomUUID() }, true)).code, 'workspace_exists');
+  assert.deepEqual(await readFile(path.join(cwd, name)), Buffer.concat([head, tail]));
+});
+
+test('protocol negotiation enables range reads of large non-APK files without changing legacy preview limits', async (t) => {
+  const { client, cwd, sessionId } = await openWorkspace(t);
+  const name = 'backup.zip';
+  const contents = Buffer.alloc(30 * MIB + 3, 0x5b);
+  await writeFile(path.join(cwd, name), contents);
+  await expectError(client, 'workspace/read', sessionId, name, 'workspace_file_too_large');
+  client.send({ type: 'gateway/config', protocol: 2 });
+  assert.equal((await client.next('gateway/config/result')).protocol, 2);
+  client.send({ type: 'workspace/read', sessionId, path: name });
+  const metadata = await client.next('workspace/read/result');
+  assert.equal(metadata.size, contents.length);
+  assert.equal(metadata.base64, undefined);
+  const offset = 30 * MIB;
+  client.send({ type: 'workspace/download', sessionId, requestId: randomUUID(), path: name,
+    revision: metadata.downloadRevision, offset });
+  const tail = await client.next('workspace/download/result');
+  assert.deepEqual(Buffer.from(tail.base64, 'base64'), contents.subarray(offset));
+});
+
 test('APK download returns metadata and transfers original bytes beyond the preview limit', async (t) => {
   const { client, cwd, sessionId } = await openWorkspace(t);
   const name = '测试 安装包.APK';
@@ -59,6 +105,12 @@ test('APK download returns metadata and transfers original bytes beyond the prev
     offset += bytes.length;
   }
   assert.equal(digest.digest('hex'), createHash('sha256').update(original).digest('hex'));
+  client.send({ ...request, offset: 17, requestId: 'resume', maxBytes: 32768 });
+  const resumed = await client.next('workspace/download/result');
+  assert.equal(resumed.offset, 17);
+  assert.deepEqual(Buffer.from(resumed.base64, 'base64'), original.subarray(17, 17 + 32768));
+  client.send({ ...request, offset: 0, requestId: 'invalid-size', maxBytes: -1 });
+  assert.equal((await client.next('workspace/download/error')).code, 'invalid_request');
 
   client.send({ ...request, requestId: 'range', offset: metadata.size + 1 });
   assert.equal((await client.next('workspace/download/error')).code, 'invalid_request');

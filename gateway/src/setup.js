@@ -124,15 +124,7 @@ function copyToClipboard(text) {
   return false;
 }
 
-async function main() {
-  const pairOnly = process.argv.includes('--pair-only') || process.argv.includes('--no-start');
-  const skipCopy = process.argv.includes('--no-copy');
-
-  console.log('');
-  console.log('==============================================================');
-  console.log('  Singula Gateway · 一键接入本地 Harness & Relay 配对');
-  console.log('==============================================================');
-  console.log('');
+async function reportHarnesses() {
   console.log('正在扫描本机已安装的 Coding Harness...');
 
   const results = await Promise.all(SUPPORTED_AGENTS.map((id) => probeHarness(id)));
@@ -151,7 +143,16 @@ async function main() {
     console.log(`已自动接入 ${readyCount} 个本机 Harness，无需额外配置！`);
     console.log('');
   }
+}
 
+async function main() {
+  const pairOnly = process.argv.includes('--pair-only') || process.argv.includes('--no-start');
+  const skipCopy = process.argv.includes('--no-copy');
+  console.log('');
+  console.log('==============================================================');
+  console.log('  Singula Gateway · 一键接入本地 Harness & Relay 配对');
+  console.log('==============================================================');
+  console.log('');
   const config = await loadConfig();
   const relayEnabled = process.env.SINGULA_RELAY_DISABLED !== '1';
   const identity = pairOnly || relayEnabled ? await loadRelayIdentity() : undefined;
@@ -163,7 +164,8 @@ async function main() {
       if (error?.code !== 'EADDRINUSE') throw error;
       throw new Error(`地址 ${config.host}:${config.port} 已被占用。如果 Gateway 已在运行，请使用原来的窗口。否则请释放端口，或设置 SINGULA_GATEWAY_PORT 后重试。`, { cause: error });
     }
-    if (!relayEnabled) return;
+    // Probing can spawn CLI helpers. Only do it for a successfully bound host.
+    if (!relayEnabled) return reportHarnesses();
     console.log('');
   }
 
@@ -179,6 +181,7 @@ async function main() {
   console.log('手机端操作：打开 Singula → Code → 粘贴上方 sgr1. 配对码 → 点击「连接」');
   console.log('--------------------------------------------------------------');
   console.log('');
+  if (!pairOnly) await reportHarnesses();
 }
 
 main().catch((error) => {

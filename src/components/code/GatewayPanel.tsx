@@ -1,11 +1,18 @@
 import clsx from 'clsx'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   connectGateway,
   connectGatewayRelay,
+  gatewayRoute,
+  subscribeGatewayRoute,
+  codeTitle,
+  visiblePrompt,
+  restartRelay,
+  DownloadInterrupted,
   sendGatewayCommand,
   streamWorkspaceDownload,
+  uploadWorkspaceFile,
   subscribeGatewayMessages,
   type GatewayAgent,
   type GatewayGitFile,
@@ -112,7 +119,7 @@ const loadPersistedGatewaySession = (): PersistedGatewaySession | null => {
       ? parsed.entries.filter((item): item is ChatEntry =>
           Boolean(item) && typeof item.id === 'string' && typeof item.text === 'string' &&
           (item.role === 'user' || item.role === 'assistant' || item.role === 'tool'),
-        ).slice(-PERSIST_MAX_ENTRIES)
+        ).slice(-PERSIST_MAX_ENTRIES).map(item => item.role === 'user' ? { ...item, text: visiblePrompt(item.text) } : item)
       : []
     return {
       sessionId: parsed.sessionId,
@@ -180,7 +187,7 @@ const parentWorkspacePath = (path: string) => {
   const separator = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
   return separator < 0 ? '.' : normalized.slice(0, separator) || '.'
 }
-const MAX_WORKSPACE_UPLOAD_BYTES = 16 * 1024 * 1024
+const uploadLimit = (modern: boolean) => (modern ? 128 : 16) * 1024 * 1024
 const workspaceUploadPath = (directory: string, name: string) => {
   const base = directory.trim().replace(/[\\/]+$/, '')
   return !base || base === '.' ? name : `${base}/${name}`
@@ -291,11 +298,11 @@ const isHtmlFile = (file: GatewayWorkspaceFile) =>
   file.mime === 'text/html' || /\.html?$/iu.test(file.name)
 
 const deriveSessionTitle = (entries: ChatEntry[], cwd: string, fallback = '') => {
-  const cleanFallback = fallback.trim()
-  if (cleanFallback) { return cleanFallback }
+  const cleanFallback = codeTitle(fallback)
+  if (cleanFallback && cleanFallback !== projectName(cwd)) { return cleanFallback }
   const firstUser = entries.find((item) => item.role === 'user' && item.text.trim())
   if (firstUser) {
-    return firstUser.text.replace(/\s+/gu, ' ').trim().slice(0, 48)
+    return codeTitle(firstUser.text) || projectName(cwd)
   }
   return projectName(cwd)
 }
@@ -413,6 +420,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [sessionId, setSessionId] = useState(initialSaved?.sessionId ?? '')
   const [entries, setEntries] = useState<ChatEntry[]>(initialSaved?.entries ?? [])
   const [draft, setDraft] = useState('')
+  const [unconfirmedDraft, setUnconfirmedDraft] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [composerUploading, setComposerUploading] = useState(false)
   const [running, setRunning] = useState(false)
@@ -440,9 +448,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [uploadPath, setUploadPath] = useState('.')
   const [uploading, setUploading] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [transfer, setTransfer] = useState({ name: '', bytes: 0, total: 0, retry: 0 })
   const [subscriptionQuotaAgents, setSubscriptionQuotaAgents] = useState<readonly SubscriptionAgent[]>([])
   const downloadRef = useRef<AbortController | null>(null)
-  useEffect(() => () => { downloadRef.current?.abort() }, [])
+  const uploadRef = useRef<AbortController | null>(null)
+  useEffect(() => () => { downloadRef.current?.abort(); uploadRef.current?.abort() }, [])
   const sessionRef = useRef(initialSaved?.sessionId ?? '')
   const nativeSessionRef = useRef(initialSaved?.nativeSessionId ?? '')
   const workspaceGuidedSessionRef = useRef('')
@@ -465,6 +475,30 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const entriesRef = useRef(entries)
   entriesRef.current = entries
   const runningRef = useRef(running)
+  const protocol = useRef(1)
+  const [modern, setModern] = useState(false)
+  const route = useSyncExternalStore(subscribeGatewayRoute, gatewayRoute)
+  const [checking, setChecking] = useState(false)
+  const probe = useRef<{ id: string; sent: number } | null>(null)
+  const lastRevision = useRef(-1)
+  const missedEvents = useRef(false)
+  const observeRevision = (value?: number) => {
+    if (value === undefined) { return }
+    if (lastRevision.current >= 0 && value > lastRevision.current + 1) { missedEvents.current = true }
+    lastRevision.current = value
+  }
+  const lastEvent = useRef(Date.now())
+  const awaitingSend = useRef<{ session: string; id: string; row: string; text: string } | null>(null)
+  const restoreUnconfirmed = () => {
+    const pending = awaitingSend.current
+    if (!pending || pending.session !== sessionRef.current) { return }
+    awaitingSend.current = null
+    workspaceGuidedSessionRef.current = ''
+    setEntries(current => current.filter(entry => entry.id !== pending.row))
+    setDraft(current => current ? pending.text + '\n\n' + current : pending.text)
+    setUnconfirmedDraft(true)
+    setRunning(false)
+  }
   runningRef.current = running
   const noticeRef = useRef(notice)
   noticeRef.current = notice
@@ -514,6 +548,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
 
   const newId = (prefix: string) => `${prefix}-${++nextId.current}`
   const resetWorkspace = () => {
+    uploadRef.current?.abort()
+    uploadRef.current = null
     downloadRef.current?.abort()
     downloadRef.current = null
     workspaceOperation.current = null
@@ -601,6 +637,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (event.kind === 'turn_ended') {
+      awaitingSend.current = null
+      setChecking(false)
       activeAssistant.current = ''
       activeMessage.current = ''
       setRunning(false)
@@ -638,18 +676,21 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   useEffect(() => subscribeGatewayMessages((message) => {
-    if (message.type === 'workspace/download/result' || message.type === 'workspace/download/error' ||
+    if (message.type === 'workspace/upload/result' || message.type === 'workspace/upload/error' ||
+      message.type === 'workspace/download/result' || message.type === 'workspace/download/error' ||
       message.type === 'subscription/quotas/result') { return }
     if (message.type === 'gateway/open') {
+      probe.current = null
+      setChecking(false)
       setError('')
       try {
-        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: loadCodeIdleTimeoutMs() })
+        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: loadCodeIdleTimeoutMs(), protocol: 2 })
       } catch {
         // Ignore transient config sync error.
       }
       if (sessionRef.current) {
         try {
-          sendGatewayCommand({ type: 'sessions/active' })
+          if (!relayOffer) { sendGatewayCommand({ type: 'sessions/active' }) }
           if (!pendingReattachRef.current) {
             sendGatewayCommand({ type: 'session/sync', sessionId: sessionRef.current })
           }
@@ -696,8 +737,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setHistoryLoading(false)
       if (phaseRef.current !== 'chat') {
         setCwd((current) => directories.includes(current) ? current : directories[0] || current)
+        setError('')
       }
-      setError('')
       if (wasHistoryOp) {
         setPhase('history')
       }
@@ -821,6 +862,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       const operation = historyOperation.current
       historyOperation.current = null
+      if (message.code === 'prompt_failed') { restoreUnconfirmed() }
       setError(message.code === 'resume_in_use' ? tRef.current('gatewayResumeInUse') : message.message)
       setNotice('')
       setRunning(false)
@@ -839,6 +881,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'gateway/close') {
+      probe.current = null
+      protocol.current = 1
+      setModern(false)
+      setChecking(false)
       setSubscriptionQuotaAgents([])
       const quickUpload = composerUploadResolver.current
       if (quickUpload) {
@@ -847,9 +893,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       const operation = historyOperation.current
       historyOperation.current = null
-      workspaceOperation.current = null
+      if (!uploadRef.current) { workspaceOperation.current = null }
       setWorkspaceLoading(false)
-      setUploading(false)
+      if (!uploadRef.current) { setUploading(false) }
       const reconnecting = message.message === 'Singula Relay reconnecting'
       if (reconnecting && sessionRef.current) {
         setNotice(tRef.current('gatewayConnecting'))
@@ -869,6 +915,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'session/created') {
+      if (awaitingSend.current?.session === sessionRef.current) { restoreUnconfirmed() }
+      lastRevision.current = -1
+      setRunning(false)
       const keepReattachedEntries = reattachingCreateRef.current
       reattachingCreateRef.current = false
       pendingReattachRef.current = null
@@ -939,6 +988,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'sessions/active/result') {
+      if (protocol.current === 1 && probe.current && sessionRef.current) {
+        probe.current = null
+        const active = message.sessions.find(item => item.sessionId === sessionRef.current)
+        if (!active?.running || awaitingSend.current) {
+          sendGatewayCommand({ type: 'session/sync', sessionId: sessionRef.current })
+        }
+      }
       setLiveSessions((current) => {
         const byId = new Map(current.map((item) => [item.sessionId, item]))
         return message.sessions.map((item) => {
@@ -1001,6 +1057,19 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     }
     if (message.type === 'session/sync/result') {
       if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
+      lastRevision.current = message.revision ?? -1
+      missedEvents.current = false
+      lastEvent.current = Date.now()
+      setChecking(message.pending)
+      setAborting(false)
+      activeAssistant.current = ''
+      activeMessage.current = ''
+      const pending = awaitingSend.current
+      const confirmed = pending?.session === message.sessionId && (message.lastInputId === pending.id ||
+        (protocol.current === 1 && [...message.entries].reverse().find(entry => entry.role === 'user')?.text === pending.text))
+      const missing = pending && pending.session === message.sessionId && !confirmed && !message.running
+      if (missing) { restoreUnconfirmed() }
+      else if (confirmed) { awaitingSend.current = null }
       nativeSessionRef.current = message.nativeSessionId || nativeSessionRef.current
       if (message.model) { setModel(message.model) }
       setRunning(message.running)
@@ -1008,36 +1077,65 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setNotice(message.running ? tRef.current('gatewayRunning') : tRef.current('gatewaySessionReady'))
       if (message.entries.length > 0) {
         setEntries((current) => {
-          const lastSynced = message.entries[message.entries.length - 1]
-          const lastCurrent = [...current].reverse().find((item) => item.role === 'user' || item.role === 'assistant')
-          if (lastCurrent && lastSynced && lastCurrent.role === lastSynced.role && lastCurrent.text === lastSynced.text) {
-            return current
+          // Restore the overlapping tail only. Native history can be much longer
+          // than the Gateway's rolling window and tool cards are local.
+          const synced = message.entries
+          const plain = current.filter(item => item.role !== 'tool')
+          let start = 0
+          let overlap = 0
+          for (let i = plain.length - 1; i >= Math.max(0, plain.length - synced.length); i--) {
+            const entry = plain[i]
+            const j = synced.findLastIndex(item => entry.role === item.role && entry.text === item.text)
+            if (j < 0) { continue }
+            start = j
+            overlap = plain.length - i
+            if (entry.role === 'user') { break }
           }
-          const syncedCount = message.entries.length
-          const currentPlain = current.filter((item) => item.role === 'user' || item.role === 'assistant')
-          if (currentPlain.length <= syncedCount) {
-            return message.entries.map((item) => ({
-              id: newId(`sync-${item.role}`),
-              role: item.role,
-              text: item.text,
-            }))
-          }
-          // Preserve earlier restored history and append only any newer synced turns.
-          const tail = message.entries.slice(-2)
-          const additions: ChatEntry[] = []
-          for (const item of tail) {
-            const exists = current.slice(-4).some((existing) => existing.role === item.role && existing.text === item.text)
-            if (!exists) {
-              additions.push({ id: newId(`sync-${item.role}`), role: item.role, text: item.text })
+          // A partial first assistant message has no preceding prompt on
+          // some resumed sessions. Keep that bubble when the prefix matches.
+          if (!overlap && plain.at(-1)?.role === 'assistant' && synced[0].role === 'assistant' &&
+              synced[0].text.startsWith(plain[plain.length - 1].text)) { overlap = 1 }
+          const next = [...current]
+          let cursor = overlap ? current.indexOf(plain[plain.length - overlap]) : current.length
+          let last: ChatEntry | undefined
+          for (const item of synced.slice(start)) {
+            while (next[cursor]?.role === 'tool') { cursor++ }
+            const local = next[cursor]
+            if (local?.role === item.role && (item.role === 'assistant' || local.text === item.text)) {
+              last = { ...local, text: item.text }
+              next[cursor] = last
+            } else {
+              last = { id: newId('sync-' + item.role), role: item.role, text: item.text }
+              next.splice(cursor, 0, last)
             }
+            cursor++
           }
-          return additions.length > 0 ? [...current, ...additions] : current
+          if (message.running && last?.role === 'assistant') {
+            activeAssistant.current = last.id
+            activeMessage.current = message.activeMessageId ?? ''
+          }
+          return next
         })
       }
       return
     }
     if (message.type === 'gateway/config/result') {
+      protocol.current = message.protocol
+      setModern(message.protocol === 2)
       setSubscriptionQuotaAgents(message.subscriptionQuotaAgents)
+      return
+    }
+    if (message.type === 'session/status/result') {
+      if (probe.current?.id !== message.requestId || message.sessionId !== sessionRef.current) { return }
+      probe.current = null
+      if (message.pending) { setChecking(true); return }
+      if (message.lastInputId && message.lastInputId === awaitingSend.current?.id) { awaitingSend.current = null }
+      if (!message.exists || runningRef.current !== message.running || awaitingSend.current ||
+          missedEvents.current || lastRevision.current !== message.revision) {
+        sendGatewayCommand({ type: 'session/sync', sessionId: message.sessionId })
+      } else {
+        setChecking(message.running && Date.now() - lastEvent.current > 30_000)
+      }
       return
     }
     if (!sessionRef.current || message.sessionId !== sessionRef.current) {
@@ -1087,15 +1185,25 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'session/event') {
+      lastEvent.current = Date.now()
+      setChecking(false)
+      observeRevision(message.revision)
       applySessionEvent(message.event)
     } else if (message.type === 'session/prompt/result') {
-      setRunning(message.accepted)
+      observeRevision(message.revision)
+      const pending = awaitingSend.current
+      if (!pending || pending.session !== message.sessionId || (protocol.current === 2 &&
+          message.inputId && pending.id !== message.inputId)) { return }
+      if (message.accepted) { awaitingSend.current = null } else { restoreUnconfirmed() }
+      setRunning(message.running ?? message.accepted)
       if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayPromptRejected')) }
     } else if (message.type === 'session/abort/result') {
       setAborting(false)
-      setRunning(false)
       const stopped = message.accepted || message.code === 'no_active_turn'
       if (stopped) {
+        awaitingSend.current = null
+        setChecking(false)
+        setRunning(false)
         activeAssistant.current = ''
         activeMessage.current = ''
         setEntries((current) => current.map((entry) => entry.role === 'tool' && entry.toolState === 'running'
@@ -1107,7 +1215,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         setError(message.message || message.code || tRef.current('gatewayAbortRejected'))
       }
     }
-  }), [])
+  }), [relayOffer])
 
   useEffect(() => {
     try {
@@ -1121,6 +1229,41 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setPhase((current) => current === 'loading' ? 'selection' : current)
     }
   }, [port, token, relayOffer])
+
+  // Check liveness independently of generation speed. Only synchronize state,
+  // never replay a prompt, if an acknowledgement or final event was lost.
+  useEffect(() => {
+    if (phase !== 'chat' || !sessionId) { return }
+    probe.current = null
+    lastRevision.current = -1
+    missedEvents.current = false
+    const check = () => {
+      if (document.hidden || sessionRef.current !== sessionId) { return }
+      const now = Date.now()
+      if (probe.current) {
+        if (now - probe.current.sent < 15_000) { return }
+        probe.current = null
+        setNotice(tRef.current('gatewayConnecting'))
+        if (!restartRelay()) { connectGateway(port, token) }
+        return
+      }
+      if (protocol.current !== 2 && !runningRef.current && !awaitingSend.current) { return }
+      const id = crypto.randomUUID()
+      probe.current = { id, sent: now }
+      try {
+        if (protocol.current === 2) { sendGatewayCommand({ type: 'session/status', sessionId, requestId: id }) }
+        else { sendGatewayCommand({ type: 'sessions/active' }) }
+      } catch { setChecking(true) }
+    }
+    const interval = window.setInterval(check, 10_000)
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('online', check)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('online', check)
+    }
+  }, [phase, sessionId, port, token])
 
   useEffect(() => {
     if (phase === 'chat' && sessionId && agentId && cwd) {
@@ -1279,7 +1422,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setAgentId(targetAgent)
     setModel(nextModel)
     resumeRef.current = session.id
-    resumeTitleRef.current = session.name || session.preview || ''
+    resumeTitleRef.current = session.name || codeTitle(session.preview)
     resumeConfig.current = { agent: targetAgent, cwd: session.cwd, model: nextModel }
     historyOperation.current = 'history'
     setEntries([])
@@ -1322,14 +1465,38 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     }
   }
 
+  const uploadBlocks = async (session: string, path: string, file: File, progress?: (sent: number, total: number) => void) => {
+    if (uploadRef.current || sessionRef.current !== session) { throw new Error(t('gatewayClosed')) }
+    const controller = new AbortController()
+    uploadRef.current = controller
+    try {
+      await uploadWorkspaceFile(session, path, file, controller.signal, progress)
+      controller.signal.throwIfAborted()
+      return path
+    } catch (error) {
+      if (error instanceof DownloadInterrupted) { throw new Error(t('gatewayUploadInterrupted')) }
+      throw error
+    } finally {
+      if (uploadRef.current === controller) { uploadRef.current = null }
+    }
+  }
+
   const uploadSingleComposerFile = async (
     activeSession: string,
     rawFile: File,
     onProgress?: (sent: number, total: number) => void,
   ): Promise<string> => {
-    const file = await prepareUploadFile(rawFile)
+    const file = modern ? rawFile : await prepareUploadFile(rawFile)
     const cleanName = file.name.replace(/[\\/]/gu, '_').trim() || 'upload.bin'
+    if (modern && file.size > 0) {
+      try { return await uploadBlocks(activeSession, cleanName, file, onProgress) }
+      catch (error) {
+        if ((error as { code?: string }).code !== 'workspace_exists') { throw error }
+        return uploadBlocks(activeSession, withTimestampSuffix(cleanName), file, onProgress)
+      }
+    }
     const base64 = await fileToBase64(file)
+    if (sessionRef.current !== activeSession) { throw new Error(t('gatewayClosed')) }
     const attempt = (targetPath: string) => new Promise<string>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         if (composerUploadResolver.current?.path === targetPath) {
@@ -1374,8 +1541,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     if (!files || files.length === 0) { return }
     const accepted: File[] = []
     for (const file of Array.from(files)) {
-      if (file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
-        setError(t('gatewayWorkspaceUploadTooLarge'))
+      if (file.size > uploadLimit(modern)) {
+        setError(t(modern ? 'gatewayLargeUploadLimit' : 'gatewayWorkspaceUploadTooLarge'))
         continue
       }
       accepted.push(file)
@@ -1389,7 +1556,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const send = async () => {
     const rawText = draft.trim()
     const filesToUpload = pendingFiles
-    if (phase !== 'chat' || (!rawText && filesToUpload.length === 0) || !sessionId || running || aborting || composerUploading) {
+    if (phase !== 'chat' || (!rawText && filesToUpload.length === 0) || !sessionId || running ||
+        awaitingSend.current?.session === sessionId || aborting || composerUploading) {
       return
     }
     const activeSession = sessionRef.current || sessionId
@@ -1404,14 +1572,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           const prefix = `${t('gatewayUploadingFiles')} (${idx + 1}/${filesToUpload.length}) ${file.name}`
           setNotice(prefix)
           const savedPath = await uploadSingleComposerFile(
-            sessionRef.current || activeSession,
+            activeSession,
             file,
             (sent, total) => setNotice(`${prefix} · ${Math.round((sent / total) * 100)}%`),
           )
           uploadedPaths.push(savedPath)
         }
-        const currentSession = sessionRef.current || activeSession
-        if (!currentSession) {
+        if (sessionRef.current !== activeSession) {
           setComposerUploading(false)
           setNotice('')
           return
@@ -1430,28 +1597,35 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setComposerUploading(false)
     }
 
-    const sendSession = sessionRef.current || activeSession
-    if (!sendSession) { return }
+    const sendSession = sessionRef.current
+    if (!sendSession || sendSession !== activeSession) { return }
     let wireText = finalText
     const targetCwd = cwdRef.current.trim()
     if (workspaceGuidedSessionRef.current !== sendSession && targetCwd && targetCwd !== '.') {
       workspaceGuidedSessionRef.current = sendSession
-      wireText = `[Singula Workspace Note: Current project directory is "${targetCwd}". Always save newly created or generated files (HTML, 3D scenes, images, PDFs, documents, scripts) inside this project directory rather than C:\\ default/temp folders, and mention their relative paths in your reply.]\n\n${finalText}`
+      wireText = `${finalText}\n\n[Singula Workspace Note: Current project directory is "${targetCwd}". Always save newly created or generated files (HTML, 3D scenes, images, PDFs, documents, scripts) inside this project directory rather than C:\\ default/temp folders, and mention their relative paths in your reply.]`
     }
     stickToBottom.current = true
     setAtBottom(true)
-    setEntries((current) => [...current, { id: newId('user'), role: 'user', text: finalText }])
+    const row = newId('user')
+    const inputId = crypto.randomUUID()
+    awaitingSend.current = { session: sendSession, id: inputId, row, text: finalText }
+    lastEvent.current = Date.now()
+    setChecking(false)
+    setEntries((current) => [...current, { id: row, role: 'user', text: finalText }])
     activeAssistant.current = ''
     activeMessage.current = ''
     setDraft('')
+    setUnconfirmedDraft(false)
     setError('')
     setNotice('')
     setRunning(true)
     try {
-      sendGatewayCommand({ type: 'session/prompt', sessionId: sendSession, text: wireText })
+      sendGatewayCommand({ type: 'session/prompt', sessionId: sendSession, text: wireText,
+        ...(protocol.current === 2 ? { inputId } : {}) })
     } catch (cause) {
-      setRunning(false)
-      setError(nativeError(cause))
+      restoreUnconfirmed()
+      if (!(cause instanceof DownloadInterrupted)) { setError(nativeError(cause)) }
     }
   }
 
@@ -1703,7 +1877,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     },
     syncIdleTimeout: (ms: number) => {
       try {
-        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: ms })
+        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: ms, protocol: 2 })
       } catch {
         // Synced on next gateway/open.
       }
@@ -1808,8 +1982,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const uploadWorkspace = async (file: File | undefined) => {
     const activeSession = sessionRef.current
     if (!file || !activeSession || uploading || workspaceLoading) { return }
-    if (file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
-      setWorkspaceError(t('gatewayWorkspaceUploadTooLarge'))
+    if (file.size > uploadLimit(modern)) {
+      setWorkspaceError(t(modern ? 'gatewayLargeUploadLimit' : 'gatewayWorkspaceUploadTooLarge'))
       setWorkspaceNotice('')
       return
     }
@@ -1823,6 +1997,17 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setWorkspaceError('')
     setWorkspaceNotice('')
     try {
+      if (modern && file.size > 0) {
+        await uploadBlocks(activeSession, path, file, (bytes, total) => {
+          setWorkspaceNotice(`${name} · ${Math.floor(100 * bytes / total)}%`)
+        })
+        if (sessionRef.current !== activeSession || workspaceOperation.current !== operation) { return }
+        workspaceOperation.current = null
+        setUploading(false)
+        setWorkspaceNotice(t('gatewayWorkspaceUploaded', { path }))
+        loadWorkspaceRef.current(directory)
+        return
+      }
       const base64 = await fileToBase64(file)
       if (sessionRef.current !== activeSession || workspaceOperation.current !== operation) { return }
       sendGatewayCommand({ type: 'workspace/write', sessionId: activeSession, path, base64 })
@@ -1846,8 +2031,16 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setWorkspaceError('')
     try {
       if (file.downloadRevision) {
-        const source = streamWorkspaceDownload(activeSession, { ...file, downloadRevision: file.downloadRevision }, controller.signal)
-        await saveLocalFileStream(file.name, file.mime, source, controller.signal)
+        const download = { ...file, downloadRevision: file.downloadRevision }
+        const progress = (bytes: number, retry: number) => {
+          if (downloadRef.current === controller) { setTransfer({ name: file.name, bytes, total: file.size, retry }) }
+        }
+        progress(0, 0)
+        const source = (offset: number) => streamWorkspaceDownload(activeSession, download, controller.signal, offset, progress, modern)
+        await saveLocalFileStream(file.name, file.mime, source, controller.signal, {
+          revisionKey: JSON.stringify([activeSession, file.relativePath, file.downloadRevision, file.size]),
+          size: file.size,
+        })
         return
       }
       let blob: Blob
@@ -1861,11 +2054,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       await saveLocalFile(file.name, blob)
     } catch (cause) {
-      if (!controller.signal.aborted && sessionRef.current === activeSession) { setWorkspaceError(nativeError(cause)) }
+      if (!controller.signal.aborted && sessionRef.current === activeSession) {
+        setWorkspaceError(cause instanceof DownloadInterrupted ? t('gatewayDownloadInterrupted') : nativeError(cause))
+      }
     } finally {
       if (downloadRef.current === controller) {
         downloadRef.current = null
-        if (!controller.signal.aborted) { setDownloading(false) }
+        setDownloading(false)
+        setTransfer({ name: '', bytes: 0, total: 0, retry: 0 })
       }
     }
   }
@@ -1986,7 +2182,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               ) : null}
             </div>
             <span className={styles.statusSubtitle}>
-              {running ? t('gatewayRunning') : phase === 'resumeError' ? t(resumeStatus) : notice || t('gatewayReady')}
+              {relayOffer && route !== 'offline' ? <span data-testid="gateway-route" data-route={route}>
+                {t(route === 'lan' ? 'gatewayRouteLan' : route === 'p2p' ? 'gatewayRouteP2p' :
+                  route === 'relay' ? 'gatewayRouteRelay' : 'gatewayRouteTrying')} ·{' '}
+              </span> : null}
+              {running ? t(checking ? 'gatewayChecking' : 'gatewayRunning') : phase === 'resumeError' ? t(resumeStatus) : notice || t('gatewayReady')}
             </span>
           </div>
           <div className={styles.controls}>
@@ -2129,10 +2329,18 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                     void uploadWorkspace(file)
                   }} />
               </div>
-              <span className={styles.historyMeta}>{t('gatewayWorkspaceUploadHint')}</span>
+              <span className={styles.historyMeta}>{t(modern ? 'gatewayLargeUploadHint' : 'gatewayWorkspaceUploadHint')}</span>
+              {uploading && modern ? <Button size="s" variant="outlined" onClick={() => uploadRef.current?.abort()}>{t('cancel')}</Button> : null}
             </div>
             {workspaceNotice ? <p className={styles.workspaceNotice} role="status"
               data-testid="workspace-notice">{workspaceNotice}</p> : null}
+            {downloading && transfer.name ? (
+              <div className={styles.workspaceNotice} data-testid="workspace-progress">
+                {transfer.name} · {formatFileSize(transfer.bytes)} / {formatFileSize(transfer.total)}
+                {transfer.retry ? <span role="status"> · {t('gatewayDownloadRetry', { count: String(transfer.retry) })}</span> : null}
+                {' '}<Button variant="outlined" size="s" onClick={() => downloadRef.current?.abort()}>{t('cancel')}</Button>
+              </div>
+            ) : null}
             {workspaceError ? <p className={`${styles.error} ${styles.workspaceError}`} role="alert"
               data-testid="workspace-error">{workspaceError}</p> : null}
             {workspaceLoading ? <p className={styles.workspaceStatus} role="status">
@@ -2248,6 +2456,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                 {(['gatewayQuickStatus', 'gatewayQuickSummary', 'gatewayQuickTests', 'gatewayQuickFix'] as const).map((key) => (
                   <button key={key} type="button" className={styles.quickChip}
                     onClick={() => {
+                      setUnconfirmedDraft(false)
                       setDraft(t(key))
                       promptRef.current?.focus()
                     }}>
@@ -2256,6 +2465,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                 ))}
               </div>
             ) : null}
+            {unconfirmedDraft ? <p className={styles.error} role="alert">{t('gatewayNotConfirmed')}</p> : null}
             {pendingFiles.length > 0 ? (
               <div className={styles.pendingFiles} data-testid="gateway-pending-files">
                 {pendingFiles.map((file, index) => (
@@ -2303,7 +2513,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               <textarea ref={promptRef} id="gateway-prompt" aria-label={t('gatewayPrompt')} rows={1} value={draft}
                 disabled={phase !== 'chat' || composerUploading}
                 placeholder={running ? t('gatewayPromptRunningPlaceholder') : t('gatewayPromptPlaceholder')}
-                onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+                onChange={(event) => { setUnconfirmedDraft(false); setDraft(event.target.value) }} onKeyDown={(event) => {
                   if (event.key === 'Escape' && running && !aborting) {
                     event.preventDefault()
                     abort()
@@ -2395,7 +2605,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                       data-testid={`gateway-history-${session.id}`} disabled={phase !== 'history'}
                       onClick={() => resume(session)}>
                       <div className={styles.historyItemTop}>
-                        <strong className={styles.historyTitle}>{session.name || session.id}</strong>
+                        <strong className={styles.historyTitle}>{session.name || codeTitle(session.preview) || projectName(session.cwd) + ' · ' + session.id.slice(-6)}</strong>
                         <time className={styles.historyMeta}>{formatUpdatedAt(session.updatedAt)}</time>
                       </div>
                       {session.preview ? <span className={styles.historyPreview}>{session.preview}</span> : null}

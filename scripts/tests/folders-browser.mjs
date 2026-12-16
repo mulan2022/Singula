@@ -261,7 +261,7 @@ try {
       const created = names.filter(name => name.endsWith('.zip') && !before.has(name))
       return created.length === 1 && !names.some(name => name.endsWith('.crdownload'))
         ? join(downloadDir, created[0]) : false
-    }, 240)
+    }, 600)
     await click('关闭')
     // Export filenames only contain the date; preserve the first ZIP before downloading the second.
     const preservedPath = join(downloadDir, name + '.zip')
@@ -323,11 +323,74 @@ try {
   })
   await send('Runtime.enable')
   await send('Log.enable')
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${seedLegacyDatabase})()` })
+  const seed = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${seedLegacyDatabase})()` })
   await send('Page.navigate', { url: origin })
   try {
+    await runFolderChecks()
+  } catch (error) {
+    console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 2000))
+    throw error
+  }
+  async function runFolderChecks() {
     await hasText('默认共享 ID 对话')
     assert.equal(await activeFolder(), '默认文件夹')
+    if (process.argv.includes('--recovery')) {
+      await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier })
+      const warning = () => evaluate('document.querySelector("[data-testid=history-warning]")?.innerText')
+      assert(!await warning())
+      const reload = async () => {
+        await evaluate("document.documentElement.setAttribute('data-old','1')")
+        await send('Page.reload')
+        await waitFor(() => evaluate("!document.documentElement.hasAttribute('data-old') && document.readyState==='complete'"))
+        await waitFor(warning)
+      }
+      await evaluate(`new Promise((resolve, reject) => {
+        const req = indexedDB.open('chat-demo')
+        req.onsuccess = () => {
+          const db = req.result
+          const tx = db.transaction(['sessions', 'sessionSummaries', 'favorites', 'folders'], 'readwrite')
+          tx.oncomplete = () => { db.close(); resolve(true) }
+          tx.onabort = () => reject(tx.error)
+          tx.objectStore('sessionSummaries').clear()
+          tx.objectStore('sessionSummaries').put({ id: 'absent', folderId: 'default', title: '无正文的旧摘要', fileIds: [] })
+          tx.objectStore('favorites').clear()
+          tx.objectStore('folders').clear()
+          const get = tx.objectStore('sessions').get(['default', 'shared-session'])
+          get.onsuccess = () => tx.objectStore('sessions').put({ ...get.result, folderId: 'orphan', title: '未列出的会话' })
+        }
+      })`)
+      await reload()
+      await hasText('默认共享 ID 对话')
+      assert.match(await warning(), /记录不完整/u)
+      assert(!(await pageText()).includes('无正文的旧摘要'))
+      await openFavorites()
+      await hasText('默认正文')
+      await click('关闭')
+      await selectFolder('临时找回的文件夹 1')
+      await selectTitle('未列出的会话')
+      await hasText('默认正文')
+      assert.deepEqual((await readStore('sessionSummaries')).map(row => row.id), ['absent'])
+      for (const name of ['folders', 'favorites']) {
+        assert.equal((await readStore(name)).length, 0, name + ' should remain unchanged')
+      }
+      await click('设置')
+      await click('数据管理')
+      await hasText('本次解除保护')
+      const disabled = (label) => evaluate(`[...document.querySelectorAll('button')].find(b => b.innerText.trim() === ${JSON.stringify(label)})?.disabled`)
+      assert.equal(await disabled('下载'), false)
+      assert.equal(await disabled('删除'), true)
+      await send('Page.navigate', { url: 'about:blank' })
+      await waitFor(() => evaluate("location.href === 'about:blank'"))
+      assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/u)
+      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'indexeddb' })
+      await send('Page.navigate', { url: origin })
+      await waitFor(warning)
+      assert.match(await warning(), /数据库与之前的记录不一致/u)
+      assert.equal(await localValue('chat-demo:active-folder'), 'orphan')
+      assert.equal((await readStore('sessions')).length, 0)
+      console.log('PASS missing folders, summaries, favorites, original rows preserved, replacement guard, reset DB warning')
+      return
+    }
     assert.equal(await evaluate('indexedDB.databases().then(items => items.find(db => db.name === "chat-demo").version)'), 15)
 
     // v13 records have no folder fields; migration must preserve every store under default.
@@ -574,7 +637,7 @@ try {
       'vault/entities/测试实体.md': '---\nname: 测试实体\naliases:\n- 测试别名\n---\n测试实体内容',
       'vault/raw/private.md': 'Raw logs must not become memory',
     }).map(([path, value]) => [path, strToU8(value)]))))
-    await dialogButton('聊天记忆')
+    await dialogButton('数据管理')
     await chooseFile('[data-testid=kimi-vault-file]', testVault)
     await hasText('已合并 2 个分区、1 条观察和 1 个实体')
     const vaultKey = scopedKey(workId, 'chat-demo:chat-memory')
@@ -635,9 +698,6 @@ try {
     assert.equal(retainedWorkFile, 'work-file-content')
 
     console.log('PASS v13-to-v15 migration; scoped settings/history; composite session/file keys; real ZIP export/import isolation; unchanged default/favorites; global favorite snapshots survive deletion')
-  } catch (error) {
-    console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 2000))
-    throw error
   }
 } finally {
   socket?.close()

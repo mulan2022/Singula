@@ -17,7 +17,7 @@
 ## 1. 一句话架构
 
 一个**没有后端**的聊天客户端：React 单页应用（rspack 打包成静态 `dist/`）+ 一层很薄的 Android WebView 壳。
-数据全在设备上（IndexedDB + localStorage + SharedPreferences），API Key 直连各家服务商。
+Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设置保存在 localStorage，手机工具使用 SharedPreferences。模型请求通过所选服务商发送。
 
 ```
   ┌─ android/  Java 壳（无 Gradle，javac + D8）────────────────────────┐
@@ -39,7 +39,7 @@
         ┌────────────────┼─────────────────┬──────────────────┐
         ▼                ▼                 ▼                  ▼
   chat/db.ts        memory.ts         services/api/*      i18n/zh.ts（源）
-  IndexedDB         Dream / RCC       HTTP / SSE / 多服务商   ← localStorage（设置）
+  SQLite / Web IDB  Dream / RCC       HTTP / SSE / 多服务商   ← localStorage（设置）
 ```
 
 **产物链**：`src/` →（`pnpm build`）→ `dist/` →（`build-android.ps1`）→ APK 内的 `assets/web/` + `classes.dex` + OCR 模型。
@@ -75,6 +75,8 @@
 | Chat / Code 分区与 SSH 配置 | `components/code/CodeView.tsx`、`services/code/androidCode.ts` | 密钥不进 localStorage；原生状态事件 `android-code-state` |
 | 远端 DSH / SSH 传输与 Code WebView | `MainActivity.java`、`DshSshController.java`、`DshRemoteBootstrap.java`、`CodeWebView.java`、`CodeSecrets.java` | 不改 ChatWebView 的本地资源/CSP 边界 |
 | OAR Gateway / harness 会话 / Relay | `gateway/`（Node 服务）、`services/code/gatewayClient.ts`、`relayPairing.ts`、`components/code/GatewayPanel.tsx`、`GatewayWsClient.java` | SSH 或 `wss://relay.paseo.sh` 受保护 E2EE；配对码只进 Keystore；无账号系统 |
+| Code 标题、断线恢复和大文件 | `components/sider/CodeSiderBody.tsx`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,relay,workspace,setup}.js` | [协议与复现方法](docs/code-gateway-reliability.md) · `scripts/tests/gateway-apk-download-browser.mjs` |
+| Code 局域网和 P2P | `gateway/src/direct-link.js`（手机和主机共用）、`direct-link.d.ts`、`direct-host.js`、`direct-worker.js`、`services/code/gatewayClient.ts` | WebRTC 走现有配对信令，`gateway/tests/direct-link.test.js` 覆盖切换和去重 |
 | SSH / WebSocket 依赖 | `scripts/ssh-dependencies.json`、`prepare-ssh.ps1` | 固定版本与 SHA-256；JAR 进入 `$libraryJars` |
 | 配色 / 明暗 / 玻璃材质 | `src/app/theme.css`、`global.css`、`theme.ts:19`（`Surface='welcome'\|'session'\|'floating'`）、`theme.ts:81 setSurface` | 组件内部写死颜色 |
 | 欢迎页背景 | `src/app/Cosmos.tsx` + `Cosmos.module.css` + `cosmos.css` | |
@@ -152,6 +154,7 @@
 | 新增设置项的标准动作 | ①`settings.ts` 加字段 + `KEYS` 条目 + `setXxx` ②`folderStorage` 已自动按 folder 隔离 ③UI 加在 `SettingsDialog` 对应分节 |
 | 文件夹作用域存储 | `chat/folderStorage.ts`（`readFolderValue:42`、`writeFolderValue:50`、`migrateLegacyFolderStorage:63`） |
 | IndexedDB 表 / 版本迁移 | `chat/db.ts`（`DB_VERSION=15`，表：`folders` `sessions` `sessionSummaries` `files` `sessionsStaging` `filesStaging` `requestJournals` `requestPayloads` `favorites` `favoriteSnapshots` `diaries`） |
+| Android 聊天主库、迁移、快照 | `chat/historyStorage.ts`（事务、旧库迁移）、`chat/historyNative.ts`（分块与桥接）、`chat/folderStorage.ts`（记忆与活动文件夹）、`HistoryBridge.java`、`HistoryVault.java`、`HistoryDatabase.java`、`AndroidHistoryDatabase.java`、`HistoryFiles.java`。见 `docs/local-history-recovery.md` 和 `scripts/tests/history-sqlite.mjs`。 |
 | 草稿（按文件夹 + 会话） | `chat/drafts.ts` |
 
 ### 3.6 Android 壳 / 桥
@@ -182,6 +185,7 @@
 | `pnpm build` | 产出 `dist/`（`scripts/build-web.mjs`） |
 | `pnpm type` / `pnpm lint` / `pnpm format` | tsc / oxlint / oxfmt |
 | `scripts/build-android.ps1 -Jdk … -BuildTools … -AndroidJar …` | 出 APK，内部会调 `prepare-ocr.ps1` 和 `pnpm build` |
+| GitHub Releases | 核对 `package.json`、`android/AndroidManifest.xml`、`CHANGELOG.md`、`README.md` 和 `README.zh-CN.md`。APK 和配套 Gateway ZIP 作为发布附件上传，不提交 `build/` 或 `gateway/.local/`。 |
 | `scripts/prepare-ocr.ps1` | 按固定版本 + SHA-256 下载 OCR AAR/模型到被忽略的 `build/ocr/`（首次需网络，可 `-Proxy`） |
 | `scripts/test-ocr.ps1 -Jdk …` | 纯 Java 单测（`scripts/tests/OcrFrameBufferTest.java`、`OcrTextGateTest.java`） |
 | `node scripts/tests/*-browser.mjs dist` | 浏览器回归（需先 `pnpm build`）：`favorites-browser` `folders-browser` `ocr-controls-browser` `floating-ball-browser` `request-capture-{tools,providers,continuation}`；纯 Node 的：`favorite-branches.mjs`、`folder-storage.mjs` |
@@ -238,7 +242,7 @@
 7. **发请求** DeepSeek 走 `api/client.ts:191 streamMessage`，其他服务商走 `api/providerClient.ts:387`；通道统一是 `providerTransport.ts`（APK 内 → `AndroidProviderApi`）
 8. **流式回包** `api/sse.ts` + `parseEvent.ts:195` → `reply.ts:74 applyEvent` 逐块写入 `AssistantMessage.blocks`
 9. **工具往返** `api/toolStep.ts:58`；手机工具执行在 `chat/phoneTools.ts:165`（真机动作落到 `PhoneToolsBridge.runIntent`）
-10. **落盘** `store.ts:241 persist` → `db.ts saveSession/saveSessionSummary`；失败进 `sessionSaveErrors`
+10. **落盘** `store.ts persist` → `db.ts saveSession` → `historyStorage.ts runHistory`。发送前写入问题、附件和摘要，流式回复每 5 秒尝试保存变化。失败进 `sessionSaveErrors`，切换文件夹和覆盖前用 `flushBeforeReset` 检查。
 11. **渲染** 订阅 `useChatStore` → `view.ts:176 buildReplyView` → `ReplyArea`
 12. **旁路** 悬浮窗 `store.ts:1632 notifyFloatingReply`；请求留档 `requestJournal.ts`（收藏用）
 
@@ -277,7 +281,7 @@ Web 侧的类型声明分散在各调用文件顶部的 `declare global { interf
 ## 7. 不变量与坑
 
 1. **IndexedDB 版本号 `DB_VERSION=15`**：加表/索引必须递增并在 `upgrade` 里迁移，用户数据不能清。
-2. **设置与内容分层**：设置 → localStorage（按文件夹作用域，`folderStorage`）；对话/附件/收藏 → IndexedDB。新增设置别直接 `localStorage.setItem`。
+2. **设置与内容分层**。设置由 `folderStorage` 按文件夹管理。Android 主页面的原生接口失效时停止读写，禁止退回 WebView 旧库。浏览器沿用 IndexedDB v15。
 3. **记忆注入按会话冻结**：已发送的历史前缀不能被新记忆改写（README 有明确承诺），不要"顺手在渲染时重读记忆"。
 4. **i18n 单向源**：`TranslationKey = keyof typeof zh`，`en.ts` 缺 key 会在类型上暴露；中文注释 ≠ 界面文案。
 5. **CSS Modules 类型是手写的**：带 `X.module.css.d.ts` 的组件，新增/改名 class 必须同步那份声明（它不会自动生成）。
@@ -295,12 +299,13 @@ Web 侧的类型声明分散在各调用文件顶部的 `declare global { interf
 
 | 数据 | 位置 | 读写入口 |
 | --- | --- | --- |
-| 会话、消息、附件原件 | IndexedDB `chat-demo` → `sessions` / `sessionSummaries` / `files` | `chat/db.ts` |
-| 收藏、快照、请求留档 | IndexedDB → `favorites` / `favoriteSnapshots` / `requestJournals` / `requestPayloads` | `chat/favorites.ts`、`api/requestCapture.ts` |
-| 历史导入暂存 | IndexedDB → `sessionsStaging` / `filesStaging` | `db.ts addStagingSession` → `commitStaging` |
-| 记忆库（常驻/分区/实体/观察） | localStorage（按文件夹） | `chat/memory.ts` |
+| 文件夹、会话、消息、附件、日记 | Android SQLite / Web IndexedDB 的 `folders`、`sessions`、`sessionSummaries`、`files`、`diaries` | `chat/db.ts`、`chat/historyStorage.ts` |
+| 收藏、快照、请求留档 | 同一事务层的 `favorites` / `favoriteSnapshots` / `requestJournals` / `requestPayloads` | `chat/favorites.ts`、`api/requestCapture.ts` |
+| 历史导入暂存 | `sessionsStaging` / `filesStaging`，空归档不能触发清空 | `db.ts addStagingSession` → `commitStaging` |
+| 记忆库、活动文件夹 | Android 以两份带校验的私有文件为准，Web 使用 localStorage | `folderStorage.ts`、`HistoryFiles.java` |
+| Android 本机快照 | `no_backup/singula-history-recovery/`，轮换两份自动快照，独立保留最近一次重要操作前的快照 | `HistoryVault.java`、`HistoryFiles.java` |
 | 设置、Key、模型、语言、主题 | localStorage（按文件夹） | `services/settings.ts` |
-| 草稿 | 内存 + localStorage | `chat/drafts.ts` |
+| 未发送草稿 | 当前页面内存 | `chat/drafts.ts` |
 | 手机工具开关、OCR 参数、心跳计划 | Android `SharedPreferences`（按文件夹哈希命名） | `PhoneToolsBridge.prefs` |
 
 ---

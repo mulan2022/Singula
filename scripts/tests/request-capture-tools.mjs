@@ -84,8 +84,10 @@ try {
         { type: 'message_stop' },
       ])
     }
-    const extended = body.safety_check?.level === 'high' && body.tools.some(tool => tool.name === 'deepseek_web_search')
-    if (!extended) return sse('', '请求丢失联网或安全配置')
+    // Both built-in web tools select the extended protocol. safety_check is optional.
+    const extended = ['deepseek_web_search','deepseek_read_url'].every(name =>
+      body.tools.some(tool => tool.name === name && tool.type === name))
+    if (!extended) return sse('', '请求丢失内置联网工具')
     if (user.content[0]?.type === 'tool_result') {
       if (user.content.some(block => block.type === 'tool_result' && typeof block.content !== 'string')) {
         return { rejection: JSON.stringify({ error: { message: "messages.76: only text content is supported in tool_result blocks with deepseek_web_search, deepseek_read_url, safety_check or title yet" } }) }
@@ -205,6 +207,7 @@ try {
     assert.deepEqual(second.messages.slice(0,first.messages.length), first.messages)
     assert.deepEqual(second.thinking, { type: 'enabled' })
     assert.deepEqual(second.tools, first.tools)
+    if (first.safety_check !== undefined) assert.deepEqual(first.safety_check, {level:'high'})
     assert.deepEqual(second.safety_check, first.safety_check)
     assert.deepEqual(second.title, first.title)
     assert.equal(second.messages.at(-2).content[0].signature, 'mock-signature')
@@ -217,7 +220,7 @@ try {
     assert.equal(blocks[2].source.data, 'bW9jay1zY3JlZW4=')
     assert.equal(await evaluate('window.fake.shots.length'), 1)
     assert.equal(await evaluate('window.fake.calls.length'), 1)
-    console.log('PASS text-only tool results and sibling image, multi-tool order, thinking signature, KV message prefix, web tools and safety')
+    console.log('PASS text-only tool results and sibling image, multi-tool order, thinking signature, KV message prefix, web tools and consistent optional safety field')
 
     await waitFor(()=>evaluate('document.querySelector("button[aria-label=收藏回复]")?.disabled===false'))
     await click('收藏回复')

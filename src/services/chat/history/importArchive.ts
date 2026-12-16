@@ -160,6 +160,7 @@ export const importArchive = async (
     fail('backupUnrecognized')
   }
   // index 只列出成功写出的会话，与会话文件一一对应。
+  if (!imported.size) { fail('backupEmptyArchive') }
   const listed = new Set(index?.map((entry) => entry.id))
   if (
     !index ||

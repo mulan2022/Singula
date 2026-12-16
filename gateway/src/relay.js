@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import WebSocket from 'ws';
+import { createHostLink } from './direct-host.js';
 import {
   exportPublicKey,
   exportSecretKey,
@@ -155,7 +156,10 @@ function transportFor(socket) {
 
 /** Minimal ws-compatible facade over one protected relay data channel. */
 class RelayClientSocket {
-  constructor() {
+  constructor(mode) {
+    this.mode = mode;
+    // Limit the burst even for older phones that cannot retry a lost response.
+    this.downloadChunkBytes = 64 * 1024;
     this.readyState = 0;
     this.handlers = { message: new Set(), close: new Set(), error: new Set() };
     this.channel = null;
@@ -170,7 +174,17 @@ class RelayClientSocket {
   }
 
   emit(event, ...args) {
+    if (event === 'close' || event === 'error') {
+      this.direct?.close();
+      this.direct = undefined;
+    }
     for (const handler of this.handlers[event] ?? []) handler(...args);
+  }
+
+  enableDirect() {
+    if (this.mode === 'off') return undefined;
+    this.direct ??= createHostLink(data => this.sendRelay(data), data => this.emit('message', data), this.mode);
+    return this.mode;
   }
 
   events() {
@@ -178,7 +192,7 @@ class RelayClientSocket {
       onopen: () => { this.readyState = 1; },
       onmessage: (data) => {
         const full = this.reassembler.push(data);
-        if (full !== null) this.emit('message', full);
+        if (full !== null && !this.direct?.receive(full)) this.emit('message', full);
       },
       onclose: () => {
         this.readyState = 3;
@@ -190,6 +204,10 @@ class RelayClientSocket {
   }
 
   send(data) {
+    if (!this.direct?.send(data)) this.sendRelay(data);
+  }
+
+  sendRelay(data) {
     if (this.readyState !== 1) throw new Error('Relay channel is not open.');
     if (!this.channel) {
       this.pending.push(data);
@@ -216,10 +234,11 @@ class RelayClientSocket {
     this.channel = channel;
     const pending = this.pending;
     this.pending = [];
-    for (const data of pending) this.send(data);
+    for (const data of pending) this.sendRelay(data);
   }
 
   close(code = 1000, reason = '') {
+    this.direct?.close();
     this.readyState = 3;
     if (this.channel) this.channel.close(code, reason);
     else this.transport?.close(code, reason);
@@ -228,7 +247,8 @@ class RelayClientSocket {
 
 /** Maintains an outbound host connection and one secure data channel per phone. */
 export class RelayHost {
-  constructor({ gateway, identity, endpoint = DEFAULT_RELAY_ENDPOINT }) {
+  constructor({ gateway, identity, endpoint = DEFAULT_RELAY_ENDPOINT, direct = process.env.SINGULA_P2P }) {
+    this.directMode = direct === 'off' || direct === 'lan' ? direct : 'auto';
     this.gateway = gateway;
     this.identity = identity;
     this.endpoint = endpoint;
@@ -282,11 +302,12 @@ export class RelayHost {
     this.records.set(connectionId, record);
     socket.on('error', () => {});
     socket.on('close', () => {
+      record.client?.direct?.close();
       if (this.records.get(connectionId) === record) this.records.delete(connectionId);
     });
     socket.on('open', () => {
       const transport = transportFor(socket);
-      const client = new RelayClientSocket();
+      const client = new RelayClientSocket(this.directMode);
       client.transport = transport;
       client.rawSocket = socket;
       record.client = client;

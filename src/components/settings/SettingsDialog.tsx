@@ -1,5 +1,7 @@
 import clsx from 'clsx'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { hasNativeHistory, lastSnapshot, historyState } from '../../services/chat/historyNative.js'
+import { snapshotHistory } from '../../services/chat/historyStorage.js'
 import {
   IconCheckOutline16,
   IconDarkOutline16,
@@ -210,6 +212,7 @@ const SettingsContent = () => {
   const historyImport = useHistoryImport()
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
+  const historyWarning = useChatStore((state) => state.historyWarning)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
   return (
     <>
@@ -272,7 +275,15 @@ const SettingsContent = () => {
           ) : (
             <div className={styles.groupCard}>
               <ApiKeyField editor={apiKeyEditor} />
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="replace" />
+              {hasNativeHistory() ? <HistoryBackup disabled={historyBusy} /> : null}
+              {historyWarning ? (
+                <SettingCell label={t('historyProtect')} status={null} action={
+                  <Button variant="outlined" size="s" onClick={() => useChatStore.setState({ historyWarning: null })}>
+                    {t('historyUnlock')}
+                  </Button>
+                } />
+              ) : null}
+              <ImportHistory historyImport={historyImport} disabled={historyBusy || !!historyWarning} mode="replace" />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} mode="append" />
               <ImportKimiVault disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
@@ -284,7 +295,7 @@ const SettingsContent = () => {
                     variant="dangerOutlined"
                     size="m"
                     className={styles.cellButton}
-                    disabled={historyBusy}
+                    disabled={historyBusy || !!historyWarning}
                     onClick={historyDelete.open}
                   >
                     {t('delete')}
@@ -624,6 +635,32 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
     : { params: { message: error instanceof Error ? error.message : String(error) } }),
   error: true,
 })
+
+const HistoryBackup = ({ disabled }: { disabled: boolean }) => {
+  const t = useTranslate()
+  const [busy, setBusy] = useState(false)
+  const [latest, setLatest] = useState(lastSnapshot)
+  const [error, setError] = useState(historyState.stage === 'backupFailed')
+  useEffect(() => {
+    const refresh = () => {
+      setLatest(lastSnapshot())
+      setError(historyState.stage === 'backupFailed')
+    }
+    window.addEventListener('singula-history-state', refresh)
+    return () => window.removeEventListener('singula-history-state', refresh)
+  }, [])
+  return (
+    <SettingCell label={t('historyNative')} status={null}
+      description={error ? t('historyBackupFailed') : t('historySnapshot', {
+        time: latest ? new Date(latest).toLocaleString() : t('historyPending'),
+      })}
+      action={<Button variant="outlined" size="s" disabled={busy || disabled} onClick={() => {
+        setBusy(true)
+        window.setTimeout(() => { void snapshotHistory().finally(() => setBusy(false)) }, 50)
+      }}>{t(busy ? 'historyBackingUp' : 'historyBackupNow')}</Button>}
+    />
+  )
+}
 
 const SettingCell = ({
   label,

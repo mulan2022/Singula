@@ -117,14 +117,16 @@ try {
     if (!b) throw Error('Button missing: ' + ${JSON.stringify(text)}); b.click()
   })()`)
   const waitForButton = (text) => waitFor(() => evaluate(`[...document.querySelectorAll('button')].some(
-    b => b.getClientRects().length && !b.disabled && b.innerText.trim() === ${JSON.stringify(text)})`))
+    b => b.getClientRects().length && !b.disabled &&
+      (b.innerText.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}))`))
   const type = async (text) => {
-    await waitFor(() => evaluate('!!document.querySelector("textarea")'))
+    await waitFor(() => evaluate('Array.from(document.querySelectorAll("textarea")).some(t => t.getClientRects().length && !t.disabled)'))
     await evaluate(`(() => {
-      const t = document.querySelector('textarea');
+      const t = Array.from(document.querySelectorAll('textarea')).find(item => item.getClientRects().length && !item.disabled);
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(text)});
       t.dispatchEvent(new Event('input', { bubbles: true }));
     })()`)
+    await waitForButton('发送')
   }
   await send('Page.enable')
   await send('Emulation.setDeviceMetricsOverride', {
@@ -139,7 +141,7 @@ try {
 
 const readStore=store=>evaluate('new Promise(resolve=>{const r=indexedDB.open("chat-demo");r.onsuccess=()=>{const db=r.result;const g=db.transaction('+JSON.stringify(store)+').objectStore('+JSON.stringify(store)+').getAll();g.onsuccess=()=>{resolve(g.result);db.close()}}})')
 const ready=label=>waitFor(()=>evaluate('document.querySelector("button[aria-label='+label+']")?.disabled===false'))
-await hasText('Singula')
+await waitForButton('开启新对话')
 await type('成功续写留档测试')
 await click('发送')
 await hasText('片段1')

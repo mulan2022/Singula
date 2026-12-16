@@ -29,11 +29,7 @@ npm install
 npm run setup
 ```
 
-`npm run setup` automatically:
-1. Detects all installed & authenticated coding harnesses on your PC (`Codex`, `Claude Code`, `Kimi Code`, `Antigravity`, `DSH`) and reports any that need login.
-2. Initializes `.local/config.json` and `.local/relay.json` on first run.
-3. Starts Singula Gateway + Relay.
-4. Prints your private `sgr1.` Relay pairing code and copies it when a clipboard helper is available. Paste the code into **Singula → Code** on your phone.
+On first run, `npm run setup` creates `.local/config.json` and `.local/relay.json`. It starts the Gateway, prints the private `sgr1.` pairing code, then checks your installed coding harnesses. Paste the code into **Singula → Code** on the phone.
 
 Use `npm run setup -- --pair-only` (or `npm run pair`) if you only want to print the pairing code without starting the server.
 
@@ -70,6 +66,16 @@ The stable relay identity is stored in `.local/relay.json`; keep its secret key 
 
 Codex, Kimi, and Claude Code must already be installed and authenticated to use their respective runtimes. The gateway probes each independently and reports unavailable installation and authentication states explicitly; it never substitutes another runtime. It does not run login or installation flows.
 
+## Direct connections with Android 0.2.4 or later
+
+Keep using the same Relay pairing. The phone first authenticates the host and the Gateway checks the token. Both peers exchange WebRTC descriptions and ICE candidates inside the protected connection. The phone tries a host-only connection for five seconds and then tries ICE with [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) for up to twelve seconds. STUN observes network addresses and ports. It does not carry prompts or file contents. The paired endpoints can learn one another's network addresses.
+
+While connecting, Code continues over the encrypted Relay. Once the ordered WebRTC data channel opens, both peers drain earlier Relay messages in order before switching application traffic to DTLS. Files can travel as binary frames. An eight-second acknowledgement timeout or channel failure triggers replay of outstanding sequence numbers over the same protected Relay. Receivers discard repeats. This deduplication ends when the authenticated connection ends. Initial connection and reconnection still require the Relay.
+
+Set `SINGULA_P2P` before starting the Gateway. The default `auto` enables both attempts. Use `lan` to allow only host candidates without an external STUN lookup or `off` to keep all traffic on the encrypted Relay. SSH stays unchanged. The optional native WebRTC component runs in a separate child process per paired connection. If it cannot load, Code keeps using the Relay. The Windows x64, Linux x64/arm64 and macOS x64/arm64 builds use the platform packages pinned in the lockfile.
+
+For upgrades, stop the existing host after active tasks finish. Keep its `.local` directory and replace only the program files in the same folder. Run `start-singula.cmd` on Windows or `sh start-singula.sh` on Unix to refresh dependencies.
+
 ## Protocol
 
 Messages are JSON objects. Send `hello` before every other WebSocket message:
@@ -90,7 +96,7 @@ Requests and successful replies:
 - `{"type":"session/abort","sessionId":"..."}` → `session/abort/result` with `accepted` and `status`.
 - `{"type":"session/dispose","sessionId":"..."}` → `session/disposed`.
 - `{"type":"workspace/list","sessionId":"...","path":"optional/relative/directory","includeDotfiles":false}` → `workspace/list/result` with `sessionId`, normalized `relativePath`, `entries`, and `truncated`. Entries contain `{name,relativePath,type:"directory"|"file",size,mtime}` and are sorted by name with directories first. Dotfiles are omitted unless `includeDotfiles` is true; at most 500 entries are returned. `path` defaults to the workspace root.
-- `{"type":"workspace/read","sessionId":"...","path":"relative/file.txt"}` → `workspace/read/result` with `sessionId`, `relativePath`, `name`, `mime`, and `size`. Text files up to 1 MiB include UTF-8 `text`; images up to 8 MiB and other files up to 16 MiB include `base64`. Larger files return `workspace_file_too_large`.
+- `workspace/read` returns UTF-8 text up to 1 MiB or Base64 previews of images up to 8 MiB and other files up to 16 MiB. Protocol 2 clients use `workspace/download` and a revision key for larger files up to 512 MiB. They use `workspace/upload` for blocks of 192 KiB with a 128 MiB file limit.
 - `{"type":"workspace/write","sessionId":"...","path":"relative/upload.pdf","base64":"..."}` → `workspace/write/result` with the stored path, MIME type, and size. Uploads accept arbitrary file types up to 16 MiB, create missing nested directories, and refuse to overwrite an existing file. The same workspace confinement and symlink checks apply before and after directory creation.
 
 Workspace paths always use the cwd recorded by `session/create`; clients cannot select a filesystem root. Absolute paths, `..` traversal, missing read paths, and symlinks resolving outside that root are rejected. Directory listings omit symlinks that escape the workspace. Files are only listed, read, or uploaded through the bounded protocol, never executed by the Gateway.

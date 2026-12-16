@@ -582,6 +582,25 @@ public final class MainActivity extends Activity {
     public final class LocalFiles {
         private File pending;
         private boolean saving;
+        private long expectedSize = -1;
+
+        // Keep at most one version-specific partial APK. Ordinary exports never reuse it.
+        synchronized long resumeDownload(String key, long size) {
+            if (saving || pending != null) return -1;
+            try {
+                pending = WorkspaceDownload.open(getCacheDir(), key, size);
+                expectedSize = size;
+                return pending.length();
+            } catch (IOException error) {
+                return -1;
+            }
+        }
+
+        synchronized void pauseDownload() {
+            if (saving || expectedSize < 0) return;
+            pending = null;
+            expectedSize = -1;
+        }
 
         @JavascriptInterface
         public synchronized boolean begin() {
@@ -608,6 +627,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public synchronized boolean chooseDestination(String name, String type) {
             if (pending == null || saving) return false;
+            if (expectedSize >= 0 && (!pending.isFile() || pending.length() != expectedSize)) return false;
             saving = true;
             runOnUiThread(() -> {
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -617,7 +637,7 @@ public final class MainActivity extends Activity {
                 try {
                     startActivityForResult(intent, SAVE_FILE);
                 } catch (ActivityNotFoundException error) {
-                    reset();
+                    preserveDownloadOrReset();
                     Toast.makeText(MainActivity.this, "无法打开保存窗口", Toast.LENGTH_SHORT).show();
                 }
             });
@@ -632,12 +652,19 @@ public final class MainActivity extends Activity {
         private synchronized void reset() {
             if (pending != null) pending.delete();
             pending = null;
+            expectedSize = -1;
             saving = false;
+        }
+
+        private synchronized void preserveDownloadOrReset() {
+            saving = false;
+            if (expectedSize >= 0) pauseDownload();
+            else reset();
         }
 
         private synchronized void writeTo(Uri destination) {
             if (destination == null || pending == null) {
-                reset();
+                preserveDownloadOrReset();
                 return;
             }
             File source = pending;
@@ -654,7 +681,8 @@ public final class MainActivity extends Activity {
                 } catch (IOException | SecurityException ignored) {
                     // A storage provider can revoke access while writing.
                 } finally {
-                    reset();
+                    if (success) reset();
+                    else preserveDownloadOrReset();
                 }
                 String message = success ? "文件已保存" : "文件保存失败";
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show());

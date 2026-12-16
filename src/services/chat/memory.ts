@@ -204,7 +204,7 @@ const cleanStoredMemory = (memory: ChatMemory): ChatMemory => {
   }
 }
 
-export const readMemory = (folderId = getActiveFolderId()): ChatMemory => {
+const loadMemory = (folderId: string, forUpdate: boolean): ChatMemory => {
   const defaults: ChatMemory = {
     enabled: false, autoDream: true, pinned: '', month: monthKey(new Date()), lastDream: 0,
     sections: emptySections, sectionSources: {}, observations: [], entities: [], checkpoints: {}, skippedSessions: [],
@@ -212,9 +212,8 @@ export const readMemory = (folderId = getActiveFolderId()): ChatMemory => {
   }
   try {
     const stored = JSON.parse(readFolderValue(folderId, STORAGE_KEY) ?? 'null')
-    if (!stored || typeof stored !== 'object') {
-      return defaults
-    }
+    if (stored === null) { return defaults }
+    if (typeof stored !== 'object' || Array.isArray(stored)) { throw new Error('Invalid memory') }
     // Keep the single summary from v0.1.2 as an archive entry.
     const legacy = typeof stored.summary === 'string' ? stored.summary : ''
     delete stored.summary
@@ -222,10 +221,13 @@ export const readMemory = (folderId = getActiveFolderId()): ChatMemory => {
       ...defaults, ...stored,
       sections: { ...emptySections, earlierMonths: legacy, ...stored.sections },
     })
-  } catch {
+  } catch (error) {
+    if (forUpdate) { throw error }
     return defaults
   }
 }
+
+export const readMemory = (folderId = getActiveFolderId()) => loadMemory(folderId, false)
 
 export const useChatMemory = create<ChatMemory>(() => readMemory())
 
@@ -234,7 +236,7 @@ export const activateChatMemory = (folderId: string) => {
 }
 
 export const saveChatMemory = (update: Partial<ChatMemory>, folderId = getActiveFolderId()) => {
-  const next = cleanStoredMemory({ ...readMemory(folderId), ...update })
+  const next = cleanStoredMemory({ ...loadMemory(folderId, true), ...update })
   writeFolderValue(folderId, STORAGE_KEY, JSON.stringify(next))
   if (folderId === getActiveFolderId()) {
     useChatMemory.setState(next)

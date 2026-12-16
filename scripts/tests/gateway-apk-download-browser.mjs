@@ -13,7 +13,7 @@ import { routeTestRelay, scriptedRuntime, startTestGateway, TEST_TOKEN } from '.
 const { WebSocketServer } = createRequire(new URL('../../gateway/package.json', import.meta.url))('ws')
 const dist = resolve(process.argv[2] || 'dist')
 const name = '测试 安装包.apk'
-const bytes = process.argv[3] ? await readFile(process.argv[3]) : Buffer.alloc(17 * 1024 * 1024 + 13, 0x9f)
+const bytes = process.argv[3] ? await readFile(process.argv[3]) : Buffer.alloc(30 * 1024 * 1024 + 13, 0x9f)
 const workspace = resolve('.local/gateway-apk-fixtures')
 await mkdir(workspace, { recursive: true })
 const fixture = await mkdtemp(join(workspace, 'download-'))
@@ -24,7 +24,11 @@ let claudeSubscription = true
 const quotaReset = Date.parse('2026-12-10T15:00:00Z')
 const codexRuntime = scriptedRuntime({ id: 'codex', turn: ({ say }) => say(`安装包 [下载 APK](<${name}>)`) })
 const codexHistory = {
-  listThreads: async () => [{ id: 'busy-codex', name: '占用中的 Codex 会话', cwd: fixture, updatedAt: 1796300000 }],
+  listThreads: async () => [
+    { id: 'busy-codex', name: '占用中的 Codex 会话', cwd: fixture, updatedAt: 1796300000 },
+    { id: 'title-codex', name: '[Singula Workspace Note: Current p', cwd: fixture, updatedAt: 1796300020,
+      preview: '[Singula Workspace Note: Current project directory is "D:/demo".]\n\n验收修复后的标题' },
+  ],
   readThread: async () => [{ role: 'assistant', text: '占用期间依然能看历史正文' }],
 }
 let resumeAttempts = 0
@@ -57,10 +61,14 @@ const { gateway } = await startTestGateway({ after: (callback) => cleanup.push(c
   })
 const router = new WebSocketServer({ host: '127.0.0.1', port: 0 })
 await once(router, 'listening')
+const route = process.env.SINGULA_TEST_ROUTE || 'relay'
+const expectDirect = ['lan', 'break', 'wan'].includes(route)
+let relayBytes = 0
+router.on('connection', socket => socket.on('message', data => { relayBytes += data.length }))
 routeTestRelay(router)
 const endpoint = `ws://127.0.0.1:${router.address().port}`
 const identity = await loadRelayIdentity({ cwd: fixture })
-const host = new RelayHost({ gateway, identity, endpoint })
+const host = new RelayHost({ gateway, identity, endpoint, direct: route === 'relay' ? 'off' : 'auto' })
 host.start()
 const offer = createPairingOffer({ token: TEST_TOKEN, identity })
 
@@ -87,7 +95,7 @@ const browser = spawn(process.env.BROWSER_BIN || 'C:/Program Files (x86)/Microso
 let socket
 
 async function waitFor(check, label) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let attempt = 0; attempt < 600; attempt++) {
     const result = await check()
     if (result) return result
     await pause(150)
@@ -145,22 +153,106 @@ try {
   })()`), selector)
 
   await send('Page.enable')
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true })
   await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 830, deviceScaleFactor: 2, mobile: true })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('chat-demo:locale', 'zh-CN')
     localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'fixture-api-key')
     const BrowserWebSocket = window.WebSocket
     window.WebSocket = class extends BrowserWebSocket {
+      send(data) {
+        if (window.dropOutgoing) { window.droppedOutgoing++; return }
+        super.send(data)
+      }
       constructor(url, protocols) {
         const target = new URL(url)
         super(target.host === 'relay.paseo.sh' ? ${JSON.stringify(endpoint)} + target.pathname + target.search : url, protocols)
       }
     }
     window.AndroidCodeHost = { hide() {}, gatewayRelaySave() {} }
+    const route = ${JSON.stringify(route)}
+    if (route === 'unsupported') window.RTCPeerConnection = undefined
+    else {
+      const PC = window.RTCPeerConnection
+      window.RTCPeerConnection = class extends PC {
+        constructor(config) {
+          if (route === 'wan' && !config.iceServers.length) throw new Error('Simulated unavailable LAN')
+          super(config)
+          this.addEventListener('iceconnectionstatechange', () => window.connectionEvents.push(['ice', this.iceConnectionState]))
+        }
+        createDataChannel(...args) {
+          const dc = super.createDataChannel(...args)
+          window.testDirect = dc
+          for (const type of ['open', 'close', 'error']) dc.addEventListener(type, () => window.connectionEvents.push(['data', type]))
+          return dc
+        }
+      }
+    }
     let parts = []
+    let partialKey
+    window.offsets = []
+    window.uploads = []
+    window.resyncs = 0
+    window.turns = 0
+    window.opens = 0
+    window.connectionEvents = []
+    window.addEventListener('error', event => window.connectionEvents.push(['error', event.message]))
+    let interrupt = true
+    let loseResponse = true
+    const timeout = window.setTimeout.bind(window)
+    // Only accelerate the first deliberately lost response in each direction.
+    // Subsequent blocks keep production deadlines, even under heavy CPU load.
+    let firstDownload = true
+    let firstUpload = true
+    window.setTimeout = (callback, ms, ...args) => {
+      if (ms === 30000 && firstDownload) { firstDownload = false; ms = 1500 }
+      else if (ms === 30000 && window.dropEnd && firstUpload) { firstUpload = false; ms = 1500 }
+      return timeout(callback, ms, ...args)
+    }
+    window.addEventListener('android-gateway-event', event => {
+      if (typeof event.detail !== 'string') return
+      const msg = JSON.parse(event.detail)
+      if (/^(gateway|session|sessions)[/]/.test(msg.type)) {
+        window.connectionEvents.push([msg.type, msg.protocol])
+      }
+      if (msg.type === 'gateway/open') window.opens++
+      if (msg.type === 'session/status/result' && window.loseHeartbeat) {
+        window.loseHeartbeat = false
+        event.stopImmediatePropagation()
+      }
+      if (msg.type === 'workspace/upload/result') {
+        window.uploads.push(msg.offset)
+        if (route === 'break' && window.uploads.length === 29) window.testDirect.close()
+        if (window.uploads.length === 1) event.stopImmediatePropagation()
+      }
+      if (msg.type === 'session/event' && msg.event.kind === 'turn_ended') {
+        window.turns++
+        if (window.dropEnd) {
+          window.dropEnd = false
+          event.stopImmediatePropagation()
+        }
+      }
+      if (msg.type === 'session/sync/result') window.resyncs++
+      if (msg.type !== 'workspace/download/result') return
+      window.offsets.push([msg.offset, atob(msg.base64).length, msg.requestId])
+      if (loseResponse) {
+        loseResponse = false
+        event.stopImmediatePropagation()
+        timeout(() => window.dispatchEvent(new CustomEvent('android-gateway-event', { detail: event.detail })), 1650)
+      }
+    }, true)
     window.AndroidLocalFiles = {
       begin() { parts = []; return true },
-      append(chunk) { parts.push(Uint8Array.from(atob(chunk), ch => ch.charCodeAt(0))); return true },
+      resumeDownload(key) {
+        if (key !== partialKey) { parts = []; partialKey = key }
+        return parts.reduce((n, part) => n + part.length, 0)
+      },
+      pauseDownload() { window.paused = parts.reduce((n, part) => n + part.length, 0) },
+      append(chunk) {
+        if (interrupt && parts.length === 2) { interrupt = false; return false }
+        parts.push(Uint8Array.from(atob(chunk), ch => ch.charCodeAt(0)))
+        return true
+      },
       chooseDestination(name, type) {
         new Blob(parts, { type }).arrayBuffer().then(async buffer => {
           const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))
@@ -202,6 +294,8 @@ try {
     await clickText('关闭')
     await setValue('#gateway-agent', 'codex')
     await clickSelector('[data-testid="gateway-history-tab"]')
+    await waitFor(() => evaluate('document.body.innerText.includes("验收修复后的标题")'), 'clean title')
+    assert.equal(await evaluate('document.body.innerText.includes("Singula Workspace Note")'), false)
     await waitFor(() => evaluate(`document.body.innerText.includes('同一个 Gateway 已打开的会话可以直接切回。')`), 'the Codex history hint')
     await clickSelector('[data-testid="gateway-history-busy-codex"]')
     await waitFor(() => evaluate(`document.body.innerText.includes('另一端的 Codex 正在使用这条会话。')`), 'the active Codex writer error')
@@ -218,29 +312,131 @@ try {
     await setValue('#gateway-cwd', fixture)
     await clickText('加载')
     await clickSelector('#gateway-prompt')
+    const routeName = () => evaluate('document.querySelector("[data-testid=gateway-route]")?.dataset.route')
+    if (expectDirect) {
+      const started = Date.now()
+      await waitFor(async () => {
+        const actual = await routeName()
+        if (Date.now() - started > 20000) throw new Error('Direct negotiation failed, route: ' + actual)
+        return actual === (route === 'wan' ? 'p2p' : 'lan')
+      }, 'WebRTC direct')
+    } else assert.equal(await routeName(), 'relay')
+    console.log('PASS negotiated route', await routeName())
     await clickText('订阅额度')
     assert.match(await quotaText('Codex', '剩余 89%'), /5 小时[\s\S]*剩余 31%[\s\S]*7 天[\s\S]*剩余 89%/u)
     assert.deepEqual(quotaReads, ['claude', 'claude', 'kimi', 'antigravity', 'codex'])
     await clickText('关闭')
-    console.log('PASS current harness loads first and each switch requests only that harness via the encrypted Relay')
+    console.log('PASS current harness loads first and each switch requests only that harness')
     await clickText('打开边栏')
     await waitFor(() => evaluate(`document.body.innerText.includes('同一个 Gateway 已打开的会话可以直接切回。')`), 'the Codex sidebar hint')
+    const editTitle = async (from, to) => {
+      await waitFor(() => evaluate(`(() => {
+        const button = [...document.querySelectorAll('button[aria-label="重命名会话"]')]
+          .find(el => el.parentElement.innerText.includes(${JSON.stringify(from)}))
+        if (!button) return false
+        button.click()
+        return true
+      })()`), 'rename button')
+      await setValue('input[aria-label="重命名会话"]', to)
+      await clickSelector('form:has(input[aria-label="重命名会话"]) button[type="submit"]')
+    }
+    await editTitle('验收修复后的标题', '本机项目名')
+    await waitFor(() => evaluate('document.body.innerText.includes("本机项目名")'), 'local rename')
+    await editTitle('本机项目名', '')
+    await waitFor(() => evaluate('document.body.innerText.includes("验收修复后的标题")'), 'title reset')
+    console.log('PASS workspace note filtering, local rename and reset')
     await clickText('项目文件')
     await clickSelector(`[data-testid="workspace-entry-${name}"]`)
+    const downloadStart = Date.now()
+    const relayAtStart = relayBytes
+    await clickSelector('[data-testid="workspace-download"]')
+    await waitFor(() => evaluate('!!document.querySelector("[data-testid=workspace-progress]")'), 'download progress')
+    const paused = await waitFor(() => evaluate('window.paused'), 'saving a partial transfer')
+    assert.equal(paused, 65536)
+    assert.equal(await evaluate('!!window.savedApk'), false)
+    const before = await evaluate('window.offsets')
+    assert.deepEqual(before.slice(0, 2).map(row => row.slice(0, 2)), [[0, 65536], [0, 32768]])
+    assert.notEqual(before[0][2], before[1][2])
     await clickSelector('[data-testid="workspace-download"]')
     const saved = await waitFor(() => evaluate('window.savedApk'), 'the APK save picker')
+    assert.equal(await evaluate('window.offsets[' + before.length + '][0]'), paused)
+    console.log('PASS lost reply, smaller retry, interrupted write, resume without duplicating bytes')
+    console.log('Download with injected failure (ms, response count)', Date.now()-downloadStart, await evaluate('window.offsets.length'))
     assert.deepEqual(saved, {
       name, type: 'application/vnd.android.package-archive', bytes: bytes.length,
       hash: createHash('sha256').update(bytes).digest('hex'),
     })
     await clickText('返回对话')
-    await setValue('#gateway-prompt', '发我 APK')
+    const uploadStart = Date.now()
+    await evaluate(`(() => {
+      const data = new Uint8Array(30 * 1024 * 1024 + 13)
+      for(let i=0;i<data.length;i++) data[i]=i%251
+      const dt = new DataTransfer()
+      dt.items.add(new File([data], '实测.bin'))
+      const input = document.querySelector('[data-testid=gateway-attach-input]')
+      input.files = dt.files
+      input.dispatchEvent(new Event('change', {bubbles:true}))
+      window.dropEnd = true
+      window.baseline = window.resyncs
+    })()`)
+    await setValue('#gateway-prompt', '确认大文件')
     await clickText('发送')
-    await clickSelector(`[data-workspace-path="${name}"]`)
-    await waitFor(() => evaluate('!!document.querySelector("[data-testid=workspace-download]:not([disabled])")'),
-      'the download button for a file mentioned in chat')
-    console.log(`PASS APK workspace and conversation entry points, encrypted Relay, Android save bridge, SHA-256 (${saved.bytes} bytes)`)
+    await waitFor(() => evaluate('window.turns === 1'), 'finish large upload')
+    const uploaded = await readFile(join(fixture, '实测.bin'))
+    assert.equal(uploaded.length, 30 * 1024 * 1024 + 13)
+    assert(uploaded.every((b,i) => b === i%251))
+    assert.equal(await evaluate('window.uploads.filter(offset=>offset===0).length'), 2)
+    console.log('PASS 30 MiB upload with lost acknowledgement (ms, response count)', Date.now()-uploadStart, await evaluate('window.uploads.length'))
+    const wire = relayBytes - relayAtStart
+    console.log('Relay payload bytes during download and upload', wire)
+    if (expectDirect && route !== 'break') {
+      assert(wire < 128 * 1024, 'file traffic leaked onto the Relay')
+      assert.equal(await routeName(), route === 'wan' ? 'p2p' : 'lan')
+    } else {
+      assert(wire > 1024 * 1024, 'expected relay traffic')
+      assert.equal(await routeName(), 'relay')
+    }
+    await waitFor(() => evaluate('window.resyncs > window.baseline && !document.body.innerText.includes("正在运行")'), 'missed final event auto-repair')
+    assert.equal(await evaluate('window.turns'), 1)
+    assert.equal(await evaluate('document.body.innerText.includes("Singula Workspace Note")'), false)
+    console.log('PASS lost terminal event automatically synchronized without a duplicate turn')
+    if (expectDirect) {
+      await setValue('#gateway-prompt', '继续验收')
+      await clickText('发送')
+      await waitFor(() => evaluate('window.turns === 2'), 'followup after transfer')
+      console.log('PASS followup prompt on current route')
+    } else {
+      await evaluate(`(() => {
+        window.beforeReconnect = window.opens
+        window.baseline = window.resyncs
+        window.loseHeartbeat = true
+        window.dispatchEvent(new Event('online'))
+      })()`)
+      await waitFor(() => evaluate('!window.loseHeartbeat'), 'one unanswered health check')
+      await waitFor(() => evaluate('window.opens > window.beforeReconnect && window.resyncs > window.baseline'),
+        'automatic reconnect after silent channel failure')
+      assert.equal(await evaluate('window.turns'), 1)
+      assert.equal(await evaluate('document.body.innerText.split("确认大文件").length - 1'), 1)
+      console.log('PASS unanswered health probe causes reconnect and one synced copy of the original turn')
+      await setValue('#gateway-prompt', '未送达的草稿')
+      await evaluate('window.droppedOutgoing = 0; window.dropOutgoing = true')
+      await clickText('发送')
+      await waitFor(() => evaluate('window.droppedOutgoing > 0'), 'dropping the encrypted prompt frame')
+      await evaluate('window.dropOutgoing = false; window.dispatchEvent(new Event("online"))')
+      await waitFor(() => evaluate('document.querySelector("#gateway-prompt").value === "未送达的草稿" && document.body.innerText.includes("未确认送达")'),
+        'unconfirmed prompt restored as draft')
+      assert.equal(await evaluate('window.turns'), 1)
+      console.log('PASS unconfirmed send restored as a draft without automatically replaying it')
+      await setValue('#gateway-prompt', '发我 APK')
+      await clickText('发送')
+      await waitFor(() => evaluate('window.turns === 2'), 'new message after reconnect')
+      await clickSelector(`[data-workspace-path="${name}"]`)
+      await waitFor(() => evaluate('!!document.querySelector("[data-testid=workspace-download]:not([disabled])")'),
+        'the download button for a file mentioned in chat')
+      console.log(`PASS APK workspace and conversation entry points, encrypted Relay, Android save bridge, SHA-256 (${saved.bytes} bytes)`)
+    }
   } catch (error) {
+    console.error(await evaluate('window.connectionEvents.slice(-22)'))
     console.error(await evaluate('document.body.innerText'))
     throw error
   }

@@ -9,7 +9,7 @@ import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
 import { listKimiModels } from './kimi-web.js';
 import { createSubscriptionQuotaReader, SUBSCRIPTION_AGENTS } from './subscription-quotas.js';
-import { listWorkspace, readWorkspace, readWorkspaceDownload, writeWorkspace, WorkspaceError } from './workspace.js';
+import { listWorkspace, readWorkspace, readWorkspaceDownload, writeWorkspace, WorkspaceError, WorkspaceUpload } from './workspace.js';
 
 export const GATEWAY_VERSION = '0.1.0';
 export const SUPPORTED_AGENTS = ['codex', 'kimi', 'claude', 'antigravity', 'dsh'];
@@ -195,7 +195,7 @@ export class Gateway {
     if (this.#closed || this.#sessionIdleMs <= 0) return;
     const cutoff = Date.now() - this.#sessionIdleMs;
     const expired = [...this.#sessions.values()].filter(
-      (record) => !record.disposing && !record.running && record.lastActivityAt < cutoff,
+      (record) => !record.disposing && !record.running && !record.submitting && record.lastActivityAt < cutoff,
     );
     await Promise.all(expired.map(async (record) => {
       record.disposing = true;
@@ -204,6 +204,7 @@ export class Gateway {
       } catch {
         // Best-effort cleanup for expired idle sessions.
       }
+      await record.upload.close();
       await record.session.dispose().catch(() => {});
       this.#sessions.delete(record.sessionId);
       this.#broadcast({ type: 'session/disposed', sessionId: record.sessionId });
@@ -220,6 +221,21 @@ export class Gateway {
     this.#clients.add(client);
 
     socket.on('message', (data) => {
+      // A slow agent or a file operation must not hold the health check behind it.
+      if (client.authenticated && !this.#closed && data.length < 1024) {
+        let probe;
+        try { probe = JSON.parse(data.toString('utf8')); } catch { /* Normal validation below. */ }
+        if (probe?.type === 'session/status' && typeof probe.requestId === 'string' && UUID_PATTERN.test(probe.requestId)) {
+          const record = this.#sessions.get(probe.sessionId);
+          this.#send(client, {
+            type: 'session/status/result', sessionId: probe.sessionId, requestId: probe.requestId,
+            exists: Boolean(record && !record.disposing), running: Boolean(record?.running),
+            pending: Boolean(record?.submitting), lastInputId: record?.lastInputId,
+            revision: record?.revision ?? 0,
+          });
+          return;
+        }
+      }
       client.queue = client.queue.then(async () => {
         if (this.#closed) return;
         try {
@@ -255,6 +271,7 @@ export class Gateway {
       } catch {
         // Continue with native disposal even if an observer already stopped.
       }
+      await record.upload.close();
       await record.session.dispose().catch(() => {});
     }));
   }
@@ -287,7 +304,13 @@ export class Gateway {
 
     switch (message.type) {
       case 'agents/list':
-        await this.#listAgents(client);
+        // Discovery can include five independent model catalogue requests.
+        // Do not hold up recovery, messages or transfers while they run.
+        if (!client.listing) {
+          client.listing = this.#listAgents(client).catch(() => {
+            this.#send(client, { type: 'error', code: 'agent_unavailable', message: 'Agent discovery failed.' });
+          }).finally(() => { client.listing = undefined; });
+        }
         break;
       case 'gateway/config':
         this.#configure(client, message);
@@ -325,7 +348,17 @@ export class Gateway {
         await this.#createSession(client, message);
         break;
       case 'session/prompt':
-        await this.#prompt(client, message);
+        // The session guard is set synchronously before the first await.
+        // Keep abort and sync available even while the adapter is blocked.
+        void this.#prompt(client, message).catch((error) => {
+          const detail = operationError(error, 'prompt_failed', 'The prompt could not be submitted.');
+          const correlated = client.modern && detail.code === 'prompt_failed' && message.inputId;
+          this.#send(client, {
+            ...(correlated ? { type: 'session/prompt/result', sessionId: message.sessionId,
+              inputId: message.inputId, accepted: false, status: 'rejected', running: false } : { type: 'error' }),
+            code: detail.code, message: detail.message,
+          });
+        });
         break;
       case 'session/abort':
         await this.#abort(client, message);
@@ -342,6 +375,27 @@ export class Gateway {
       case 'workspace/download':
         await this.#workspaceDownload(client, message);
         break;
+      case 'workspace/upload':
+      case 'workspace/upload/cancel': {
+        const { requestId, transferId } = message;
+        if (typeof requestId !== 'string' || !UUID_PATTERN.test(requestId) ||
+            typeof transferId !== 'string' || !UUID_PATTERN.test(transferId)) {
+          fail('invalid_request', 'Invalid upload ID.');
+        }
+        try {
+          const record = this.#session(message.sessionId);
+          if (message.type === 'workspace/upload/cancel') {
+            await record.upload.cancel(transferId);
+          } else {
+            const part = await record.upload.write(record.cwd, message);
+            this.#send(client, { type: 'workspace/upload/result', requestId, ...part });
+          }
+        } catch (error) {
+          const detail = operationError(error, 'workspace_write_failed', 'Could not save the uploaded file.');
+          this.#send(client, { type: 'workspace/upload/error', requestId, code: detail.code, message: detail.message });
+        }
+        break;
+      }
       case 'workspace/write':
         await this.#workspaceWrite(client, message);
         break;
@@ -432,7 +486,17 @@ export class Gateway {
   }
 
   async #listAgents(client) {
-    const agents = await Promise.all(SUPPORTED_AGENTS.map((agent) => this.#probeAgent(agent)));
+    const agents = await Promise.all(SUPPORTED_AGENTS.map(async (id) => {
+      let timer;
+      try {
+        return await Promise.race([this.#probeAgent(id), new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ id, models: [], error: {
+            code: 'models_unavailable', message: `${agentName(id)} discovery timed out.`,
+          } }), 15_000);
+          timer.unref?.();
+        })]);
+      } finally { clearTimeout(timer); }
+    }));
     this.#send(client, { type: 'agents/list/result', agents });
   }
 
@@ -448,6 +512,7 @@ export class Gateway {
   }
 
   #configure(client, message) {
+    if (message.protocol === 2) client.modern = true;
     if (message.sessionIdleMs !== undefined) {
       const value = message.sessionIdleMs;
       if (typeof value !== 'number' || !Number.isFinite(value) || (value !== 0 && (value < 60_000 || value > MAX_SESSION_IDLE_MS))) {
@@ -456,8 +521,13 @@ export class Gateway {
       this.#sessionIdleMs = Math.floor(value);
       this.#scheduleIdleSweep();
     }
+    // Only paired Relay clients can upgrade. Raw SSH and legacy clients
+    // keep their original transport and response schema.
+    const direct = message.protocol === 2 && message.direct === 1 ? client.socket.enableDirect?.() : undefined;
     this.#send(client, {
       type: 'gateway/config/result', sessionIdleMs: this.#sessionIdleMs,
+      ...(direct ? { direct } : {}),
+      ...(message.protocol === 2 ? { protocol: 2 } : {}),
       subscriptionQuotas: true, subscriptionQuotaAgents: SUBSCRIPTION_AGENTS,
     });
   }
@@ -471,7 +541,7 @@ export class Gateway {
         cwd: record.cwd,
         nativeSessionId: record.nativeSessionId,
         model: record.model || undefined,
-        running: record.running,
+        running: record.running || record.submitting,
         lastActivityAt: record.lastActivityAt,
       }));
     this.#send(client, { type: 'sessions/active/result', sessions });
@@ -486,7 +556,11 @@ export class Gateway {
       cwd: record.cwd,
       nativeSessionId: record.nativeSessionId,
       model: record.model || undefined,
-      running: record.running,
+      running: record.running || record.submitting,
+      pending: record.submitting,
+      activeMessageId: record.activeMessageId || undefined,
+      revision: record.revision,
+      lastInputId: record.lastInputId,
       entries: record.entries,
     });
   }
@@ -596,6 +670,10 @@ export class Gateway {
       unsubscribe: undefined,
       disposing: false,
       running: false,
+      submitting: false,
+      upload: new WorkspaceUpload(),
+      revision: 0,
+      ended: 0,
       lastActivityAt: Date.now(),
       entries: [],
       activeAssistantIndex: -1,
@@ -613,6 +691,7 @@ export class Gateway {
     // response neither loses initial events nor reorders them before it.
     record.unsubscribe = session.events((event) => {
       record.lastActivityAt = Date.now();
+      record.revision++;
       if (event?.kind === 'text_delta' && typeof event.text === 'string') {
         const messageId = typeof event.messageId === 'string' ? event.messageId : '';
         if (
@@ -631,11 +710,12 @@ export class Gateway {
           record.activeMessageId = messageId;
         }
       } else if (event?.kind === 'turn_ended') {
+        record.ended++;
         record.running = false;
         record.activeAssistantIndex = -1;
         record.activeMessageId = '';
       }
-      this.#broadcast({ type: 'session/event', sessionId: record.sessionId, event });
+      this.#broadcast({ type: 'session/event', sessionId: record.sessionId, revision: record.revision, event });
     }, { coalesceText: { maxHoldMs: 50 } });
   }
 
@@ -665,7 +745,7 @@ export class Gateway {
 
   async #workspaceRead(client, message) {
     const record = this.#session(message.sessionId);
-    const result = await readWorkspace(record.cwd, message.path);
+    const result = await readWorkspace(record.cwd, message.path, client.modern);
     this.#send(client, {
       type: 'workspace/read/result',
       sessionId: record.sessionId,
@@ -690,7 +770,13 @@ export class Gateway {
     }
     try {
       const record = this.#session(message.sessionId);
-      const result = await readWorkspaceDownload(record.cwd, message.path, offset, message.revision);
+      const { maxBytes } = message;
+      if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
+        fail('invalid_request', 'Invalid download chunk size.');
+      }
+      const limit = Math.min(maxBytes ?? Infinity, client.modern && client.socket.downloadChunkBytes
+        ? 192 * 1024 : client.socket.downloadChunkBytes ?? Infinity);
+      const result = await readWorkspaceDownload(record.cwd, message.path, offset, message.revision, limit);
       this.#send(client, { type: 'workspace/download/result', requestId, ...result });
     } catch (error) {
       const { code, message: detail } = operationError(error, 'workspace_read_failed', 'The requested workspace file could not be read.');
@@ -727,30 +813,60 @@ export class Gateway {
       fail('invalid_request', 'inputId must be a UUID.');
     }
 
+    if (message.inputId && message.inputId === record.lastInputId) {
+      this.#send(client, { type: 'session/prompt/result', sessionId: record.sessionId, inputId: message.inputId,
+        accepted: true, status: 'accepted', running: record.running });
+      return;
+    }
+    if (record.submitting || record.running) {
+      this.#send(client, { type: 'session/prompt/result', sessionId: record.sessionId, inputId: message.inputId,
+        accepted: false, status: 'rejected', running: true, code: 'busy' });
+      return;
+    }
+    const before = record.ended;
+    const question = { role: 'user', text: message.text };
+    const submission = Symbol();
+    record.submission = submission;
+    record.submitting = true;
+    record.activeAssistantIndex = -1;
+    record.activeMessageId = '';
+    record.entries.push(question);
+    const rollback = () => {
+      const index = record.entries.indexOf(question);
+      if (index >= 0) record.entries.splice(index, 1);
+    };
     let result;
     try {
       result = await record.session.prompt(message.text, {
         ...(message.inputId === undefined ? {} : { inputId: message.inputId }),
       });
     } catch (error) {
+      if (record.submission !== submission) return;
+      rollback();
       throw operationError(error, 'prompt_failed', 'The prompt could not be submitted.', record.agent);
+    } finally {
+      if (record.submission === submission) record.submitting = false;
     }
 
+    if (record.submission !== submission || record.disposing) return;
     if (result.kind === 'accepted') {
-      record.running = true;
+      // Some runtimes can deliver the final event before prompt() resolves.
+      record.running = record.ended === before;
+      record.lastInputId = message.inputId ?? result.request.body.inputId;
+      record.revision++;
       record.lastActivityAt = Date.now();
-      record.activeAssistantIndex = -1;
-      record.activeMessageId = '';
-      record.entries.push({ role: 'user', text: message.text });
       if (record.entries.length > MAX_SYNC_ENTRIES) {
-        record.entries.splice(0, record.entries.length - MAX_SYNC_ENTRIES);
+        const removed = record.entries.splice(0, record.entries.length - MAX_SYNC_ENTRIES);
+        if (record.activeAssistantIndex >= 0) record.activeAssistantIndex -= removed.length;
       }
-    }
+    } else { rollback(); }
 
     this.#send(client, {
       type: 'session/prompt/result',
       sessionId: record.sessionId,
-      inputId: result.request.body.inputId,
+      inputId: message.inputId ?? result.request.body.inputId,
+      running: record.running,
+      revision: record.revision,
       accepted: result.kind === 'accepted',
       status: result.kind,
       ...(result.kind === 'accepted' ? {} : { code: result.code, message: 'The prompt was rejected.' }),
@@ -766,9 +882,18 @@ export class Gateway {
       fail('abort_failed', 'The session could not be aborted.');
     }
     if (result.kind === 'accepted') {
+      record.ended++;
       record.running = false;
+      record.submission = undefined;
+      record.submitting = false;
       record.lastActivityAt = Date.now();
     }
+    if (result.code === 'no_active_turn' && record.submitting) {
+      this.#send(client, { type: 'session/abort/result', sessionId: record.sessionId,
+        accepted: false, status: 'rejected', code: 'submission_pending' });
+      return;
+    }
+    if (result.code === 'no_active_turn') record.running = false;
     this.#send(client, {
       type: 'session/abort/result',
       sessionId: record.sessionId,
@@ -804,6 +929,7 @@ export class Gateway {
       // Native disposal already succeeded; stale observers are inert after close.
     }
     this.#sessions.delete(record.sessionId);
+    await record.upload.close();
     this.#broadcast({ type: 'session/disposed', sessionId: record.sessionId });
   }
 

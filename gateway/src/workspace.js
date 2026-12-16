@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
-import { mkdir, open, realpath, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, realpath, readFile, readdir, stat, writeFile, link, unlink } from 'node:fs/promises';
+import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 
 export const WORKSPACE_LIST_LIMIT = 500;
@@ -225,7 +226,7 @@ export async function listWorkspace(cwd, requestedPath, { includeDotfiles = fals
   };
 }
 
-export async function readWorkspace(cwd, requestedPath) {
+export async function readWorkspace(cwd, requestedPath, streamLarge = false) {
   const { target, relativePath } = await resolveWorkspace(cwd, requestedPath);
   let stats;
   try {
@@ -245,6 +246,9 @@ export async function readWorkspace(cwd, requestedPath) {
   const text = isTextFile(name, mime);
   const image = mime.startsWith('image/');
   const limit = text ? WORKSPACE_TEXT_LIMIT : image ? WORKSPACE_IMAGE_LIMIT : WORKSPACE_BINARY_LIMIT;
+  if (streamLarge && stats.size > limit && stats.size <= WORKSPACE_DOWNLOAD_LIMIT) {
+    return { relativePath, name, mime, size: stats.size, downloadRevision: fileRevision(stats) };
+  }
   if (stats.size > limit) {
     const kind = text ? 'Text' : image ? 'Image' : 'Binary';
     fail('workspace_file_too_large', `${kind} files must be ${limit / (1024 * 1024)} MiB or smaller.`);
@@ -261,14 +265,11 @@ export async function readWorkspace(cwd, requestedPath) {
   return { ...result, base64: contents.toString('base64') };
 }
 
-export async function readWorkspaceDownload(cwd, requestedPath, offset, revision) {
+export async function readWorkspaceDownload(cwd, requestedPath, offset, revision, maxBytes = WORKSPACE_DOWNLOAD_CHUNK) {
   if (!Number.isSafeInteger(offset) || offset < 0 || typeof revision !== 'string' || revision.length > 200) {
     fail('invalid_request', 'Invalid file download range.');
   }
-  const { target, relativePath } = await resolveWorkspace(cwd, requestedPath);
-  const name = path.basename(relativePath);
-  const mime = mimeFor(name);
-  if (mime !== APK_MIME) fail('workspace_download_unsupported', 'This file does not use APK downloads.');
+  const { target } = await resolveWorkspace(cwd, requestedPath);
 
   let file;
   try {
@@ -276,9 +277,9 @@ export async function readWorkspaceDownload(cwd, requestedPath, offset, revision
     const stats = await file.stat();
     if (!stats.isFile()) fail('workspace_not_file', 'The requested workspace path is not a file.');
     if (fileRevision(stats) !== revision) fail('workspace_file_changed', 'The file changed. Open it again to download the new version.');
-    if (stats.size > WORKSPACE_DOWNLOAD_LIMIT) fail('workspace_file_too_large', 'APK downloads support files up to 512 MiB.');
+    if (stats.size > WORKSPACE_DOWNLOAD_LIMIT) fail('workspace_file_too_large', 'Downloads support files up to 512 MiB.');
     if (offset > stats.size) fail('invalid_request', 'The download offset exceeds the file size.');
-    const buffer = Buffer.allocUnsafe(Math.min(WORKSPACE_DOWNLOAD_CHUNK, stats.size - offset));
+    const buffer = Buffer.allocUnsafe(Math.min(WORKSPACE_DOWNLOAD_CHUNK, maxBytes, stats.size - offset));
     const { bytesRead } = buffer.length ? await file.read(buffer, 0, buffer.length, offset) : { bytesRead: 0 };
     if ((buffer.length && !bytesRead) || fileRevision(await file.stat()) !== revision) {
       fail('workspace_file_changed', 'The file changed. Open it again to download the new version.');
@@ -306,7 +307,20 @@ export async function writeWorkspace(cwd, requestedPath, base64) {
   if (contents.length > WORKSPACE_UPLOAD_LIMIT) {
     fail('workspace_file_too_large', 'Uploaded files must be 16 MiB or smaller.');
   }
+  const target = await uploadTarget(cwd, relativePath);
+  try {
+    await writeFile(target, contents, { flag: 'wx' });
+  } catch (error) {
+    if (error?.code === 'EEXIST') fail('workspace_exists', 'A file already exists at the upload path.');
+    fail('workspace_write_failed', 'The uploaded file could not be written.');
+  }
+  return { relativePath, name: path.basename(relativePath), mime: mimeFor(relativePath), size: contents.length };
+}
 
+async function uploadTarget(cwd, relativePath) {
+  if (!relativePath || relativePath.split('/').some(part => part.includes(':'))) {
+    fail('workspace_path_rejected', 'Invalid upload path.');
+  }
   let root;
   try {
     root = await realpath(cwd);
@@ -354,9 +368,7 @@ export async function writeWorkspace(cwd, requestedPath, base64) {
     if (!isWithin(root, resolvedTarget)) {
       fail('workspace_path_rejected', 'The upload path leaves the session workspace.');
     }
-    if ((await stat(resolvedTarget)).isDirectory()) {
-      fail('workspace_exists', 'A directory already exists at the upload path.');
-    }
+    fail('workspace_exists', 'The upload path already exists.');
   } catch (error) {
     if (error instanceof WorkspaceError) throw error;
     if (error?.code !== 'ENOENT') {
@@ -364,18 +376,92 @@ export async function writeWorkspace(cwd, requestedPath, base64) {
     }
   }
 
-  try {
-    await writeFile(target, contents, { flag: 'wx' });
-  } catch (error) {
-    if (error?.code === 'EEXIST') {
-      fail('workspace_exists', 'A file already exists at the upload path.');
-    }
-    fail('workspace_write_failed', 'The uploaded file could not be written.');
+  return path.join(resolvedParent, path.basename(target));
+}
+
+// One bounded, resumable transfer per session. No partial content at the final
+// filename. A lost acknowledgement may be retried, even after publication.
+export class WorkspaceUpload {
+  #current;
+  #timer;
+  #queue = Promise.resolve();
+
+  #serialize(work) {
+    const result = this.#queue.then(work);
+    this.#queue = result.catch(() => {});
+    return result;
   }
-  return {
-    relativePath,
-    name: path.basename(relativePath),
-    mime: mimeFor(relativePath),
-    size: contents.length,
-  };
+
+  close() { return this.#serialize(() => this.#discard()); }
+
+  async #discard() {
+    clearTimeout(this.#timer);
+    const item = this.#current;
+    this.#current = undefined;
+    if (item?.handle) await item.handle.close().catch(() => {});
+    if (item?.temp) await unlink(item.temp).catch(() => {});
+  }
+
+  write(cwd, message) {
+    return this.#serialize(async () => {
+      const { transferId, size, offset, base64 } = message;
+      const relativePath = normalizeInput(message.path);
+      const block = 192 * 1024;
+      if (!relativePath || !Number.isSafeInteger(size) || size < 1 || size > 128 * 1024 * 1024 ||
+          !Number.isSafeInteger(offset) || offset < 0 || offset >= size || offset % block ||
+          typeof base64 !== 'string' || base64.length > block * 4 / 3) {
+        fail('invalid_request', 'Invalid upload range.');
+      }
+      const bytes = Buffer.from(base64, 'base64');
+      if (bytes.length !== Math.min(block, size - offset) || bytes.toString('base64') !== base64) {
+        fail('invalid_request', 'Invalid upload block.');
+      }
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      let item = this.#current;
+      if (!item || item.id !== transferId) {
+        if (offset) fail('upload_gap', 'Restart the interrupted upload.');
+        if (item && !item.complete) fail('upload_busy', 'Another upload is in progress.');
+        const target = await uploadTarget(cwd, relativePath);
+        const temp = path.join(path.dirname(target), '.singula-' + randomUUID() + '.part');
+        const handle = await open(temp, 'wx', 0o600);
+        item = { id: transferId, relativePath, size, target, temp, handle, hashes: new Map(), next: 0 };
+        this.#current = item;
+      }
+      if (item.relativePath !== relativePath || item.size !== size || offset > item.next ||
+          (offset < item.next && item.hashes.get(offset) !== digest)) {
+        fail('upload_gap', 'Upload block does not match the current file.');
+      }
+      clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => { void this.cancel(transferId); }, 180_000);
+      this.#timer.unref();
+      if (offset === item.next) {
+        try {
+          await item.handle.writeFile(bytes);
+          if (offset + bytes.length === size) {
+            await item.handle.sync();
+            if ((await item.handle.stat()).size !== size) throw new Error('Size mismatch');
+            await item.handle.close();
+            item.handle = null;
+            if (await uploadTarget(cwd, relativePath) !== item.target) fail('workspace_path_rejected', 'Destination changed.');
+            // A hard link atomically publishes without replacing a concurrent writer.
+            await link(item.temp, item.target);
+            item.complete = true;
+            await unlink(item.temp).catch(() => {});
+            item.temp = null;
+          }
+          item.hashes.set(offset, digest);
+          item.next += bytes.length;
+        } catch (error) {
+          await this.#discard();
+          if (error?.code === 'EEXIST') fail('workspace_exists', 'The upload path already exists.');
+          throw error;
+        }
+      }
+      return { offset, next: offset + bytes.length, digest, relativePath };
+    });
+  }
+
+  cancel(id) {
+    return this.#serialize(() => this.#current?.id === id && !this.#current.complete ? this.#discard() : undefined);
+  }
 }

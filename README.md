@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Release](https://img.shields.io/badge/Release-v0.2.0-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v0.2.4-f59e0b?style=flat-square)](https://github.com/mulan2022/Singula/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B%20%7C%20Web-38bdf8?style=flat-square)](#-quick-start)
 [![Harnesses](https://img.shields.io/badge/Coding%20Harnesses-5%20Unified-a78bfa?style=flat-square)](#-code--one-phone-five-coding-harnesses)
 [![Providers](https://img.shields.io/badge/LLM%20Providers-11-22c55e?style=flat-square)](#-transparent-tool-activity-tray--30-built-in-tools)
@@ -14,6 +14,8 @@
 <h3>
   English · <a href="README.zh-CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a>
 </h3>
+
+**[Download the Android APK](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-0.2.4.apk)** · [Download Gateway for desktop](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-Gateway-for-0.2.4.zip)
 
 <p>
   <strong>Singula</strong> is a <strong>local-first, zero-backend AI super-client</strong> for Android &amp; Web.<br/>
@@ -133,7 +135,7 @@ Run a single command on your PC — `Singula Gateway` auto-scans your logged-in 
 
 ### 1. Install the Android App
 
-1. Download and install **[`Singula-0.2.0.apk`](https://github.com/mulan2022/Singula/releases/latest)** (Android 8.0 / API 26+; same-signature upgrades preserve all local data).
+1. Install **[`Singula-0.2.4.apk`](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-0.2.4.apk)** on Android 8.0 or later. Before upgrading, export important chats and leave free space for SQLite migration and local snapshots. Install over the existing app. Uninstalling or clearing app data removes local snapshots too.
 2. Open **Settings → Models & API** and add your provider API keys (plus optional image-generation providers).
 3. Enable optional superpowers as desired:
    - **Settings → Chat Memory**: Layered memory, nightly Dream, AI Diary & Heatmap.
@@ -142,7 +144,9 @@ Run a single command on your PC — `Singula Gateway` auto-scans your logged-in 
 
 ### 2. Connect Remote Coding (Code Mode) in 1 Command
 
-On your PC, install **Node.js 24+**, then clone this repository or use **Code → Download ZIP** and extract it. Open a terminal in the repository folder.
+Install **Node.js 24+** and extract the [Gateway ZIP](https://github.com/mulan2022/Singula/releases/download/v0.2.4/Singula-Gateway-for-0.2.4.zip) or clone this repository. Open a terminal in the folder containing `gateway/`.
+
+For an upgrade, let active tasks finish, stop the old Gateway, keep `gateway/.local/` and update the files in place. Start Gateway again using the command below. Once paired over encrypted Relay, Code tries a direct WebRTC connection over LAN, then via STUN. Relay remains available if the direct connection fails. Set `SINGULA_P2P=lan` to skip external STUN or `SINGULA_P2P=off` to use Relay only.
 
 ```powershell
 # Windows (PowerShell or Command Prompt)
@@ -183,7 +187,7 @@ Build the Android APK on Windows (JDK 21 + Android SDK Platform 35 + Build Tools
   -AndroidJar 'C:/path/to/android-35/android.jar'
 ```
 
-Output APK: `build/Singula-0.2.0.apk`.
+The build produces `build/Singula-0.2.4.apk`.
 
 ---
 
