@@ -47,6 +47,16 @@
 - **On-Demand Route Picker**: Toggle **Auto (LAN → WebRTC P2P → Encrypted Relay) / LAN-only / Relay-only** from the top menu.
 - **Built for Mobile Code Review**: Ordered tool timeline, color Git Diffs, lazy pinch-zoom originals, fullscreen HTML/PDF previews, and built-in `ai-memory` cross-project MCP.
 
+### How Singula Code Compares (e.g. vs. Orca)
+
+| Dimension | Singula Code | Desktop-First ADEs (e.g. Orca) |
+| :--- | :--- | :--- |
+| **Setup** | **No sign-up, no login** — scan a QR code and go | Often requires account login or configuring a managed workspace |
+| **Existing Sessions** | **Auto-discovers existing PC sessions** in-place — no need to reorganize projects | Built around creating new managed workspaces or Git worktrees inside the tool |
+| **Interaction Design** | **Mobile-first** — every layout and gesture designed for phone use (swipeable diffs, lazy pinch-zoom, one-tap route switch) | Desktop-first hub with mobile primarily as a companion monitor/approver |
+| **Footprint** | **Ultra-lightweight** — standalone Android APK is only **1.89 MB** | Heavier full desktop + mobile suite footprint |
+| **Agent Handoff & Memory** | **Switch agents anytime mid-thread** (32K context handoff) while carrying over your project notes & `ai-memory` | Agents typically run in separate tasks/worktrees rather than inheriting one live thread and local project memory |
+
 ---
 
 ## Singula Gateway · One Encrypted PC Hub
