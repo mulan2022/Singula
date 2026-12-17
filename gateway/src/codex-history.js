@@ -1,3 +1,4 @@
+import { CodexLocal } from './external-sessions.js';
 import { spawn } from 'node:child_process';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -201,17 +202,28 @@ function mapEntries(thread) {
 export class CodexHistory {
   #runner;
 
-  constructor({ runner = runCodexAppServer } = {}) {
+  constructor({ runner = runCodexAppServer, local = runner === runCodexAppServer ? new CodexLocal() : undefined } = {}) {
+    this.local = local;
     this.#runner = runner;
   }
 
+  async watch(id) {
+    return this.local?.read(id).catch(() => undefined);
+  }
+
   async listThreads(limit = 100) {
+    try {
+      const sessions = this.local?.list(limit);
+      if (sessions?.length) return sessions;
+    } catch { /* Local schema unavailable. Use the official transport. */ }
     const result = await this.#runner('thread/list', { limit });
     if (!Array.isArray(result?.data)) throw new Error('Codex returned an invalid thread list.');
     return result.data.map(mapThread);
   }
 
   async readThread(nativeSessionId) {
+    const snapshot = await this.watch(nativeSessionId);
+    if (snapshot?.entries.length) return snapshot.entries;
     const result = await this.#runner('thread/read', { threadId: nativeSessionId, includeTurns: true });
     return mapEntries(result?.thread);
   }

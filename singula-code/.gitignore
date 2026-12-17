@@ -1,0 +1,7 @@
+build/
+dist/
+node_modules/
+.local/
+*.keystore
+*.apk
+查看配对码.cmd

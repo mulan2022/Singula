@@ -1,4 +1,4 @@
-export type Route = 'relay' | 'trying-lan' | 'trying-wan' | 'lan' | 'p2p'
+export type Route = 'relay' | 'trying-lan' | 'trying-wan' | 'lan' | 'p2p' | 'waiting-lan'
 type PeerHooks = {
   wan: boolean
   signal: (value: unknown) => void
@@ -10,7 +10,7 @@ type Peer = { signal(value: unknown): void; send(data: string): void; close(): v
 export declare function createRtcPeer(ctor: typeof RTCPeerConnection, initiator: boolean, hooks: PeerHooks): Peer
 export declare class DirectLink {
   constructor(options: {
-    mode: 'lan' | 'auto'
+    mode: 'lan' | 'auto' | 'fixed'
     initiator: boolean
     create(hooks: PeerHooks): Peer
     relay(data: string): void

@@ -8,6 +8,7 @@ import {
 import { withoutMemorySources } from './memorySources.js'
 import { MAX_CONTEXT_MESSAGES, fetchTranscript, transcriptSearchDocuments, type MemoryTranscriptContext } from './memoryTranscript.js'
 import { tokenize } from './recall.js'
+import { semanticSearch } from './semanticRecall.js'
 import type { UserMessage } from './types.js'
 
 const field = (description: string, choices?: readonly string[]) =>
@@ -128,7 +129,7 @@ const canEditMemory = (request: string) =>
   allowModify.test(request) || allowModifyReverse.test(request) ||
   allowRemember.test(request) || allowForget.test(request) || allowObserve.test(request)
 
-const searchMemory = async (folderId: string, query: string, scope: string, context: MemoryTranscriptContext) => {
+const searchMemory = async (folderId: string, query: string, scope: string, context: ToolContext) => {
   const memory = readMemory(folderId)
   const transcriptDocuments = await transcriptSearchDocuments(folderId, context, memory.enabled)
   const vaultDocuments = memory.enabled && scope !== 'conversations' ? [
@@ -144,7 +145,7 @@ const searchMemory = async (folderId: string, query: string, scope: string, cont
   context.signal.throwIfAborted()
   const needle = normalized(query)
   const terms = [...new Set(tokenize(needle))]
-  return [...transcriptDocuments, ...vaultDocuments].flatMap((entry) => {
+  const lexical = [...transcriptDocuments, ...vaultDocuments].flatMap((entry) => {
     const body = searchable(entry.text)
     const matched = terms.filter((term) => body.includes(term))
     const exact = body.indexOf(needle)
@@ -166,6 +167,15 @@ const searchMemory = async (folderId: string, query: string, scope: string, cont
     .sort((a, b) => b.score - a.score)
     .slice(0, 8)
     .map(({ entry }) => entry)
+  if (!memory.enabled || memory.recallMode !== 'rag' || context.question.heartbeat) { return lexical }
+  const hits = await semanticSearch(folderId, query, { signal: context.signal })
+  context.signal.throwIfAborted()
+  if (!readMemory(folderId).enabled) { return [] }
+  if (!hits?.length) { return lexical }
+  const matched = new Set(hits.filter(hit => !hit.file_id).map(hit => JSON.stringify([hit.session_id, hit.message_id])))
+  const other = lexical.filter(entry => !('message_id' in entry && 'session_id' in entry) ||
+    !matched.has(JSON.stringify([entry.session_id, entry.message_id])))
+  return [...other.slice(0, 2), ...hits, ...other.slice(2)].slice(0, 8)
 }
 
 export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, context: ToolContext): Promise<ToolResponse> => {
@@ -181,7 +191,11 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
   if (name === 'mem_search') {
     const query = argument(input, 'query', 200)
     const scope = argument(input, 'scope', 24)
-    return query ? ok('Search complete. Use mem_fetch with the session_id and message_id of a conversation hit to read its original context.', await searchMemory(folderId, query, scope, context)) : fail('Provide a search query.')
+    if (!query) { return fail('Provide a search query.') }
+    const hits = await searchMemory(folderId, query, scope, context)
+    const images = hits.some(hit => 'file_id' in hit && hit.file_id)
+    return ok('Search complete. Use mem_fetch with the session_id and message_id of a conversation hit to read its original context.' +
+      (images ? ' Image candidates are approximate. Call chat_file_read with file_id to see the image.' : ''), hits)
   }
   if (name === 'mem_fetch') {
     const targetSessionId = argument(input, 'session_id', 256)

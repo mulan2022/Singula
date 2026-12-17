@@ -99,7 +99,7 @@ export class DirectLink {
     const { id, kind, value } = message;
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) return true;
     const a = this.attempt;
-    if (kind === 'replay' && typeof value === 'string') {
+    if (kind === 'replay' && this.mode !== 'fixed' && typeof value === 'string') {
       this.accept(id, value);
     } else if (kind === 'start' && !this.initiator && !a && !this.received.has(id)) {
       if (value === true && this.mode !== 'auto') this.control(id, 'stop');
@@ -110,7 +110,8 @@ export class DirectLink {
       if (kind === 'go' && a.phase === 'switching') {
         clearTimeout(a.deadline);
         a.phase = 'active';
-        this.failures = 0;
+        // A route must stay up before it earns a fresh retry budget.
+        a.stable = setTimeout(() => { if (this.attempt === a) this.failures = 0; }, 60_000);
         for (const [n, payload] of a.queue) a.peer.send(n + ':' + payload);
         this.watch(a);
         this.changed(a.wan ? 'p2p' : 'lan');
@@ -123,7 +124,7 @@ export class DirectLink {
   send(payload) {
     const a = this.attempt;
     if (!a || a.phase === 'connecting') return false;
-    if (a.queue.size >= 256 || a.size + payload.length > 4 * 1024 * 1024) {
+    if (a.queue.size >= 1024 || a.size + payload.length > 4 * 1024 * 1024) {
       this.fallback();
       return false;
     }
@@ -143,12 +144,15 @@ export class DirectLink {
     this.disposeAttempt();
     // Only retransmit on this same authenticated connection, keeping the
     // original sequence. An ACK lost after execution must never repeat it.
-    for (const [n, payload] of a.queue) this.control(a.id, 'replay', n + ':' + payload);
+    if (this.mode !== 'fixed') {
+      for (const [n, payload] of a.queue) this.control(a.id, 'replay', n + ':' + payload);
+    }
     this.control(a.id, 'stop');
-    this.changed('relay');
+    this.changed(this.mode === 'fixed' ? 'waiting-lan' : 'relay');
     if (!this.initiator || this.closed) return;
     const tryWan = !a.wan && a.phase === 'connecting' && this.mode === 'auto';
-    const delay = tryWan ? 50 : Math.min(300_000, 30_000 * 2 ** Math.min(4, this.failures++));
+    const delay = this.mode === 'fixed' ? Math.min(12_000, 1500 * 2 ** Math.min(3, this.failures++))
+      : tryWan ? 50 : Math.min(300_000, 30_000 * 2 ** Math.min(4, this.failures++));
     this.retry = setTimeout(() => this.start(tryWan), delay);
   }
 
@@ -158,6 +162,7 @@ export class DirectLink {
     if (!a) return;
     clearTimeout(a.deadline);
     clearTimeout(a.watchdog);
+    clearTimeout(a.stable);
     a.peer?.close();
   }
 
@@ -239,7 +244,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
     clearTimeout(stalled);
     if (closed) return;
     if (['failed', 'closed'].includes(pc.iceConnectionState)) fail();
-    if (pc.iceConnectionState === 'disconnected') stalled = setTimeout(fail, 2500);
+    if (pc.iceConnectionState === 'disconnected') stalled = setTimeout(fail, 6000);
   };
   const encoder = new TextEncoder();
   const decoder = new TextDecoder('utf-8', { fatal: true });

@@ -1,0 +1,100 @@
+.route-picker { padding: 0 10px 10px; color: var(--dsw-alias-label-primary); font-size: 14px; }
+.route-picker label { display: flex; align-items: center; justify-content: space-between; }
+.route-picker small { display: block; font-size: 12px; margin-top: 6px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
+.route-picker select, .route-inline { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; border: 1px solid var(--glass-border); border-radius: 14px; padding: 5px 8px; }
+.route-inline { margin-right: 6px; padding: 3px 5px; }
+.history-watch { padding: 8px 14px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--glass-border); display: grid; gap: 6px; color: var(--dsw-alias-label-primary); font-size: 13px; }
+.history-watch > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.history-watch > div:first-child button { background: none; color: var(--dsw-alias-brand-primary); padding: 6px 0; }
+.history-watch small { font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
+.history-watch select { border: 1px solid var(--glass-border); border-radius: 16px; padding: 8px; flex: 1; min-width: 100px; color: inherit; background: var(--dsw-alias-bg-base); }
+.history-watch > div:last-child button { min-height: 36px; }
+/* Shared controls use the surface and gradient tokens from cosmos.css.
+   Keep small labels legible on tinted rows and on solid form surfaces. */
+html[data-singula="code"] body.light {
+  --dsw-alias-brand-primary: #9c3c0f;
+  --dsw-alias-brand-text: #913509;
+  --dsw-alias-label-tertiary: #555763;
+  --dsw-alias-label-caption: #595a66;
+  --dsw-alias-state-error-primary: #a22231;
+  --dsw-static-green-500: #08723c;
+  --dsw-static-blue-400: #214f9f;
+  --glass-border: rgba(40, 30, 80, .19);
+}
+html[data-singula="code"] body.dark {
+  --dsw-alias-label-tertiary: #b5b3be;
+  --dsw-alias-label-caption: #b0adbb;
+  --dsw-alias-state-error-primary: #ff979f;
+  --dsw-static-green-500: #65db9a;
+  --dsw-static-blue-400: #9bc3ff;
+  --glass-border: rgba(255, 228, 190, .22);
+}
+.code-frame :is(textarea, input)::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 1;
+}
+.code-frame button:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-specific-selector);
+  border-color: var(--glass-border);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.code-frame [data-testid="gateway-scroll-bottom"] { opacity: .8; }
+.code-frame {
+  position: fixed; inset: var(--app-viewport-top, 0px) 0 auto;
+  height: var(--app-viewport-height, var(--app-viewport-base-height));
+  display: flex; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
+}
+.code-main { position: relative; flex: 1; min-width: 0; }
+.code-side {
+  display: flex; flex-direction: column; box-sizing: border-box; padding: 0 12px;
+  width: min(316px, 88vw); background: var(--dsw-specific-sidebar-fill);
+  border-right: 1px solid var(--dsw-alias-border-l1);
+}
+.code-head, .code-side header { display: flex; align-items: center; gap: 12px; padding: 0 12px; min-height: 52px; font-weight: 600; }
+.code-head button, .activity button, .backdrop {
+  display: inline-flex; align-items: center; justify-content: center; color: inherit; cursor: pointer;
+  background: transparent; border: 0; min-height: 38px; font-size: 13px;
+}
+.activity { position: absolute; left: 205px; top: 7px; z-index: 5; }
+.activity > button:first-child { padding: 0 12px; border-radius: 20px; background: var(--dsw-alias-button-ghost-active-fill); }
+.backdrop { position: fixed; inset: 0; width: 100%; height: 100%; background: #11182755 !important; z-index: 8; }
+.activity section {
+  position: fixed; top: 55px; left: 12px; width: min(360px, calc(100vw - 24px)); max-height: 64vh;
+  z-index: 10; overflow: auto; padding: 16px; box-sizing: border-box; font-size: 14px;
+  background: var(--dsw-alias-bg-base); border-radius: 16px; box-shadow: 0 12px 44px #0002;
+}
+.activity article { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.activity article button { flex: none; color: var(--dsw-alias-brand-primary); }
+.activity button:disabled { color: var(--dsw-alias-label-tertiary); }
+.activity p { margin: 5px 0 0; overflow-wrap: anywhere; }
+.activity time { font-size: 11px; color: var(--dsw-alias-label-tertiary); margin-left: 6px; }
+[data-project-memory] { padding: 6px 16px; font-size: 12px; line-height: 1.6; border-bottom: 1px solid var(--dsw-alias-border-l1); max-height: 36%; overflow: auto; }
+[data-project-memory] summary { cursor: pointer; }
+[data-project-memory] label { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+[data-project-memory] input { vertical-align: middle; }
+[data-project-memory] [role="status"] { margin: 6px 0; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+[data-project-memory] textarea { display: block; width: 100%; margin: 8px 0; resize: vertical; padding: 8px; border: 1px solid var(--dsw-alias-border-l1); box-sizing: border-box; border-radius: 10px; background: transparent; color: inherit; }
+[data-testid="switch-harness"] { max-width: 100px; font-weight: 600; font-size: 12px; background: transparent; color: inherit; border: none; }
+[data-testid="switch-harness"] option { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
+[data-image-open] {
+  display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in;
+}
+[data-image-stage] {
+  flex: 1 0 100px; min-height: 0; overflow: hidden; position: relative;
+  touch-action: none; user-select: none; background: var(--dsw-specific-selector); border-radius: 12px;
+}
+[data-image-stage] img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  pointer-events: none; transform-origin: center;
+}
+[data-image-controls] {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; padding: 8px 0; gap: 6px;
+}
+[data-image-controls] output { text-align: center; min-width: 54px; font-variant-numeric: tabular-nums; font-size: 13px; }
+.code-main [role="status"] > div:has([data-testid="switch-harness"]) { flex-wrap: wrap; gap: 5px; }
+@media (max-width: 767px) {
+  .code-side { position: absolute; inset: 0 auto 0 0; z-index: 10; }
+  .activity { left: auto; right: 12px; }
+}

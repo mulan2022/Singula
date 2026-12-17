@@ -22,7 +22,17 @@ const cleanup = []
 const quotaReads = []
 let claudeSubscription = true
 const quotaReset = Date.parse('2026-12-10T15:00:00Z')
-const codexRuntime = scriptedRuntime({ id: 'codex', turn: ({ say }) => say(`安装包 [下载 APK](<${name}>)`) })
+const codexInputs = []
+const codexRuntime = scriptedRuntime({
+  id: 'codex',
+  turn: ({ input, say, tool }) => {
+    codexInputs.push(input)
+    if (process.env.SINGULA_TEST_ACTIVITY === '1') {
+      return import('../../singula-code/tests/activity.mjs').then(mod => mod.activityTurn({ fixture, say, tool }))
+    }
+    say(`安装包 [下载 APK](<${name}>)`)
+  },
+})
 const codexHistory = {
   listThreads: async () => [
     { id: 'busy-codex', name: '占用中的 Codex 会话', cwd: fixture, updatedAt: 1796300000 },
@@ -34,13 +44,25 @@ const codexHistory = {
 let resumeAttempts = 0
 const { gateway } = await startTestGateway({ after: (callback) => cleanup.push(callback) },
   ({ say }) => say(`安装包 [下载 APK](<${name}>)`), {
+    aiMemory: process.env.SINGULA_TEST_CONTINUITY === '1' ? {
+      scope: () => ({ workspace: 'default', project: 'fixture' }),
+      retrieve: async () => ({ status: 'matched', pages: [{ path: 'decisions/fixture.md', excerpt: 'fixture-context' }] }),
+    } : undefined,
     session(installation, options) {
+      if (process.env.SINGULA_TEST_RECOVERY === '1' && options.resume === 'title-codex') {
+        resumeAttempts++
+        throw Object.assign(new Error('missing'), { name: 'SessionNotFoundError' })
+      }
       if (options.resume === 'busy-codex') {
         resumeAttempts++
         throw Object.assign(new Error('Native writer details'), { name: 'SessionUnavailableError', reason: 'in_use' })
       }
       return codexRuntime.session(installation, options)
     },
+    ...(process.env.SINGULA_TEST_RECOVERY === '1' ? { claudeSession: async () => {
+      await new Promise(resolve => setTimeout(resolve, 4000))
+      throw new Error('Simulated slow startup')
+    } } : {}),
     histories: Object.fromEntries(['codex', 'kimi', 'claude', 'antigravity', 'dsh'].map((agent) =>
       [agent, agent === 'codex' ? codexHistory : { listThreads: async () => [] }])),
     readQuotas: async (agent) => {
@@ -62,6 +84,8 @@ const { gateway } = await startTestGateway({ after: (callback) => cleanup.push(c
 const router = new WebSocketServer({ host: '127.0.0.1', port: 0 })
 await once(router, 'listening')
 const route = process.env.SINGULA_TEST_ROUTE || 'relay'
+const modelTest = process.env.SINGULA_TEST_MODELS === '1' ? await import('./model-api-browser.mjs') : null
+modelTest?.stubModelApi(gateway)
 const expectDirect = ['lan', 'break', 'wan'].includes(route)
 let relayBytes = 0
 router.on('connection', socket => socket.on('message', data => { relayBytes += data.length }))
@@ -95,7 +119,7 @@ const browser = spawn(process.env.BROWSER_BIN || 'C:/Program Files (x86)/Microso
 let socket
 
 async function waitFor(check, label) {
-  for (let attempt = 0; attempt < 600; attempt++) {
+  for (let attempt = 0; attempt < (modelTest ? 38 : 600); attempt++) {
     const result = await check()
     if (result) return result
     await pause(150)
@@ -157,6 +181,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 830, deviceScaleFactor: 2, mobile: true })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('chat-demo:locale', 'zh-CN')
+    if (${process.env.SINGULA_TEST_COLD_LAN === '1'}) localStorage.setItem('singula.code.route-policy.v1', 'fixed')
     localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'fixture-api-key')
     const BrowserWebSocket = window.WebSocket
     window.WebSocket = class extends BrowserWebSocket {
@@ -169,7 +194,12 @@ try {
         super(target.host === 'relay.paseo.sh' ? ${JSON.stringify(endpoint)} + target.pathname + target.search : url, protocols)
       }
     }
-    window.AndroidCodeHost = { hide() {}, gatewayRelaySave() {} }
+    if (${!!modelTest}) {
+      let paired = ''
+      window.AndroidModelGateway = { saved: () => paired, save(value) { paired = value; return true } }
+    } else {
+      window.AndroidCodeHost = { hide() {}, gatewayRelaySave() {} }
+    }
     const route = ${JSON.stringify(route)}
     if (route === 'unsupported') window.RTCPeerConnection = undefined
     else {
@@ -192,6 +222,14 @@ try {
     let partialKey
     window.offsets = []
     window.uploads = []
+    window.created = []
+    window.completed = []
+    window.switchTest = ${process.env.SINGULA_TEST_SWITCH === '1'}
+    window.held = []
+    window.releaseHeld = () => {
+      window.hold = null
+      for (const detail of window.held.splice(0)) window.dispatchEvent(new CustomEvent('android-gateway-event', { detail }))
+    }
     window.resyncs = 0
     window.turns = 0
     window.opens = 0
@@ -212,9 +250,23 @@ try {
     window.addEventListener('android-gateway-event', event => {
       if (typeof event.detail !== 'string') return
       const msg = JSON.parse(event.detail)
+      if (window.emulateLegacy && ['session/created','session/sync/result','sessions/list/result',
+          'session/history/result','workspace/write/result','session/prompt/result','error'].includes(msg.type)) {
+        delete msg.requestId
+        delete msg.inputId
+        if (msg.type === 'error') delete msg.sessionId
+        Object.defineProperty(event, 'detail', { value: JSON.stringify(msg) })
+      }
       if (/^(gateway|session|sessions)[/]/.test(msg.type)) {
         window.connectionEvents.push([msg.type, msg.protocol])
       }
+      if (window.hold === msg.type) {
+        window.held.push(event.detail)
+        event.stopImmediatePropagation()
+        return
+      }
+      if (msg.type === 'session/created') window.created.push(msg.sessionId)
+      if (msg.type === 'session/event' && msg.event.kind === 'turn_ended') window.completed.push(msg.sessionId)
       if (msg.type === 'gateway/open') window.opens++
       if (msg.type === 'session/status/result' && window.loseHeartbeat) {
         window.loseHeartbeat = false
@@ -223,7 +275,7 @@ try {
       if (msg.type === 'workspace/upload/result') {
         window.uploads.push(msg.offset)
         if (route === 'break' && window.uploads.length === 29) window.testDirect.close()
-        if (window.uploads.length === 1) event.stopImmediatePropagation()
+        if (!window.switchTest && window.uploads.length === 1) event.stopImmediatePropagation()
       }
       if (msg.type === 'session/event' && msg.event.kind === 'turn_ended') {
         window.turns++
@@ -266,7 +318,23 @@ try {
   ` })
   await send('Page.navigate', { url: origin })
   try {
-    await clickText('Code')
+    await runGatewayChecks()
+  } catch (error) {
+    console.error(await evaluate('window.connectionEvents.slice(-22)'))
+    console.error(await evaluate('document.body.innerText'))
+    throw error
+  }
+
+  async function runGatewayChecks() {
+    if (process.env.SINGULA_TEST_CONTINUITY === '1') {
+      const { checkContinuity } = await import('../../singula-code/tests/browser.mjs')
+      return checkContinuity({ offer, fixture, setValue, clickText, clickSelector, waitFor, evaluate, codexInputs, route, send,
+        resumeCount: () => resumeAttempts })
+    }
+    if (modelTest) {
+      await modelTest.checkModels({ offer, clickText, clickSelector, setValue, waitFor, evaluate, route, send })
+      return
+    }
     await setValue('#code-relay-offer', offer)
     await clickText('连接')
     await setValue('#gateway-agent', 'claude')
@@ -322,6 +390,11 @@ try {
       }, 'WebRTC direct')
     } else assert.equal(await routeName(), 'relay')
     console.log('PASS negotiated route', await routeName())
+    if (process.env.SINGULA_TEST_SWITCH === '1') {
+      const { checkSwitching } = await import('./gateway-switching.mjs')
+      await checkSwitching({ evaluate, setValue, clickText, clickSelector, waitFor, fixture, codexInputs })
+      return
+    }
     await clickText('订阅额度')
     assert.match(await quotaText('Codex', '剩余 89%'), /5 小时[\s\S]*剩余 31%[\s\S]*7 天[\s\S]*剩余 89%/u)
     assert.deepEqual(quotaReads, ['claude', 'claude', 'kimi', 'antigravity', 'codex'])
@@ -435,10 +508,6 @@ try {
         'the download button for a file mentioned in chat')
       console.log(`PASS APK workspace and conversation entry points, encrypted Relay, Android save bridge, SHA-256 (${saved.bytes} bytes)`)
     }
-  } catch (error) {
-    console.error(await evaluate('window.connectionEvents.slice(-22)'))
-    console.error(await evaluate('document.body.innerText'))
-    throw error
   }
 } finally {
   socket?.close()

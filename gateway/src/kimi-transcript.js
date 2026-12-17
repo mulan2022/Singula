@@ -150,13 +150,26 @@ export class KimiTranscript {
         throw error;
       }
       for (const session of sessions) {
-        if (session.isDirectory() && sessionIds.has(session.name) && !found.has(session.name)) {
+        if (session.isDirectory() && (!sessionIds || sessionIds.has(session.name)) && !found.has(session.name)) {
           found.set(session.name, path.join(workspacePath, session.name));
         }
       }
-      if (found.size === sessionIds.size) break;
+      if (found.size === sessionIds?.size) break;
     }
     return found;
+  }
+
+  async localSessions(limit) {
+    const sessions = [];
+    for (const [sessionId, dir] of await this.#findSessionDirs()) {
+      try {
+        const state = JSON.parse(await readFile(path.join(dir, 'state.json'), 'utf8'));
+        if (state.id !== sessionId || state.archived || !state.cwd || !(state.lastPrompt || state.title)) continue;
+        sessions.push({ sessionId, cwd: state.cwd, title: String(state.title || state.lastPrompt).slice(0, 160),
+          updatedAt: new Date(state.updatedAt).toISOString() });
+      } catch { /* A partially written state file can be retried on refresh. */ }
+    }
+    return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
   }
 
   async visibleSessions(sessions, limit) {

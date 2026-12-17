@@ -75,7 +75,8 @@ try {
   const hasText = (text) => waitFor(async () => (await pageText()).includes(text))
   const click = (text) => evaluate(`(() => {
     const button = [...document.querySelectorAll('button')].find(item =>
-      item.getClientRects().length && !item.disabled && item.innerText.trim() === ${JSON.stringify(text)})
+      item.getClientRects().length && !item.disabled &&
+      (item.innerText.trim() === ${JSON.stringify(text)} || item.getAttribute('aria-label') === ${JSON.stringify(text)}))
     if (!button) throw Error('Button missing: ' + ${JSON.stringify(text)})
     button.click()
   })()`)
@@ -87,8 +88,6 @@ try {
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ${JSON.stringify(value)})
     element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   })()`)
-  const emitCode = (state) => evaluate(`window.emitCode(${JSON.stringify(state)})`)
-
   await send('Page.enable')
   await send('Emulation.setDeviceMetricsOverride', {
     width: 1360, height: 840, deviceScaleFactor: 2, mobile: false,
@@ -98,33 +97,10 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('chat-demo:api-key', 'mock-key')
     localStorage.setItem('chat-demo:locale', 'zh-CN')
-    window.codeCalls = { configs: [], shows: [], hides: 0, trusts: 0, disconnects: 0 }
-    window.emitCode = state => window.dispatchEvent(new CustomEvent('android-code-state', {
-      detail: JSON.stringify(state),
-    }))
-    window.AndroidCodeHost = {
-      connect(json) {
-        const config = JSON.parse(json)
-        window.codeCalls.configs.push(config)
-        if (config.mode === 'managed') {
-          window.emitCode({ status: 'verifyingHostKey', fingerprint: 'SHA256:singula-test' })
-        } else {
-          window.emitCode({ status: 'ready', url: 'http://127.0.0.1:3080/?token=native-only' })
-        }
-      },
-      disconnect() {
-        window.codeCalls.disconnects++
-        window.emitCode({ status: 'idle' })
-      },
-      trustHostKey() {
-        window.codeCalls.trusts++
-        window.emitCode({ status: 'ready', url: 'http://127.0.0.1:4321/?token=native-only' })
-      },
-      show(json) { window.codeCalls.shows.push(JSON.parse(json)) },
-      hide() { window.codeCalls.hides++ },
-      gatewayRelaySave(value) { window.savedRelayPairing = value },
-      gatewayRelaySaved() { return window.savedRelayPairing || '' },
-    }
+    localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'mock-key')
+    localStorage.setItem('chat-demo:code-config', '{"host":"legacy-test-host"}')
+    window.legacyCalls = 0
+    window.AndroidCodeHost = new Proxy({}, { get() { window.legacyCalls++; return () => {} } })
     let floating = false
     window.AndroidFloatingChat = {
       active: () => floating,
@@ -141,145 +117,30 @@ try {
     await hasText('Singula')
     await waitFor(() => evaluate('!!document.querySelector("#chat-panel textarea")'))
     await setValue('#chat-panel textarea', 'Code 切换前的聊天草稿')
-    await click('Code')
-    await hasText('SSH 连接设置')
-    assert.equal(await evaluate('window.codeCalls.configs.length'), 0, 'Blank saved credentials must not auto-connect')
-    assert.equal(await evaluate('document.querySelectorAll("[data-testid=app-section-toggle]").length'), 1)
-    assert.equal(await evaluate('document.querySelector("[data-testid=sider-brand] #code-tab") !== null'), true)
-    assert.equal(await evaluate('document.querySelector("[data-testid=code-header] [role=status]")'), null)
-    assert.equal(await evaluate('document.querySelector("[data-testid=code-connection-settings] [data-testid=code-connection-status]").textContent.includes("未连接")'), true)
-    assert.equal(await evaluate('document.querySelector("#code-backend").value'), 'gateway')
-    assert.equal(await evaluate('document.querySelector("#code-remote-port").value'), '8787')
-    assert.equal(await evaluate('document.querySelector("#code-mode")'), null)
-    await setValue('#code-backend', 'dsh')
-    assert.equal(await evaluate('document.querySelector("#chat-panel textarea").value'), 'Code 切换前的聊天草稿')
-    assert.equal(await evaluate('document.querySelector("#chat-panel").getClientRects().length'), 0)
-    assert.equal(await evaluate('document.querySelector("#code-command").value'), 'dsh web --host 127.0.0.1 --port 0 --no-open')
-    assert.equal(await evaluate('document.querySelector("#code-remote-port")'), null)
-
-    await setValue('#code-host', 'example.test')
-    await setValue('#code-username', 'singula')
-    await setValue('#code-auth', 'key')
-    await setValue('#code-private-key', '-----BEGIN PRIVATE KEY-----\nsecret-pem\n-----END PRIVATE KEY-----')
-    await setValue('#code-passphrase', 'secret-passphrase')
-    await click('连接')
-    await hasText('SHA256:singula-test')
-    assert.equal(await evaluate('localStorage.getItem("chat-demo:code-auto-connect")'), 'true')
-    const managed = await evaluate('window.codeCalls.configs[0]')
-    assert.equal(managed.host, 'example.test')
-    assert.equal(managed.port, 22)
-    assert.equal(managed.username, 'singula')
-    assert.equal(managed.auth, 'key')
-    assert.equal(managed.privateKey.includes('secret-pem'), true)
-    assert.equal(managed.passphrase, 'secret-passphrase')
-    assert.equal(managed.backend, 'dsh')
-    assert.equal(managed.mode, 'managed')
-    assert.equal(managed.command, 'dsh web --host 127.0.0.1 --port 0 --no-open')
-    assert.equal(managed.remotePort, 3080)
-    assert.equal(managed.remember, true)
-    await waitFor(() => evaluate(`(() => {
-      const saved = localStorage.getItem('chat-demo:code-config') || ''
-      return saved.includes('example.test') && !saved.includes('secret-pem') && !saved.includes('secret-passphrase')
-    })()`))
-    assert.deepEqual(Object.keys(await evaluate('JSON.parse(localStorage.getItem("chat-demo:code-config"))')).sort(),
-      ['auth', 'backend', 'command', 'host', 'mode', 'port', 'remotePort', 'username'])
-    assert.equal(await evaluate('document.querySelector("#code-private-key").value'), '')
-    assert.equal(await evaluate('document.querySelector("#code-passphrase").value'), '')
-
-    await click('信任此主机密钥')
-    await waitFor(() => evaluate('window.codeCalls.shows.length > 0 && !!document.querySelector("[data-testid=android-code-surface]")'))
-    assert.equal(await evaluate('window.codeCalls.trusts'), 1)
-    assert(!(await pageText()).includes('native-only'), 'The native local URL must never be rendered by React')
-    const expectedBounds = await evaluate(`(() => {
-      const rect = document.querySelector('[data-testid="android-code-surface"]').getBoundingClientRect()
-      const scale = devicePixelRatio || 1
-      return { x: Math.round(rect.left * scale), y: Math.round(rect.top * scale),
-        width: Math.round(rect.width * scale), height: Math.round(rect.height * scale) }
-    })()`)
-    assert.deepEqual(await evaluate('window.codeCalls.shows.at(-1)'), expectedBounds)
-
-    const hidesBeforeChat = await evaluate('window.codeCalls.hides')
-    await click('聊天')
-    await waitFor(() => evaluate(`window.codeCalls.hides > ${hidesBeforeChat}`))
-    assert.equal(await evaluate('document.querySelector("#chat-panel textarea").value'), 'Code 切换前的聊天草稿')
-    await click('Code')
-    await waitFor(() => evaluate(`window.codeCalls.shows.length > 1`))
-    await click('断开连接')
-    await hasText('SSH 连接设置')
-    assert.equal(await evaluate('localStorage.getItem("chat-demo:code-auto-connect")'), 'false')
-
-    await setValue('#code-mode', 'attach')
-    assert.equal(await evaluate('document.querySelector("#code-command")'), null)
-    assert.equal(await evaluate('document.querySelector("#code-remote-port").value'), '3080')
-    await setValue('#code-remote-port', '4040')
-    await setValue('#code-token', 'secret-token')
-    await setValue('#code-auth', 'password')
-    await setValue('#code-password', 'secret-password')
-    await click('连接')
-    await waitFor(() => evaluate('window.codeCalls.configs.length === 2'))
-    const attached = await evaluate('window.codeCalls.configs[1]')
-    assert.equal(attached.mode, 'attach')
-    assert.equal(attached.remotePort, 4040)
-    assert.equal(attached.token, 'secret-token')
-    assert.equal(attached.password, 'secret-password')
-    assert.equal(attached.privateKey, '')
-    assert.equal(attached.passphrase, '')
-    assert(!(await evaluate('JSON.stringify(localStorage)')).includes('secret-token'))
-    assert(!(await evaluate('JSON.stringify(localStorage)')).includes('secret-password'))
-
-    await emitCode({ status: 'failed', message: 'mock connection failure' })
-    await hasText('mock connection failure')
-    await click('重试')
-    await waitFor(() => evaluate('window.codeCalls.configs.length === 3'))
-    assert.equal(await evaluate('window.codeCalls.configs[2].password'), '', 'Native secret reuse receives a blank password')
-    assert.equal(await evaluate('window.codeCalls.configs[2].token'), '', 'Native secret reuse receives a blank token')
-
-    const hidesBeforeFloating = await evaluate('window.codeCalls.hides')
+    const checkChatOnly = async () => {
+      assert.equal(await evaluate(`document.querySelectorAll('#code-panel,#code-tab,#chat-tab,#gateway-agent,#code-relay-offer,[id$="-code-tab"]').length`), 0)
+      assert.equal(await evaluate(`[...document.querySelectorAll('button')].some(el => el.innerText.trim() === 'Code')`), false)
+      assert.equal(await evaluate('window.legacyCalls'), 0)
+      assert.match(await evaluate('localStorage.getItem("chat-demo:code-config")'), /legacy-test-host/)
+    }
+    await checkChatOnly()
+    await setValue('#chat-panel textarea', '保留这条草稿')
+    await click('设置')
+    await hasText('模型与 API')
+    await checkChatOnly()
+    await click('关闭')
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 390, height: 830, deviceScaleFactor: 2, mobile: true,
+    })
+    await waitFor(() => evaluate('!!document.querySelector("[data-testid=mobile-title]")'))
+    await checkChatOnly()
     await evaluate('window.setFloating(true)')
-    await waitFor(() => evaluate(`window.codeCalls.hides > ${hidesBeforeFloating}`))
-    assert.equal(await evaluate('document.querySelector("#code-panel").getClientRects().length'), 0)
-    assert.equal(await evaluate('document.querySelector("[role=tablist]")'), null)
-    assert.equal(await evaluate('document.querySelector("#chat-panel textarea").value'), 'Code 切换前的聊天草稿')
+    await waitFor(() => evaluate('!document.querySelector("[data-testid=mobile-title]")'))
+    await checkChatOnly()
     await evaluate('window.setFloating(false)')
-    await waitFor(() => evaluate('document.querySelector("#chat-tab")?.getAttribute("aria-selected") === "true"'))
-
-    await click('Code')
-    await click('断开连接')
-    await setValue('#code-backend', 'gatewayRelay')
-    await hasText('Relay 连接设置')
-    assert.equal(await evaluate('document.querySelector("#code-host")'), null)
-    const publicKey = Buffer.from(Array.from({ length: 32 }, (_, index) => index + 1)).toString('base64')
-    const pairing = 'sgr1.' + Buffer.from(JSON.stringify({
-      v: 1, serverId: 'singula_browser_test', publicKey,
-      endpoint: 'wss://relay.paseo.sh', token: 'relay-secret-token',
-    })).toString('base64url')
-    await evaluate(`(() => {
-      window.relaySockets = []
-      window.WebSocket = class MockRelaySocket {
-        constructor(url) {
-          this.url = url
-          this.readyState = 0
-          this.sent = []
-          window.relaySockets.push(this)
-        }
-        send(data) { this.sent.push(data) }
-        close(code = 1000, reason = '') {
-          this.readyState = 3
-          this.onclose?.({ code, reason })
-        }
-      }
-    })()`)
-    await setValue('#code-relay-offer', pairing)
-    await click('连接')
-    await waitFor(() => evaluate('window.savedRelayPairing?.startsWith("sgr1.") && window.relaySockets.length === 1'))
-    assert.equal(await evaluate('window.savedRelayPairing'), pairing)
-    assert.equal(await evaluate('window.relaySockets[0].url.includes("role=client")'), true)
-    assert.equal(await evaluate('window.relaySockets[0].url.includes("v=2")'), true)
-    assert(!(await evaluate('JSON.stringify(localStorage)')).includes('relay-secret-token'))
-    assert(!(await evaluate('localStorage.getItem("chat-demo:code-config")')).includes('sgr1.'))
-    await click('断开连接')
-    await hasText('Relay 连接设置')
-    console.log('PASS Chat/Code tabs, SSH secrets, Relay pairing storage/transport setup, retry, and floating Chat')
+    await waitFor(() => evaluate('!!document.querySelector("[data-testid=mobile-title]")'))
+    assert.equal(await evaluate('document.querySelector("#chat-panel textarea").value'), '保留这条草稿')
+    console.log('PASS chat-only desktop, settings, mobile, floating chat, draft and retained legacy state')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

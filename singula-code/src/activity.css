@@ -1,0 +1,71 @@
+[data-tool-activity] {
+  width: 100%; min-width: 0; font-size: 13px; line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+}
+[data-tool-activity] button, [data-gallery] button { cursor: pointer; }
+[data-tool-toggle], [data-patch] > button, [data-thumbnail] button {
+  border: none; padding: 0; background: transparent; color: inherit; font: inherit;
+}
+[data-tool-toggle], [data-patch] > button {
+  display: flex; align-items: center; gap: 7px; min-height: 34px;
+  max-width: 100%; text-align: left;
+}
+[data-tool-toggle] > span:first-of-type {
+  max-width: 60vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+[data-tool-toggle] svg, [data-patch] svg { flex: none; }
+[data-tool-toggle][aria-expanded=true] svg:last-child,
+[data-patch] [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+[data-tool-toggle] code {
+  flex: 1; min-width: 0; max-width: 46vw; color: var(--dsw-alias-label-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px;
+}
+[data-tool-activity=failed] [data-tool-toggle] { color: var(--dsw-alias-state-error-primary); }
+[data-tool-activity=running] [data-tool-toggle] { color: var(--dsw-alias-brand-text); }
+[data-tool-details] { margin: 4px 0 8px; }
+[data-tool-details] pre {
+  padding: 10px; box-sizing: border-box; overflow: auto; margin: 4px 0 8px; max-height: 240px;
+  font: 12px/1.6 var(--ds-font-family-code); white-space: pre; user-select: text;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-markdown-code-block);
+  border-radius: 10px; border: 1px solid var(--glass-border);
+}
+[data-patch=group] { padding-left: 23px; }
+[data-patch] > button { width: 100%; }
+[data-patch] > button strong, [data-tool-full] header strong {
+  min-width: 0; font-weight: 500; font-family: var(--ds-font-family-code);
+  white-space: nowrap; overflow: auto hidden; color: var(--dsw-alias-label-primary);
+}
+[data-patch] > button strong { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--glass-border); }
+[data-patch] > button span { flex-shrink: 0; }
+[data-counts] { display: flex; gap: 5px; font-variant-numeric: tabular-nums; }
+[data-counts] b:first-child { color: var(--dsw-static-green-500); }
+[data-counts] b:last-child { color: var(--dsw-alias-state-error-primary); }
+[data-patch-actions] { display: flex; gap: 6px; margin: 8px 0; }
+[data-tool-diff] { color: var(--dsw-alias-label-primary); }
+[data-patch] [data-tool-diff] { max-height: 300px; }
+[data-mark=meta] { color: var(--dsw-alias-label-secondary); }
+[data-mark=add] { background: rgba(34,197,94,.17); }
+[data-mark=del] { background: rgba(242,90,90,.15); }
+[data-gallery] {
+  display: flex; align-items: flex-start; gap: 7px; margin: 4px 0;
+  max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+}
+[data-thumbnail] { flex: none; max-width: 100%; font-size: 13px; }
+[data-thumbnail] > button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; max-width: 100%;
+  min-height: 36px; border: 1px solid var(--glass-border); border-radius: 12px;
+  color: var(--dsw-alias-label-primary); background: var(--dsw-specific-selector); cursor: zoom-in;
+}
+[data-thumbnail] svg { flex: none; color: var(--dsw-alias-brand-primary); }
+[data-picture-name], [data-tool-full] header strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-tool-full] header button { flex: none; }
+[data-image-state] { margin: auto; font-size: 14px; }
+[data-image-state] button { color: var(--dsw-alias-brand-primary); padding: 12px; }
+[data-tool-full][open] {
+  position: fixed; inset: 0; display: flex; flex-direction: column;
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  box-sizing: border-box; padding: 10px; border: 0; margin: 0; gap: 10px;
+  background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+}
+[data-tool-full] header { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+[data-tool-full] [data-tool-diff] { flex: 1; min-height: 0; max-height: none; }

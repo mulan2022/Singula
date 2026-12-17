@@ -1,4 +1,7 @@
+import { imageReferenceLimit, isPinnedImage, type ImageGenerationSettings } from './imageProviders.js'
+export * from './imageProviders.js'
 import { providerTransport } from './providerTransport.js'
+import { gatewayModelRequest } from './gatewayModelRequest.js'
 import type { TranslationMessage } from '../../i18n/index.js'
 
 export class ImageGenerationError extends Error {
@@ -6,36 +9,6 @@ export class ImageGenerationError extends Error {
     super(reason.key)
   }
 }
-
-export const imageProviders = {
-  seedream: { name: 'Volcengine Seedream', model: 'doubao-seedream-5-5-261028' },
-  qwen: { name: 'Alibaba Cloud Qwen-Image', model: 'qwen-image-3.0' },
-  openai: { name: 'OpenAI GPT Image', model: 'gpt-image-2' },
-  gemini: { name: 'Google Gemini · Nano Banana', model: 'gemini-3.1-flash-image' },
-}
-
-export type ImageProvider = keyof typeof imageProviders
-export const qwenImageModels = ['qwen-image-3.0', 'qwen-image-3.0-pro'] as const
-export const qwenImageRegions = ['cn-beijing', 'ap-southeast-1'] as const
-export type QwenImageRegion = typeof qwenImageRegions[number]
-export type ImageGenerationSettings = { model: string; apiKey: string } & (
-  | { provider: 'qwen'; workspaceId: string; region: QwenImageRegion }
-  | { provider: Exclude<ImageProvider, 'qwen'> }
-)
-
-export const isImageProvider = (value: unknown): value is ImageProvider =>
-  typeof value === 'string' && Object.hasOwn(imageProviders, value)
-
-export const validImageModel = (model: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)
-
-export const isQwenImageRegion = (value: unknown): value is QwenImageRegion =>
-  qwenImageRegions.some((region) => value === region)
-
-export const isQwenImageModel = (value: unknown) => qwenImageModels.some((model) => value === model)
-
-export const validQwenWorkspaceId = (id: string) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id)
-
-export const imageReferenceLimit = (provider: ImageProvider) => provider === 'seedream' ? 10 : provider === 'qwen' ? 3 : 0
 
 const imageType = (bytes: Uint8Array) => {
   if (bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
@@ -74,6 +47,9 @@ const referenceDataUrl = async (blob: Blob, signal: AbortSignal): Promise<string
 const imageRequest = (settings: ImageGenerationSettings, prompt: string, references: string[]) => {
   const { provider, model } = settings
   switch (provider) {
+    case 'gateway':
+      if (!isPinnedImage(model)) { throw new ImageGenerationError({ key: 'imageGatewayMissing' }) }
+      return { url: '/images/generations', payload: { model, prompt } }
     case 'qwen': {
       const host = settings.workspaceId
         ? `${settings.workspaceId}.${settings.region}.maas.aliyuncs.com`
@@ -138,12 +114,13 @@ export const generateChatImage = async (
   }
   const encodedReferences = await Promise.all(references.map((blob) => referenceDataUrl(blob, signal)))
   const { url, payload } = imageRequest(settings, prompt, encodedReferences)
-  const timeout = AbortSignal.timeout(175_000)
+  const timeout = AbortSignal.timeout(provider === 'gateway' ? 620_000 : 175_000)
   const checkAborted = () => {
     signal.throwIfAborted()
     if (timeout.aborted) { throw new ImageGenerationError({ key: 'imageFailureTimeout' }) }
   }
-  const response = await providerTransport(url, {
+  const transport = provider === 'gateway' ? gatewayModelRequest : providerTransport
+  const response = await transport(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -153,6 +130,7 @@ export const generateChatImage = async (
     signal: AbortSignal.any([signal, timeout]),
   }).catch((error: unknown) => {
     checkAborted()
+    if (provider === 'gateway' && error instanceof Error) { throw error }
     const rejected = error instanceof Error && error.message === 'The Android API transport rejected the request.'
     throw new ImageGenerationError({ key: rejected ? 'imageFailureTransport' : 'imageFailureNetwork' })
   })
@@ -173,13 +151,16 @@ export const generateChatImage = async (
     throw new ImageGenerationError({ key: 'imageFailureImage' })
   }) as {
     data?: { b64_json?: string }[]
+    choices?: { message?: { images?: { image_url?: { url?: string } }[] } }[]
     candidates?: { content?: { parts?: { thought?: boolean; inlineData?: { data?: string } }[] } }[]
     output?: { choices?: { message?: { content?: { image?: string }[] } }[] }
   }
   const encoded = provider === 'qwen' ? result?.output?.choices?.[0]?.message?.content?.find((part) => part.image)?.image
     : provider === 'gemini' ? result?.candidates?.[0]?.content?.parts?.find((part) =>
       !part.thought && part.inlineData?.data)?.inlineData?.data
-      : result?.data?.[0]?.b64_json
+      : provider === 'gateway' && settings.model === 'antigravity/gemini-nano-banana-3'
+        ? result?.choices?.[0]?.message?.images?.[0]?.image_url?.url
+        : result?.data?.[0]?.b64_json
   if (typeof encoded !== 'string' || !encoded || encoded.length > 24 * 1024 * 1024) {
     const code = provider === 'qwen' ? qwenErrorCode(result) : undefined
     throw code ? failedImageResponse(undefined, code) : new ImageGenerationError({ key: 'imageFailureImage' })

@@ -56,17 +56,11 @@
   text-align: center;
 }
 
-.chatPanel,
-.codePanel {
+.chatPanel {
   position: absolute;
   inset: 0;
   overflow: hidden;
   max-width: 100%;
-}
-
-.chatHidden,
-.codeHidden {
-  display: none;
 }
 
 @media not all and (min-width: 768px) {

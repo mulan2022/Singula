@@ -214,7 +214,8 @@ export class KimiHistory {
   }
 
   async listThreads(limit = 100) {
-    const result = await this.#runner('session/list', {});
+    const local = this.#runner === runKimiAcp && await this.#transcripts.localSessions?.(limit).catch(() => []);
+    const result = local?.length ? { sessions: local } : await this.#runner('session/list', {});
     if (!Array.isArray(result?.sessions)) throw new Error('Kimi returned an invalid session list.');
     const sessions = (await this.#transcripts.visibleSessions(result.sessions, limit)).map(mapSession);
     for (const session of sessions) {
@@ -233,6 +234,11 @@ export class KimiHistory {
       throw new Error('Kimi did not return a forked session id.');
     }
     return result.sessionId;
+  }
+
+  async watch(id) {
+    const entries = await this.#transcripts.readThread(id);
+    if (entries !== undefined) return { entries };
   }
 
   async readThread(nativeSessionId) {

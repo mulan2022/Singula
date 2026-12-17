@@ -328,6 +328,128 @@
   }
 }
 
+.gateway {
+  gap: 5px;
+
+  .toggle {
+    padding: 0 8px;
+  }
+
+  .model {
+    min-width: 44px;
+  }
+
+  .effort {
+    gap: 3px;
+    max-width: 112px;
+
+    &.selected {
+      color: color-mix(in srgb, var(--dsw-alias-brand-text), var(--dsw-alias-label-primary) 45%);
+    }
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+}
+
+@media (max-width: 480px) {
+  .gateway .toggleLabel {
+    display: none;
+  }
+
+  .functionRow:has(.gateway) {
+    gap: 4px;
+    padding-inline: 8px;
+    flex-wrap: wrap;
+
+    .right {
+      gap: 1px;
+    }
+
+    .gateway {
+      flex-basis: 170px;
+    }
+  }
+}
+
+.reasoningMenu {
+  position: fixed;
+  z-index: 1050;
+  width: min(228px, calc(100vw - 16px));
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--dsw-specific-menu);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.5);
+  border: 1px solid var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-shadow-lv3);
+  padding: 6px;
+  border-radius: 16px;
+  color: var(--dsw-alias-label-primary);
+
+  strong {
+    display: block;
+    padding: 7px 10px;
+    color: var(--dsw-alias-label-secondary);
+    font-size: 13px;
+  }
+
+  button {
+    width: 100%;
+    min-height: 42px;
+    border: none;
+    padding: 5px 10px;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    border-radius: 10px;
+
+    &:hover {
+      background: var(--dsw-alias-interactive-bg-hover);
+    }
+
+    &[aria-pressed="true"] {
+      color: var(--dsw-alias-brand-text);
+      background: var(--dsw-alias-button-ghost-active-fill);
+    }
+
+    &[role="switch"] {
+      margin-top: 6px;
+      border-top: 1px solid var(--dsw-alias-border-l2);
+      border-radius: 0;
+      padding-top: 9px;
+    }
+  }
+}
+
+.summarySwitch {
+  display: flex;
+  width: 36px;
+  padding: 3px;
+  border-radius: 22px;
+  box-sizing: border-box;
+  background: var(--dsw-alias-label-tertiary);
+
+  &::after {
+    content: '';
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: white;
+  }
+}
+
+[aria-checked="true"] > .summarySwitch {
+  justify-content: flex-end;
+  background: var(--dsw-alias-brand-primary);
+}
+
 .right {
   display: flex;
   flex-shrink: 0;

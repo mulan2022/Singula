@@ -64,11 +64,25 @@ export const ReplyArea = memo(function ReplyArea({
   streaming: boolean
   hasResponse: boolean
 }) {
-  useTranslate()
+  const t = useTranslate()
   const [open, setOpen] = useState(true)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
-  if (view.steps.length === 0 && !(message.thinking && streaming)) {
+  const awaitingSummary = message.provider === 'custom' && message.thinking === true &&
+    !view.steps.some((step) => step.type === 'thinking')
+  if (awaitingSummary && !view.steps.length && (titleActive || (message.status === 'done' && hasResponse))) {
+    const tokens = (message.totalUsage ?? message.usage)?.reasoning_tokens
+    const label = titleActive ? t('messageThinking')
+      : tokens === undefined ? t('gatewayNoSummary')
+        : tokens === 0 ? t('gatewayNoReasoning') : t('gatewayReasoningTokens', { count: tokens })
+    return (
+      <div className={styles.summaryStatus} role="status">
+        <span className={styles.titleIcon}><IconThinkOutline16 /></span>
+        <span className={clsx(titleActive && styles.shimmer)}>{label}</span>
+      </div>
+    )
+  }
+  if (view.steps.length === 0 && (awaitingSummary || !(message.thinking && streaming))) {
     return null
   }
   // 未记录请求开关时，按是否有思考内容显示标题。

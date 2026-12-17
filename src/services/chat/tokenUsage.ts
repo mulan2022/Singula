@@ -11,4 +11,6 @@ export const addUsage = (total: MessageUsage | undefined, next: MessageUsage): M
     cache_creation_input_tokens: total.cache_creation_input_tokens + next.cache_creation_input_tokens,
     cache_read_input_tokens: total.cache_read_input_tokens + next.cache_read_input_tokens,
     output_tokens: total.output_tokens + next.output_tokens,
+    ...(total.reasoning_tokens !== undefined && next.reasoning_tokens !== undefined
+      ? { reasoning_tokens: total.reasoning_tokens + next.reasoning_tokens } : {}),
   } : next

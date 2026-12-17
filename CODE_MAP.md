@@ -23,7 +23,7 @@ Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设�
   ┌─ android/  Java 壳（无 Gradle，javac + D8）────────────────────────┐
   │  MainActivity                                                      │
   │   ├ ChatWebView（单例，Activity 与悬浮窗之间搬移）── 加载 dist/     │
-  │   └ CodeWebView（独立无 JS 桥，经 SSH 显示远端 DSH Web）           │
+  │   └ AndroidModelGateway（只保存和读取加密的 Gateway 配对码）      │
   │  DshSshController / DshRemoteBootstrap（远端启动与端口转发）        │
   │  FloatingChatWindow / FloatingOrbView / ObservationButtonView      │
   │  ScreenCaptureService + ScreenObserver（OCR 采样）                  │
@@ -67,17 +67,42 @@ Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设�
 
 ## 3. 任务路由表（核心）
 
+Singula Code 手动线路与会话恢复 → gateway/src/{relay,direct-link,direct-host,gateway}.js、gateway/src/direct-link.d.ts、src/services/code/gatewayClient.ts、src/components/code/GatewayPanel.tsx、src/i18n/{zh,en}.ts、../singula-code/src/{main.tsx,code.css}。测试见 gateway/tests/{direct-link,continuity}.test.js、scripts/tests/gateway-apk-download-browser.mjs 与 ../singula-code/tests/browser.mjs。
+
+Code 对话点图加载和直连稳定性 → gateway/src/{gateway,workspace,tool-images,direct-link}.js、gateway/tests/{tool-images,direct-link}.test.js、src/services/code/{gatewayClient,toolActivity}.ts、src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx、src/i18n/{zh,en}.ts、../singula-code/src/activity.css、../singula-code/tests/activity.mjs。
+
+Codex 本机 App Server 可选续聊 → gateway/src/codex-bridge.js、gateway/tests/external-sessions.test.js。手机任务动态和官方远程入口 → ../singula-code/src/main.tsx、../singula-code/android/MainActivity.java、src/services/code/codeWorkspaceStore.ts，浏览器回归 scripts/tests/gateway-apk-download-browser.mjs。
+
+Singula Code 外部会话跟踪、登录检测和接续 → gateway/src/gateway.js、gateway/src/external-sessions.js、gateway/src/codex-history.js、gateway/src/kimi-history.js、gateway/src/kimi-transcript.js、src/services/code/gatewayClient.ts、src/components/code/GatewayPanel.tsx、src/i18n/{zh,en}.ts，回归见 gateway/tests/external-sessions.test.js。
+
+Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在 `gateway/src/{gateway,tool-activity}.js`，回归与隔离实测在 `gateway/tests/tool-activity.test.js`、`gateway/scripts/live-tools.mjs`，手机展示在 `src/services/code/{toolActivity,gatewayClient}.ts`、`src/components/code/ToolActivity.tsx`。仅对配对端传输显示数据，不改变模型历史和记忆。
+
+独立 Code 对话中的工具详情、图片与补丁见 `src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx`、`src/services/code/{gatewayClient,toolActivity}.ts`、`../singula-code/src/activity.css`、`../singula-code/tests/activity.mjs`。OAR 事件经 `gateway/src/gateway.js` 转发。
+
+独立 Code 的文件与改动查看（横向滚动、全屏、图片缩放）从 `src/components/code/GatewayPanel.tsx`、`WorkspaceImage.tsx` 进入，独立样式与返回键在 `../singula-code/src/code.css`、`../singula-code/android/MainActivity.java`，触屏回归见 `../singula-code/tests/viewer.mjs`。
+
+独立 Code 主题见 `../singula-code/src/{main.tsx,code.css}`、`src/app/{theme,cosmos,global}.css`。在 `scripts/tests/gateway-apk-download-browser.mjs` 的独立版测试中设置 `SINGULA_TEST_THEME=light` 或 `dark`，检查实际按钮、表单和弹层对比度，见 `../singula-code/tests/contrast.mjs`。
+
+跨项目按需查询见 `gateway/src/{project-memory-mcp,ai-memory,gateway}.js`、`gateway/tests/{project-memory-mcp.test,continuity.test}.js`。OAR 的会话级 stdio MCP 单独返回只读结果，自动接续不搜索外部项目。
+
+独立 Code 的 ai-memory 只读检索见 `gateway/src/ai-memory.js`、`gateway/src/{gateway,continuity,index}.js`、`gateway/tests/{ai-memory.test,continuity.test,helpers}.js`、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`、`../singula-code/README.md`。配对和记忆配置只放在 Gateway 本机的 .local 下。
+
+跨 harness 接续和同目录记忆见 `gateway/src/continuity.js`、`gateway/src/gateway.js`（会话 620–950）、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`（消息 732–1250、切换 1484、工具栏 2305）、`gateway/tests/continuity.test.js`。独立 Code 应用见 `../singula-code/`，共用本仓的 CodeView、CodeSiderBody 和 Gateway。
+
 ### 3.1 视觉 / 布局 —— 「UI 层」
 
 | 想改什么 | 打开 | 别碰 |
 | --- | --- | --- |
 | 整体骨架（侧栏 + 主区 + 浮层挂载） | `src/app/App.tsx` | 里面的 store 逻辑 |
-| Chat / Code 分区与 SSH 配置 | `components/code/CodeView.tsx`、`services/code/androidCode.ts` | 密钥不进 localStorage；原生状态事件 `android-code-state` |
-| 远端 DSH / SSH 传输与 Code WebView | `MainActivity.java`、`DshSshController.java`、`DshRemoteBootstrap.java`、`CodeWebView.java`、`CodeSecrets.java` | 不改 ChatWebView 的本地资源/CSP 边界 |
+| 主应用聊天界面 | `app/App.tsx`、`components/session/MobileHeader.tsx`、`components/sider/Sider.tsx` | 主应用只挂载聊天，`scripts/tests/code-tab-browser.mjs` 检查桌面、手机和悬浮窗 |
+| 独立 Code 应用 | `../singula-code/src/main.tsx`、`components/code/CodeView.tsx`、`components/sider/CodeSiderBody.tsx` | 共享源码，主应用不再加载这些组件 |
 | OAR Gateway / harness 会话 / Relay | `gateway/`（Node 服务）、`services/code/gatewayClient.ts`、`relayPairing.ts`、`components/code/GatewayPanel.tsx`、`GatewayWsClient.java` | SSH 或 `wss://relay.paseo.sh` 受保护 E2EE；配对码只进 Keystore；无账号系统 |
 | Code 标题、断线恢复和大文件 | `components/sider/CodeSiderBody.tsx`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,relay,workspace,setup}.js` | [协议与复现方法](docs/code-gateway-reliability.md) · `scripts/tests/gateway-apk-download-browser.mjs` |
+| Code 跨会话草稿、附件和发送确认 | `services/code/sessionComposers.ts`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/gateway.js` | `scripts/tests/gateway-switching.mjs` 由 `gateway-apk-download-browser.mjs` 在 `SINGULA_TEST_SWITCH=1` 下运行 |
 | Code 局域网和 P2P | `gateway/src/direct-link.js`（手机和主机共用）、`direct-link.d.ts`、`direct-host.js`、`direct-worker.js`、`services/code/gatewayClient.ts` | WebRTC 走现有配对信令，`gateway/tests/direct-link.test.js` 覆盖切换和去重 |
-| SSH / WebSocket 依赖 | `scripts/ssh-dependencies.json`、`prepare-ssh.ps1` | 固定版本与 SHA-256；JAR 进入 `$libraryJars` |
+| 聊天配对 Gateway、推理强度与增量传输 | `ChatWebView.java`、`CodeSecrets.java`、`components/settings/ModelSettings.tsx`、`components/chatInput/ChatInput.tsx`、`services/api/{modelGateway,providerClient,gatewayModelRequest}.ts`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,model-api,model-delta,model-blocks}.js` | [入口、协议与测试](docs/gateway-model-api.md) |
+| Gateway 一键启动及 CLIProxyAPI 联动 | `gateway/start-singula.cmd`、`gateway/src/{launch,setup,index,cliproxy}.js`、`gateway/src/cliproxy.py` | 电脑本地配置在 `gateway/.local/cliproxy.json`，测试见 `gateway/tests/{cliproxy,server}.test.js` |
+| 旧版 SSH 与 Code WebView | `scripts/build-android.ps1` | 主应用排除旧原生类及 SSH 依赖，保留配对密钥的原有存储位置 |
 | 配色 / 明暗 / 玻璃材质 | `src/app/theme.css`、`global.css`、`theme.ts:19`（`Surface='welcome'\|'session'\|'floating'`）、`theme.ts:81 setSurface` | 组件内部写死颜色 |
 | 欢迎页背景 | `src/app/Cosmos.tsx` + `Cosmos.module.css` + `cosmos.css` | |
 | 移动端视口 / 页面高度 | `src/app/viewport.ts`（`useIsMobile:11`、`useMobileViewport:46`） | |
@@ -124,7 +149,7 @@ Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设�
 | SSE 解析 | `api/sse.ts`、`api/parseEvent.ts:195` |
 | 客户端工具往返（跑工具再续请求） | `api/toolStep.ts:58 streamClientTools` |
 | 请求发送通道（浏览器 fetch vs APK 原生转发） | `api/providerTransport.ts` |
-| 聊天生图服务商与配置 | `api/imageGeneration.ts`、`settings.ts` 的 `readImageProfile`、`components/settings/ModelSettings.tsx` 的 `ImageModelSettings` |
+| 聊天生图服务商与配置 | `api/{imageProviders,imageGeneration,gatewayModelRequest}.ts`、`gateway/src/model-api.js`、`settings.ts` 的 `readImageProfile`、`components/settings/ModelSettings.tsx` 的 `ImageModelSettings` |
 | 错误分类 / 重试判定 | `api/errors.ts` |
 | 请求留档（收藏用的原始 JSON） | `api/requestCapture.ts` + `chat/requestJournal.ts` + `db.ts` 的 `requestJournals`/`requestPayloads` |
 | 内置联网搜索 / 读链接 | `api/webSearch.ts`、`store.ts:71 serverTools`、类型在 `api/types.ts` |
@@ -133,6 +158,8 @@ Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设�
 | 附件上传 / 校验 / 配额 | `attachments.ts`（`MAX_SIZE_MB` 等常量在顶部）、`chat/localAttachments.ts`、`chat/pdfAttachments.ts`、`uploadExts.ts`（986 行白名单） |
 
 ### 3.4 记忆 / Dream / 召回
+
+语义召回（BM25 / RAG）见 `gateway/src/{recall,embedding,gateway}.js`、`gateway/src/embedding.py`、`src/services/code/gatewayClient.ts`、`chat/{semanticRecall,embeddingClient,memory,memoryTools,chatFileTools,store}.ts` 和 `settings/ChatMemorySettings.tsx`。Gateway 在 .local 中保存向量索引，聊天原件由 db.ts 管理。配置与验证见 `docs/semantic-recall.md`、`gateway/tests/recall.test.js`、`scripts/tests/semantic-recall*.mjs`。
 
 | 想改什么 | 打开 |
 | --- | --- |

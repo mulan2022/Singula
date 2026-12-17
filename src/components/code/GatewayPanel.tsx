@@ -5,6 +5,8 @@ import {
   connectGateway,
   connectGatewayRelay,
   gatewayRoute,
+  gatewayRoutePolicy,
+  selectGatewayRoute,
   subscribeGatewayRoute,
   codeTitle,
   visiblePrompt,
@@ -14,6 +16,10 @@ import {
   streamWorkspaceDownload,
   uploadWorkspaceFile,
   subscribeGatewayMessages,
+  type GatewayCommand,
+  type AgentAccess,
+  type HistoryWatch,
+  type ProjectMemory,
   type GatewayAgent,
   type GatewayGitFile,
   type GatewaySessionEvent,
@@ -22,6 +28,7 @@ import {
   type GatewayWorkspaceFile,
   type SubscriptionAgent,
 } from '../../services/code/gatewayClient.js'
+import { composerStatus, SessionComposers } from '../../services/code/sessionComposers.js'
 import { saveLocalFile, saveLocalFileStream } from '../../services/download.js'
 import { CodeQuotaButton } from './CodeQuotaButton.js'
 import { notifyAndroidCodeDone } from '../../services/code/androidCode.js'
@@ -48,11 +55,14 @@ import {
 import { Markdown } from '../markdown/Markdown.js'
 import { ScrollToBottomContext } from '../messages/scrollContext.js'
 import { WorkspaceHtmlPreview } from './WorkspaceHtmlPreview.js'
+import { WorkspaceImage } from './WorkspaceImage.js'
+import { Gallery, ToolActivity } from './ToolActivity.js'
+import { isPreviewError, toolUpdate, workspaceRelativePath, type ToolDetail } from '../../services/code/toolActivity.js'
 import { WorkspacePdfViewer } from './WorkspacePdfViewer.js'
 import styles from './GatewayPanel.module.css'
 
 type PanelPhase = 'loading' | 'selection' | 'historyLoading' | 'history' | 'creating' |
-  'backfilling' | 'historyError' | 'resumeError' | 'chat' | 'disposing'
+  'watching' | 'backfilling' | 'historyError' | 'resumeError' | 'chat' | 'disposing'
 type HistoryOperation = 'list' | 'create' | 'history'
 type WorkspaceOperation = { kind: 'list' | 'read' | 'write'; path: string; directory?: string }
 type GitOperation = { kind: 'status' } | { kind: 'diff'; path: string }
@@ -63,16 +73,71 @@ type LiveSessionRecord = {
   cwd: string
   title: string
   entries: ChatEntry[]
+  model?: string
   running: boolean
   notice: string
 }
-type ToolState = 'running' | 'done' | 'failed'
+type ToolState = 'running' | 'done' | 'failed' | 'interrupted'
 type ChatEntry = {
   id: string
   role: 'user' | 'assistant' | 'tool'
   text: string
   callId?: string
   toolState?: ToolState
+  detail?: ToolDetail
+  afterText?: number
+}
+
+// Some runtimes continue the same text message across tool calls. Keep
+// Gateway sync entries intact, splitting the displayed message only.
+const timeline = (entries: ChatEntry[]) => {
+  if (!standalone) { return entries }
+  const rows: ChatEntry[] = []
+  const push = (entry: ChatEntry) => {
+    const prior = rows.at(-1)
+    if (entry.toolState === 'done' && prior?.toolState === 'done' &&
+      entry.detail?.images.length && prior.detail?.images.length &&
+      !entry.detail.changes?.length && !prior.detail.changes?.length &&
+      entry.detail.name === prior.detail.name) {
+      const a = prior.detail
+      const b = entry.detail
+      rows[rows.length - 1] = { ...prior, detail: { ...a,
+        input: [a.input, b.input].filter(Boolean).join('\n'),
+        output: [a.output, b.output].filter(Boolean).join('\n'),
+        images: [...a.images, ...b.images],
+      } }
+    } else { rows.push(entry) }
+  }
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (entry.role !== 'assistant') { push(entry); continue }
+    let offset = 0
+    while (entries[i + 1]?.role === 'tool' && entries[i + 1].afterText !== undefined) {
+      const tool = entries[++i]
+      const end = Math.min(entry.text.length, tool.afterText ?? 0)
+      if (end > offset) {
+        rows.push({ ...entry, id: entry.id + '-' + offset, text: entry.text.slice(offset, end) })
+        offset = end
+      }
+      push(tool)
+    }
+    if (!offset) { rows.push(entry) }
+    else if (entry.text.length > offset) { rows.push({ ...entry, text: entry.text.slice(offset) }) }
+  }
+  return rows
+}
+
+// Keep detailed results transient and bounded independently of chat history.
+function boundDetails(entries: ChatEntry[]) {
+  let remaining = 24 * 1024 * 1024
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (!entry.detail || entry.toolState === 'running') { continue }
+    const { input, output, images } = entry.detail
+    if (remaining <= 0) { entries[i] = { ...entry, detail: undefined }; continue }
+    remaining -= input.length + output.length + images.reduce((sum, src) => sum + (typeof src === 'string' ? src.length : 128), 0)
+  }
+  return entries
 }
 
 type PersistedGatewaySession = {
@@ -86,6 +151,7 @@ type PersistedGatewaySession = {
 }
 
 const PERSIST_SESSION_KEY = 'singula:gateway-session-v1'
+const standalone = document.documentElement.dataset.singula === 'code'
 const PERSIST_MAX_ENTRIES = 120
 
 export const clearPersistedGatewaySession = () => {
@@ -140,7 +206,7 @@ const savePersistedGatewaySession = (snapshot: PersistedGatewaySession) => {
   try {
     localStorage.setItem(PERSIST_SESSION_KEY, JSON.stringify({
       ...snapshot,
-      entries: snapshot.entries.slice(-PERSIST_MAX_ENTRIES),
+      entries: snapshot.entries.slice(-PERSIST_MAX_ENTRIES).map(item => item.detail ? { ...item, detail: undefined } : item),
       updatedAt: Date.now(),
     }))
   } catch {
@@ -192,36 +258,19 @@ const workspaceUploadPath = (directory: string, name: string) => {
   const base = directory.trim().replace(/[\\/]+$/, '')
   return !base || base === '.' ? name : `${base}/${name}`
 }
-const workspaceRelativePath = (reference: string, cwd: string) => {
-  const raw = reference.trim().replace(/^file:\/\//iu, '').replace(/\\/g, '/')
-  if (!raw || /^[a-z][a-z\d+.-]*:\/\//iu.test(raw)) { return '' }
-  const normalizedCwd = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
-  let relative = raw
-  if (/^(?:[A-Za-z]:\/|\/)/u.test(raw)) {
-    const windows = /^[A-Za-z]:\//u.test(raw) || /^[A-Za-z]:\//u.test(normalizedCwd)
-    const left = windows ? raw.toLowerCase() : raw
-    const root = windows ? normalizedCwd.toLowerCase() : normalizedCwd
-    const prefix = root.endsWith('/') ? root : `${root}/`
-    if (!root || !left.startsWith(prefix)) { return '' }
-    relative = raw.slice(prefix.length)
-  }
-  relative = relative.replace(/^(?:\.\/)+/u, '')
-  if (!relative || relative.split('/').some((part) => !part || part === '..')) { return '' }
-  return relative
-}
 const splitMessageSegments = (text: string, cwd: string): MessageSegment[] => {
-  const pattern = /!\[[^\]]*\]\(([^)]+)\)|\[[^\]]*\]\((<[^>\n]+\.apk>|[^()\n]+\.apk)\)|`([^`\n]+\.apk)`|`?((?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])?[\p{L}\p{N}_@#%+=,.()-]+(?:[\\/][\p{L}\p{N}_@#%+=,.()-]+)*\.(?:avif|bmp|gif|jpe?g|png|svg|webp|pdf|html?|apk)(?![\p{L}\p{N}_.-]))`?/giu
+  const pattern = /!\[[^\]]*\]\(([^)]+)\)|\[[^\]]*\]\((<[^>\n]+\.(?:apk|avif|bmp|gif|jpe?g|png|svg|webp)>|[^()\n]+\.(?:apk|avif|bmp|gif|jpe?g|png|svg|webp))\)|`([^`\n]+\.(?:apk|avif|bmp|gif|jpe?g|png|svg|webp))`|`?((?:[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])?[\p{L}\p{N}_@#%+=,.()-]+(?:[\\/][\p{L}\p{N}_@#%+=,.()-]+)*\.(?:avif|bmp|gif|jpe?g|png|svg|webp|pdf|html?|apk)(?![\p{L}\p{N}_.-]))`?/giu
   const parts: MessageSegment[] = []
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
     const markdown = match[1]?.trim() ?? ''
-    const apkLink = match[2]
+    const localLink = match[2]
     let reference = markdown
       ? markdown.startsWith('<') ? markdown.slice(1, markdown.indexOf('>') > 0 ? markdown.indexOf('>') : undefined)
         : markdown.split(/\s+/u)[0]
-      : apkLink ? apkLink.replace(/^<|>$/gu, '') : match[3] ?? match[4] ?? ''
-    if (apkLink) {
+      : localLink ? localLink.replace(/^<|>$/gu, '') : match[3] ?? match[4] ?? ''
+    if (localLink || markdown) {
       try { reference = decodeURI(reference) } catch { /* A workspace filename may contain a literal percent sign. */ }
     }
     const path = workspaceRelativePath(reference, cwd)
@@ -363,6 +412,7 @@ const IconImage16 = () => (
 const renderAssistantContent = (
   entry: ChatEntry,
   cwd: string,
+  sessionId: string,
   streaming: boolean,
   openFile: (path: string) => void,
   openLabel: string,
@@ -370,8 +420,21 @@ const renderAssistantContent = (
 ): ReactNode => {
   const segments = splitMessageSegments(entry.text, cwd)
   if (segments.length === 0) { return null }
+  let consumed = -1
   return segments.map((segment, index) => {
+    if (index <= consumed) { return null }
     if (segment.kind === 'file') {
+      if (standalone && !streaming && isImageName(segment.path)) {
+        const paths = new Set([segment.path])
+        for (let next = index + 1; next < segments.length; next++) {
+          const part = segments[next]
+          if (part.kind === 'text' && !part.value.trim()) { continue }
+          if (part.kind !== 'file' || !isImageName(part.path)) { break }
+          paths.add(part.path)
+          consumed = next
+        }
+        return <Gallery key={index + segment.path} pictures={[...paths].map(path => ({ path }))} sessionId={sessionId} openFile={openFile} />
+      }
       return (
         <button key={`${index}-${segment.path}`} type="button" className={styles.messageFile}
           data-workspace-path={segment.path} title={isApkName(segment.path) ? downloadLabel : openLabel}
@@ -418,11 +481,19 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [cwd, setCwd] = useState(initialSaved?.cwd ?? '.')
   const [model, setModel] = useState(initialSaved?.model ?? '')
   const [sessionId, setSessionId] = useState(initialSaved?.sessionId ?? '')
+  const [memory, setMemory] = useState<{ id: string; note: string; volatile?: boolean; info?: ProjectMemory }>()
+  const shared = memory?.id === sessionId ? memory : undefined
+  const info = shared?.info
+  const [changing, setChanging] = useState(false)
+  const transition = useRef('')
+  const [supportsContinuity, setSupportsContinuity] = useState<boolean>()
   const [entries, setEntries] = useState<ChatEntry[]>(initialSaved?.entries ?? [])
-  const [draft, setDraft] = useState('')
-  const [unconfirmedDraft, setUnconfirmedDraft] = useState(false)
-  const [pendingFiles, setPendingFiles] = useState<File[]>([])
-  const [composerUploading, setComposerUploading] = useState(false)
+  const [composers] = useState(() => new SessionComposers())
+  const composerStates = useSyncExternalStore(composers.subscribe, composers.snapshot)
+  const composer = composers.get(sessionId)
+  const { text: draft, files: pendingFiles, unconfirmed: unconfirmedDraft } = composer
+  const composerUploading = !!composer.upload
+  const setDraft = (text: string) => composers.update(sessionId, { text, unconfirmed: false, failure: '' })
   const [running, setRunning] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [error, setError] = useState('')
@@ -430,6 +501,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [copiedId, setCopiedId] = useState('')
   const [atBottom, setAtBottom] = useState(true)
   const [chatView, setChatView] = useState<'conversation' | 'files' | 'changes'>('conversation')
+  const [panelFull, setPanelFull] = useState(false)
+  const [previewFull, setPreviewFull] = useState(false)
   const [liveSessions, setLiveSessions] = useState<LiveSessionRecord[]>([])
   const [gitBranch, setGitBranch] = useState('')
   const [gitFiles, setGitFiles] = useState<GatewayGitFile[]>([])
@@ -452,12 +525,68 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const [subscriptionQuotaAgents, setSubscriptionQuotaAgents] = useState<readonly SubscriptionAgent[]>([])
   const downloadRef = useRef<AbortController | null>(null)
   const uploadRef = useRef<AbortController | null>(null)
-  useEffect(() => () => { downloadRef.current?.abort(); uploadRef.current?.abort() }, [])
+  useEffect(() => () => {
+    downloadRef.current?.abort()
+    uploadRef.current?.abort()
+    composers.clear()
+  }, [composers])
   const sessionRef = useRef(initialSaved?.sessionId ?? '')
   const nativeSessionRef = useRef(initialSaved?.nativeSessionId ?? '')
-  const workspaceGuidedSessionRef = useRef('')
   const pendingReattachRef = useRef<PersistedGatewaySession | null>(initialSaved)
   const reattachingCreateRef = useRef(false)
+  type Recovery = 'idle' | 'opening' | 'stopped'
+  const [recovery, setRecovery] = useState<Recovery>('idle')
+  const recoveryRef = useRef<Recovery>('idle')
+  const markRecovery = (value: Recovery) => {
+    recoveryRef.current = value
+    setRecovery(value)
+  }
+  // Older gateways reply in FIFO order without request IDs. Keep superseded
+  // requests in that queue, but let only the latest navigation take focus.
+  const creations = useRef<string[]>([])
+  const selectedCreate = useRef('')
+  const createSession = useCallback((command: Extract<GatewayCommand, { type: 'session/create' }>) => {
+    const requestId = crypto.randomUUID()
+    selectedCreate.current = requestId
+    creations.current.push(requestId)
+    try {
+      sendGatewayCommand({ ...command, requestId, ...(standalone ? { continuity: 1, interruptible: 1 } : {}) })
+    } catch (cause) {
+      creations.current = creations.current.filter(id => id !== requestId)
+      selectedCreate.current = ''
+      throw cause
+    }
+  }, [])
+  const acceptCreation = (requestId = creations.current[0]) => {
+    const index = creations.current.indexOf(requestId)
+    if (index < 0) { return false }
+    creations.current.splice(index, 1)
+    if (selectedCreate.current !== requestId) { return false }
+    selectedCreate.current = ''
+    return true
+  }
+  const cancelCreation = useCallback(() => {
+    const requestId = selectedCreate.current
+    selectedCreate.current = ''
+    if (standalone && requestId) {
+      try { sendGatewayCommand({ type: 'session/cancel-create', requestId }) } catch { /* Disconnected. */ }
+    }
+  }, [])
+  const clearNavigation = useCallback(() => {
+    cancelCreation()
+    markRecovery('idle')
+    transition.current = ''
+    setChanging(false)
+    setMemory(undefined)
+    selectedCreate.current = ''
+    latestHistory.current = ''
+    latestSync.current = ''
+    pendingReattachRef.current = null
+    reattachingCreateRef.current = false
+    historyOperation.current = null
+    resumeRef.current = ''
+    resumeTitleRef.current = ''
+  }, [cancelCreation])
   const agentRef = useRef(initialSaved?.agentId ?? '')
   agentRef.current = agentId
   const browseAgentRef = useRef(initialSaved?.agentId ?? '')
@@ -466,7 +595,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   phaseRef.current = phase
   const liveSessionsRef = useRef(liveSessions)
   liveSessionsRef.current = liveSessions
-  const pendingDisposesRef = useRef(0)
+  const pendingDisposesRef = useRef(new Set<string>())
   const resumeTitleRef = useRef('')
   const cwdRef = useRef(initialSaved?.cwd ?? '.')
   cwdRef.current = cwd
@@ -478,6 +607,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const protocol = useRef(1)
   const [modern, setModern] = useState(false)
   const route = useSyncExternalStore(subscribeGatewayRoute, gatewayRoute)
+  const routePolicy = useSyncExternalStore(subscribeGatewayRoute, gatewayRoutePolicy)
+  const waitingLan = !!relayOffer && routePolicy === 'fixed' && route !== 'lan'
   const [checking, setChecking] = useState(false)
   const probe = useRef<{ id: string; sent: number } | null>(null)
   const lastRevision = useRef(-1)
@@ -488,21 +619,50 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     lastRevision.current = value
   }
   const lastEvent = useRef(Date.now())
-  const awaitingSend = useRef<{ session: string; id: string; row: string; text: string } | null>(null)
-  const restoreUnconfirmed = () => {
-    const pending = awaitingSend.current
-    if (!pending || pending.session !== sessionRef.current) { return }
-    awaitingSend.current = null
-    workspaceGuidedSessionRef.current = ''
-    setEntries(current => current.filter(entry => entry.id !== pending.row))
-    setDraft(current => current ? pending.text + '\n\n' + current : pending.text)
-    setUnconfirmedDraft(true)
-    setRunning(false)
-  }
+  const restoreUnconfirmed = useCallback((id = sessionRef.current) => {
+    const row = composers.restore(id)
+    if (!row) { return }
+    if (sessionRef.current === id) {
+      setEntries(current => current.filter(entry => entry.id !== row))
+      setRunning(false)
+    }
+    setLiveSessions(current => current.map(item => item.sessionId !== id ? item : {
+      ...item, entries: item.entries.filter(entry => entry.id !== row), running: false,
+    }))
+  }, [composers])
   runningRef.current = running
   const noticeRef = useRef(notice)
   noticeRef.current = notice
   const historyAgent = useRef('')
+  const latestList = useRef('')
+  const latestHistory = useRef('')
+  const external = useRef(false)
+  const cursor = useRef<HistoryWatch | undefined>(undefined)
+  const watchPending = useRef(0)
+  const accessId = useRef('')
+  const [access, setAccess] = useState<AgentAccess>()
+  const [serverSessionId, setServerSessionId] = useState('')
+  const viaServer = !!sessionId && serverSessionId === sessionId
+  const [target, setTarget] = useState('')
+  const [watch, setWatch] = useState<HistoryWatch>()
+  const [paused, setPaused] = useState(false)
+  const watching = phase === 'watching' || (phase === 'resumeError' && !!watch)
+  const checkAccess = (agent: string) => {
+    accessId.current = crypto.randomUUID()
+    setAccess(undefined)
+    try { sendGatewayCommand({ type: 'agent/access', agent, requestId: accessId.current }) }
+    catch { setPaused(true) }
+  }
+  const latestSync = useRef('')
+  const listSessions = (agent: string) => {
+    latestList.current = crypto.randomUUID()
+    sendGatewayCommand({ type: 'sessions/list', agent, requestId: latestList.current })
+  }
+  const syncSession = (id: string) => {
+    if (recoveryRef.current !== 'idle' && id === sessionRef.current) { return }
+    latestSync.current = crypto.randomUUID()
+    sendGatewayCommand({ type: 'session/sync', sessionId: id, requestId: latestSync.current })
+  }
   const resumeRef = useRef('')
   const resumeConfig = useRef({ agent: '', cwd: '', model: '' })
   const historyOperation = useRef<HistoryOperation | null>(null)
@@ -517,11 +677,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const composerUploadInputRef = useRef<HTMLInputElement>(null)
-  const composerUploadResolver = useRef<{
+  const legacyUploads = useRef(new Map<string, {
     path: string
+    requestId: string
     resolve: (relativePath: string) => void
     reject: (error: { code: string; message: string }) => void
-  } | null>(null)
+  }>())
   const copyTimerRef = useRef<number | null>(null)
   const selectedAgent = agents.find((agent) => agent.id === agentId)
   const enabledModels = selectedAgent?.models.filter((item) => !item.disabled) ?? []
@@ -601,7 +762,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setAtBottom(nearBottom)
   }
 
-  const applySessionEvent = (event: GatewaySessionEvent) => {
+  const applySessionEvent = useCallback((event: GatewaySessionEvent) => {
     if (event.kind === 'text_delta' && typeof event.text === 'string') {
       setEntries((current) => {
         const messageId = typeof event.messageId === 'string' ? event.messageId : ''
@@ -621,23 +782,37 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       typeof event.tool === 'string') {
       setEntries((current) => [...current, {
         id: newId('tool'), role: 'tool', callId: event.callId, toolState: 'running',
+        afterText: standalone && activeAssistant.current
+          ? current.findLast(entry => entry.id === activeAssistant.current)?.text.length : undefined,
+        detail: standalone ? toolUpdate(event) : undefined,
         text: tRef.current('gatewayToolStarted', { tool: event.tool }),
       }])
       return
     }
+    if (standalone && (event.kind === 'tool_call_input' || event.kind === 'tool_call_input_delta' ||
+      event.kind === 'tool_call_progress')) {
+      setEntries(current => current.map(entry => entry.toolState === 'running' && entry.callId === event.callId && entry.detail
+        ? { ...entry, detail: toolUpdate(event, entry.detail) } : entry))
+      return
+    }
     if (event.kind === 'tool_call_ended' && typeof event.callId === 'string') {
-      const failed = event.result === 'failed'
-      setEntries((current) => current.map((entry) => entry.role === 'tool' && entry.callId === event.callId
+      const failed = event.result === 'failed' || (standalone && typeof event.exitCode === 'number' && event.exitCode !== 0)
+      setEntries((current) => boundDetails(current.map((entry): ChatEntry => entry.role === 'tool' && entry.callId === event.callId && entry.toolState === 'running'
         ? {
             ...entry,
+            detail: standalone ? toolUpdate(event, entry.detail) : undefined,
             toolState: failed ? 'failed' : 'done',
             text: entry.text + ' · ' + tRef.current(failed ? 'gatewayToolFailed' : 'gatewayToolFinished'),
           }
-        : entry))
+        : entry)))
       return
     }
     if (event.kind === 'turn_ended') {
-      awaitingSend.current = null
+      if (standalone) {
+        setEntries(current => current.map(entry => entry.toolState === 'running'
+          ? { ...entry, toolState: 'interrupted' } : entry))
+      }
+      composers.update(sessionRef.current, { pending: undefined })
       setChecking(false)
       activeAssistant.current = ''
       activeMessage.current = ''
@@ -673,9 +848,36 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         }
       }
     }
-  }
+  }, [composers])
+
+  const recoverSession = useCallback(() => {
+    if (!sessionRef.current || selectedCreate.current || recoveryRef.current === 'opening') { return }
+    pendingReattachRef.current = null
+    probe.current = null
+    latestSync.current = ''
+    reattachingCreateRef.current = true
+    markRecovery('opening')
+    setRunning(false)
+    setChecking(false)
+    setAborting(false)
+    setError('')
+    setNotice(tRef.current('gatewayCreating'))
+    try {
+      createSession({ type: 'session/create', agent: agentRef.current, cwd: cwdRef.current,
+        ...(modelRef.current ? { model: modelRef.current } : {}),
+        ...(nativeSessionRef.current ? { resume: nativeSessionRef.current } : {}),
+        ...(standalone && !entriesRef.current.length && !composers.get(sessionRef.current).pending ? { emptyResume: 1 } : {}),
+      })
+    } catch (cause) {
+      markRecovery('stopped')
+      reattachingCreateRef.current = false
+      setNotice('')
+      setError(nativeError(cause))
+    }
+  }, [composers, createSession])
 
   useEffect(() => subscribeGatewayMessages((message) => {
+    if (message.type === 'model/reply' || message.type === 'recall/result') { return }
     if (message.type === 'workspace/upload/result' || message.type === 'workspace/upload/error' ||
       message.type === 'workspace/download/result' || message.type === 'workspace/download/error' ||
       message.type === 'subscription/quotas/result') { return }
@@ -684,7 +886,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setChecking(false)
       setError('')
       try {
-        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: loadCodeIdleTimeoutMs(), protocol: 2 })
+        sendGatewayCommand({ type: 'gateway/config', sessionIdleMs: loadCodeIdleTimeoutMs(), protocol: 2,
+          ...(standalone ? { lazyImages: 1 } : {}) })
       } catch {
         // Ignore transient config sync error.
       }
@@ -692,7 +895,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         try {
           if (!relayOffer) { sendGatewayCommand({ type: 'sessions/active' }) }
           if (!pendingReattachRef.current) {
-            sendGatewayCommand({ type: 'session/sync', sessionId: sessionRef.current })
+            syncSession(sessionRef.current)
           }
         } catch {
           // Next sync attempt will retry when open.
@@ -704,14 +907,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setAgents(message.agents)
       const resolvedAgentId = message.agents.some((agent) => agent.id === agentRef.current)
         ? agentRef.current : message.agents[0]?.id ?? ''
-      setAgentId(resolvedAgentId)
+      if (!sessionRef.current && !selectedCreate.current) { setAgentId(resolvedAgentId) }
       const resolvedBrowseId = message.agents.some((agent) => agent.id === browseAgentRef.current)
         ? browseAgentRef.current : resolvedAgentId
       setBrowseAgentId(resolvedBrowseId)
       browseAgentRef.current = resolvedBrowseId
       const resolvedAgent = message.agents.find((agent) => agent.id === resolvedAgentId)
       const defaultModel = defaultModelForAgent(resolvedAgent)
-      if (!modelRef.current && defaultModel) {
+      if (!sessionRef.current && !modelRef.current && defaultModel) {
         setModel(defaultModel)
       }
       setPhase((current) => current === 'loading' ? 'selection' : current)
@@ -720,7 +923,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         historyAgent.current = resolvedBrowseId
         setHistoryLoading(true)
         try {
-          sendGatewayCommand({ type: 'sessions/list', agent: resolvedBrowseId })
+          listSessions(resolvedBrowseId)
         } catch {
           setHistoryLoading(false)
         }
@@ -728,15 +931,16 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'sessions/list/result') {
-      const matchesBrowse = message.agent === browseAgentRef.current || message.agent === historyAgent.current
+      if (message.requestId && message.requestId !== latestList.current) { return }
+      const matchesBrowse = message.agent === historyAgent.current
       if (!matchesBrowse) { return }
       const wasHistoryOp = historyOperation.current === 'list'
       if (wasHistoryOp) { historyOperation.current = null }
       const directories = groupHistory(message.sessions).map((group) => group.cwd).filter(Boolean)
       setSessions(message.sessions)
       setHistoryLoading(false)
-      if (phaseRef.current !== 'chat') {
-        setCwd((current) => directories.includes(current) ? current : directories[0] || current)
+      if (phaseRef.current === 'selection' || phaseRef.current === 'history') {
+        setCwd(current => current && current !== '.' ? current : directories[0] || current)
         setError('')
       }
       if (wasHistoryOp) {
@@ -744,8 +948,42 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       return
     }
+    if (message.type === 'agent/access/result') {
+      if (message.requestId === accessId.current) { setAccess(message) }
+      return
+    }
     if (message.type === 'session/history/result') {
-      if (historyOperation.current !== 'history' || message.nativeSessionId !== resumeRef.current ||
+      if (standalone && message.watch) {
+        if (message.requestId !== latestHistory.current || !resumeRef.current ||
+          message.nativeSessionId !== resumeRef.current || message.agent !== resumeConfig.current.agent ||
+          historyOperation.current === 'create') { return }
+        const previous = cursor.current
+        const next = message.watch
+        if (!previous) {
+          historyOperation.current = null
+          setPhase('watching')
+          setError('')
+          setNotice('')
+          stickToBottom.current = true
+        }
+        if (!next.append || message.entries.length) {
+          const rows = message.entries.map(entry => ({ ...entry, id: newId('external-' + entry.role) }))
+          setEntries(current => next.append ? [...current, ...rows] : rows)
+        }
+        if (previous?.status === 'running' && next.status === 'completed') {
+          window.dispatchEvent(new CustomEvent('singula-history-done', { detail: {
+            agent: message.agent, id: message.nativeSessionId, cwd: resumeConfig.current.cwd,
+            name: resumeTitleRef.current || projectName(resumeConfig.current.cwd),
+          } }))
+        }
+        cursor.current = next
+        watchPending.current = 0
+        setPaused(false)
+        setWatch(next)
+        return
+      }
+      if ((message.requestId && message.requestId !== latestHistory.current) ||
+        historyOperation.current !== 'history' || message.nativeSessionId !== resumeRef.current ||
         message.agent !== resumeConfig.current.agent || message.agent !== agentRef.current) { return }
       const nativeSessionId = resumeRef.current
       const options = resumeConfig.current
@@ -760,7 +998,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setNotice(tRef.current('gatewayCreating'))
       setPhase('creating')
       try {
-        sendGatewayCommand({
+        createSession({
           type: 'session/create', agent: options.agent, cwd: options.cwd, resume: nativeSessionId,
           ...(options.model ? { model: options.model } : {}),
         })
@@ -772,6 +1010,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       return
     }
+    if ((message.type === 'workspace/list/result' || message.type === 'workspace/read/result') &&
+        message.sessionId !== sessionRef.current) { return }
     if (message.type === 'workspace/list/result') {
       if (workspaceOperation.current?.kind !== 'list') { return }
       workspaceOperation.current = null
@@ -781,6 +1021,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'workspace/read/result') {
+      if (message.requestId && isPreviewError(message.requestId)) { return }
       const operation = workspaceOperation.current
       if (operation?.kind !== 'read' || operation.path !== message.relativePath) { return }
       workspaceOperation.current = null
@@ -799,12 +1040,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'workspace/write/result') {
-      const quickUpload = composerUploadResolver.current
-      if (quickUpload && quickUpload.path === message.relativePath) {
-        composerUploadResolver.current = null
+      const quickUpload = legacyUploads.current.get(message.sessionId)
+      if (quickUpload?.path === message.relativePath && (!message.requestId || quickUpload.requestId === message.requestId)) {
         quickUpload.resolve(message.relativePath)
         return
       }
+      if (message.sessionId !== sessionRef.current || message.requestId) { return }
       const operation = workspaceOperation.current
       if (operation?.kind !== 'write' || operation.path !== message.relativePath) { return }
       workspaceOperation.current = null
@@ -814,27 +1055,77 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'error') {
-      const quickUpload = composerUploadResolver.current
-      if (quickUpload) {
-        composerUploadResolver.current = null
-        quickUpload.reject({ code: message.code, message: message.message })
+      if (isPreviewError(message.requestId)) { return }
+      if (message.requestId && message.requestId === transition.current) {
+        transition.current = ''
+        setChanging(false)
+        setError(message.message)
+        setNotice(tRef.current('gatewaySessionReady'))
+        if (message.code === 'memory_changed') { syncSession(sessionRef.current) }
         return
       }
-      if (gitOperation.current) {
+      const creationError = message.requestId ? creations.current.includes(message.requestId)
+        : creations.current.length > 0 && /^(session_create_failed|resume_|agent_unavailable|authentication_|unsupported_agent)/u.test(message.code)
+      if (creationError) {
+        if (!acceptCreation(message.requestId)) { return }
+        reattachingCreateRef.current = false
+        if (recoveryRef.current === 'opening') {
+          markRecovery('stopped')
+          restoreUnconfirmed()
+          setError(message.message)
+          setNotice('')
+          return
+        }
+      }
+      if (message.code === 'invalid_session' && pendingDisposesRef.current.size) {
+        const closing = message.sessionId || pendingDisposesRef.current.values().next().value
+        if (closing && pendingDisposesRef.current.delete(closing)) { return }
+      }
+      if (message.code.startsWith('workspace_') || message.code === 'invalid_session') {
+        const candidates = [...legacyUploads.current].filter(([id, item]) =>
+          (!message.sessionId || id === message.sessionId) && (!message.requestId || item.requestId === message.requestId))
+        if (!message.sessionId && !message.requestId && candidates.length > 1) {
+          // Old gateways omit error identifiers. Never infer the owner from the currently visible chat.
+          for (const [, upload] of candidates) {
+            upload.reject({ code: 'ambiguous', message: tRef.current('gatewayUploadInterrupted') })
+          }
+          return
+        }
+        if (candidates.length === 1 && (message.sessionId || message.requestId || !workspaceOperation.current)) {
+          candidates[0][1].reject({ code: message.code, message: message.message })
+          return
+        }
+      }
+      if (message.requestId === latestHistory.current && cursor.current && watchPending.current) {
+        watchPending.current = 0
+        setPaused(true)
+        return
+      }
+      if (message.requestId && !creationError) {
+        if (message.requestId === latestList.current) {
+          setHistoryLoading(false)
+          if (historyOperation.current !== 'list') { return }
+        } else if (message.requestId !== latestHistory.current && message.requestId !== latestSync.current) {
+          return
+        }
+      }
+      if (message.sessionId && message.sessionId !== sessionRef.current) {
+        if (composers.get(message.sessionId).pending && (message.code === 'invalid_session' || message.code === 'prompt_failed')) {
+          restoreUnconfirmed(message.sessionId)
+        }
+        return
+      }
+      if (!creationError && gitOperation.current && (message.code.startsWith('git_') || message.code === 'invalid_session')) {
         gitOperation.current = null
         setGitLoading(false)
         setGitError(message.message)
         return
       }
-      if (workspaceOperation.current) {
+      if (!creationError && workspaceOperation.current && (message.code.startsWith('workspace_') || message.code === 'invalid_session')) {
         workspaceOperation.current = null
         setWorkspaceLoading(false)
         setUploading(false)
         setWorkspaceError(message.message)
-        return
-      }
-      if (message.code === 'invalid_session' && pendingDisposesRef.current > 0) {
-        pendingDisposesRef.current -= 1
         return
       }
       if (
@@ -845,20 +1136,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         agentRef.current &&
         cwdRef.current
       ) {
-        reattachingCreateRef.current = true
-        setError('')
-        setNotice(tRef.current('gatewayCreating'))
-        try {
-          sendGatewayCommand({
-            type: 'session/create',
-            agent: agentRef.current,
-            cwd: cwdRef.current,
-            ...(nativeSessionRef.current ? { resume: nativeSessionRef.current } : {}),
-          })
-          return
-        } catch {
-          reattachingCreateRef.current = false
-        }
+        if (recoveryRef.current === 'idle' && !creationError) { recoverSession() }
+        return
       }
       const operation = historyOperation.current
       historyOperation.current = null
@@ -881,15 +1160,23 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'gateway/close') {
+      if (recoveryRef.current === 'opening') { markRecovery('stopped') }
+      pendingDisposesRef.current.clear()
+      creations.current = []
+      selectedCreate.current = ''
+      reattachingCreateRef.current = false
       probe.current = null
+      external.current = false
+      if (cursor.current) { setPaused(true) }
       protocol.current = 1
+      setSupportsContinuity(undefined)
+      transition.current = ''
+      setChanging(false)
       setModern(false)
       setChecking(false)
       setSubscriptionQuotaAgents([])
-      const quickUpload = composerUploadResolver.current
-      if (quickUpload) {
-        composerUploadResolver.current = null
-        quickUpload.reject({ code: 'gateway_closed', message: message.message || tRef.current('gatewayClosed') })
+      for (const upload of legacyUploads.current.values()) {
+        upload.reject({ code: 'gateway_closed', message: message.message || tRef.current('gatewayClosed') })
       }
       const operation = historyOperation.current
       historyOperation.current = null
@@ -910,21 +1197,41 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       } else if (operation === 'history') {
         setPhase('historyError')
       } else {
-        setPhase((current) => current === 'loading' ? 'selection' : current)
+        setPhase(current => current === 'loading' || current === 'creating' ? 'selection' : current)
       }
       return
     }
     if (message.type === 'session/created') {
-      if (awaitingSend.current?.session === sessionRef.current) { restoreUnconfirmed() }
+      if (!acceptCreation(message.requestId)) {
+        // The server may already have opened this session. Keep it discoverable
+        // without replacing the current chat or sending anything into it.
+        try { sendGatewayCommand({ type: 'sessions/active' }) } catch { /* Next refresh will resync. */ }
+        return
+      }
+      if (message.agent && resumeRef.current && cursor.current) {
+        agentRef.current = message.agent
+        setAgentId(message.agent)
+        if (!message.model) { setModel('') }
+      }
+      setWatch(undefined)
+      cursor.current = undefined
+      const previous = sessionRef.current
+      if (previous && reattachingCreateRef.current) {
+        restoreUnconfirmed(previous)
+        composers.reattach(previous, message.sessionId)
+      }
       lastRevision.current = -1
       setRunning(false)
       const keepReattachedEntries = reattachingCreateRef.current
+      markRecovery('idle')
       reattachingCreateRef.current = false
       pendingReattachRef.current = null
       sessionRef.current = message.sessionId
       nativeSessionRef.current = message.nativeSessionId || resumeRef.current || nativeSessionRef.current
-      if (message.model) { setModel(message.model) }
+      if (message.model !== undefined) { setModel(message.model) }
       setSessionId(message.sessionId)
+      setMemory(message.note === undefined ? undefined : { id: message.sessionId, note: message.note, volatile: message.volatile, info: message.memory })
+      if (message.note !== undefined && (resumeRef.current || keepReattachedEntries)) { syncSession(message.sessionId) }
       resetWorkspace()
       setError('')
       stickToBottom.current = true
@@ -939,6 +1246,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           sessionId: message.sessionId,
           nativeSessionId: nativeSessionId || '',
           agent: agentRef.current,
+          model: message.model ?? modelRef.current,
           cwd: cwdRef.current,
           title,
           entries: restoredEntries,
@@ -961,11 +1269,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'session/disposed') {
-      if (pendingDisposesRef.current > 0) {
-        pendingDisposesRef.current -= 1
-      }
-      const remaining = liveSessionsRef.current.filter((item) => item.sessionId !== message.sessionId)
-      setLiveSessions(remaining)
+      pendingDisposesRef.current.delete(message.sessionId)
+      composers.close(message.sessionId)
+      if (sessionRef.current === message.sessionId) { clearNavigation() }
+      setLiveSessions(current => current.filter(item => item.sessionId !== message.sessionId))
       if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
       clearPersistedGatewaySession()
       pendingReattachRef.current = null
@@ -991,8 +1298,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       if (protocol.current === 1 && probe.current && sessionRef.current) {
         probe.current = null
         const active = message.sessions.find(item => item.sessionId === sessionRef.current)
-        if (!active?.running || awaitingSend.current) {
-          sendGatewayCommand({ type: 'session/sync', sessionId: sessionRef.current })
+        if (!active?.running || composers.get(sessionRef.current).pending) {
+          syncSession(sessionRef.current)
         }
       }
       setLiveSessions((current) => {
@@ -1003,12 +1310,15 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           return existing
             ? {
                 ...existing,
+                agent: item.agent,
                 nativeSessionId: item.nativeSessionId || existing.nativeSessionId,
+                model: item.model ?? existing.model,
                 running: item.running ?? existing.running,
               }
             : {
                 sessionId: item.sessionId,
                 nativeSessionId: item.nativeSessionId ?? '',
+                model: item.model,
                 agent: item.agent,
                 cwd: item.cwd,
                 title: deriveSessionTitle(itemEntries, item.cwd),
@@ -1029,34 +1339,27 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           setNotice(tRef.current('gatewaySessionReady'))
           setError('')
           try {
-            sendGatewayCommand({ type: 'session/sync', sessionId: alive.sessionId })
+            syncSession(alive.sessionId)
           } catch {
             // Ignore transient sync error.
           }
-        } else if (!reattachingCreateRef.current) {
-          reattachingCreateRef.current = true
-          setNotice(tRef.current('gatewayCreating'))
-          try {
-            sendGatewayCommand({
-              type: 'session/create',
-              agent: pending.agentId,
-              cwd: pending.cwd,
-              ...(pending.model ? { model: pending.model } : {}),
-              ...(pending.nativeSessionId ? { resume: pending.nativeSessionId } : {}),
-            })
-          } catch {
-            reattachingCreateRef.current = false
-            clearPersistedGatewaySession()
-            sessionRef.current = ''
-            setSessionId('')
-            setPhase('selection')
-          }
+        } else if (recoveryRef.current === 'idle') {
+          recoverSession()
         }
       }
       return
     }
     if (message.type === 'session/sync/result') {
-      if (!sessionRef.current || message.sessionId !== sessionRef.current) { return }
+      if (message.requestId && message.requestId === transition.current) {
+        transition.current = ''
+        setChanging(false)
+        latestSync.current = message.requestId
+      }
+      if (!sessionRef.current || message.sessionId !== sessionRef.current ||
+        (message.requestId && message.requestId !== latestSync.current) ||
+        (message.revision !== undefined && message.revision < lastRevision.current)) { return }
+      latestSync.current = ''
+      setServerSessionId(message.viaServer ? message.sessionId : '')
       lastRevision.current = message.revision ?? -1
       missedEvents.current = false
       lastEvent.current = Date.now()
@@ -1064,14 +1367,26 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       setAborting(false)
       activeAssistant.current = ''
       activeMessage.current = ''
-      const pending = awaitingSend.current
-      const confirmed = pending?.session === message.sessionId && (message.lastInputId === pending.id ||
+      const pending = composers.get(message.sessionId).pending
+      const confirmed = pending && (message.lastInputId === pending.id ||
         (protocol.current === 1 && [...message.entries].reverse().find(entry => entry.role === 'user')?.text === pending.text))
-      const missing = pending && pending.session === message.sessionId && !confirmed && !message.running
+      const missing = pending && !confirmed && !message.running && !message.pending
       if (missing) { restoreUnconfirmed() }
-      else if (confirmed) { awaitingSend.current = null }
+      else if (confirmed) { composers.update(message.sessionId, { pending: undefined }) }
       nativeSessionRef.current = message.nativeSessionId || nativeSessionRef.current
-      if (message.model) { setModel(message.model) }
+      setMemory(message.note === undefined ? undefined : { id: message.sessionId, note: message.note, volatile: message.volatile, info: message.memory })
+      if (message.agent !== agentRef.current) {
+        agentRef.current = message.agent
+        browseAgentRef.current = message.agent
+        setAgentId(message.agent)
+        setBrowseAgentId(message.agent)
+        setSessions([])
+        fetchSessionsForAgent(message.agent)
+      }
+      setModel(message.model ?? '')
+      setLiveSessions(current => current.map(item => item.sessionId !== message.sessionId ? item : {
+        ...item, agent: message.agent, model: message.model, nativeSessionId: message.nativeSessionId ?? item.nativeSessionId,
+      }))
       setRunning(message.running)
       setError('')
       setNotice(message.running ? tRef.current('gatewayRunning') : tRef.current('gatewaySessionReady'))
@@ -1120,6 +1435,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       return
     }
     if (message.type === 'gateway/config/result') {
+      external.current = standalone && !!message.externalSessions
+      setSupportsContinuity(message.continuity)
       protocol.current = message.protocol
       setModern(message.protocol === 2)
       setSubscriptionQuotaAgents(message.subscriptionQuotaAgents)
@@ -1129,17 +1446,33 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       if (probe.current?.id !== message.requestId || message.sessionId !== sessionRef.current) { return }
       probe.current = null
       if (message.pending) { setChecking(true); return }
-      if (message.lastInputId && message.lastInputId === awaitingSend.current?.id) { awaitingSend.current = null }
-      if (!message.exists || runningRef.current !== message.running || awaitingSend.current ||
+      if (message.lastInputId && message.lastInputId === composers.get(message.sessionId).pending?.id) {
+        composers.update(message.sessionId, { pending: undefined })
+      }
+      if (!message.exists || runningRef.current !== message.running || composers.get(message.sessionId).pending ||
           missedEvents.current || lastRevision.current !== message.revision) {
-        sendGatewayCommand({ type: 'session/sync', sessionId: message.sessionId })
+        syncSession(message.sessionId)
       } else {
         setChecking(message.running && Date.now() - lastEvent.current > 30_000)
       }
       return
     }
+    if (!('sessionId' in message)) { return }
     if (!sessionRef.current || message.sessionId !== sessionRef.current) {
+      if (message.type === 'session/prompt/result') {
+        const pending = composers.get(message.sessionId).pending
+        if (!pending || (message.inputId && pending.id !== message.inputId)) { return }
+        if (message.accepted) { composers.update(message.sessionId, { pending: undefined }) }
+        else {
+          restoreUnconfirmed(message.sessionId)
+          composers.update(message.sessionId, { failure: message.message || tRef.current('gatewayPromptRejected') })
+        }
+        setLiveSessions(current => current.map(item => item.sessionId !== message.sessionId ? item :
+          { ...item, running: message.running ?? message.accepted }))
+        return
+      }
       if (message.type === 'session/event' && message.event.kind === 'turn_ended') {
+        if (composers.get(message.sessionId).pending) { composers.update(message.sessionId, { pending: undefined }) }
         const bgOutcome = message.event.outcome && typeof message.event.outcome.kind === 'string'
           ? message.event.outcome.kind : ''
         setLiveSessions((current) => {
@@ -1191,23 +1524,25 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       applySessionEvent(message.event)
     } else if (message.type === 'session/prompt/result') {
       observeRevision(message.revision)
-      const pending = awaitingSend.current
-      if (!pending || pending.session !== message.sessionId || (protocol.current === 2 &&
-          message.inputId && pending.id !== message.inputId)) { return }
-      if (message.accepted) { awaitingSend.current = null } else { restoreUnconfirmed() }
+      if (message.memory) {
+        setMemory(current => current?.id === message.sessionId ? { ...current, info: message.memory } : current)
+      }
+      const pending = composers.get(message.sessionId).pending
+      if (!pending || (message.inputId && pending.id !== message.inputId)) { return }
+      if (message.accepted) { composers.update(message.sessionId, { pending: undefined }) } else { restoreUnconfirmed() }
       setRunning(message.running ?? message.accepted)
       if (!message.accepted) { setError(message.message || message.code || tRef.current('gatewayPromptRejected')) }
     } else if (message.type === 'session/abort/result') {
       setAborting(false)
       const stopped = message.accepted || message.code === 'no_active_turn'
       if (stopped) {
-        awaitingSend.current = null
+        composers.update(message.sessionId, { pending: undefined })
         setChecking(false)
         setRunning(false)
         activeAssistant.current = ''
         activeMessage.current = ''
         setEntries((current) => current.map((entry) => entry.role === 'tool' && entry.toolState === 'running'
-          ? { ...entry, toolState: 'done' } : entry))
+          ? { ...entry, toolState: standalone ? 'interrupted' : 'done' } : entry))
         setNotice(tRef.current('gatewayAborted'))
         window.setTimeout(() => promptRef.current?.focus(), 0)
       } else {
@@ -1215,7 +1550,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         setError(message.message || message.code || tRef.current('gatewayAbortRejected'))
       }
     }
-  }), [relayOffer])
+  }), [relayOffer, composers, restoreUnconfirmed, applySessionEvent, recoverSession, createSession, clearNavigation])
 
   useEffect(() => {
     try {
@@ -1233,7 +1568,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   // Check liveness independently of generation speed. Only synchronize state,
   // never replay a prompt, if an acknowledgement or final event was lost.
   useEffect(() => {
-    if (phase !== 'chat' || !sessionId) { return }
+    if (phase !== 'chat' || !sessionId || recovery !== 'idle' || waitingLan) { return }
     probe.current = null
     lastRevision.current = -1
     missedEvents.current = false
@@ -1247,7 +1582,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         if (!restartRelay()) { connectGateway(port, token) }
         return
       }
-      if (protocol.current !== 2 && !runningRef.current && !awaitingSend.current) { return }
+      if (protocol.current !== 2 && !runningRef.current && !composers.get(sessionId).pending) { return }
       const id = crypto.randomUUID()
       probe.current = { id, sent: now }
       try {
@@ -1263,7 +1598,24 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       document.removeEventListener('visibilitychange', check)
       window.removeEventListener('online', check)
     }
-  }, [phase, sessionId, port, token])
+  }, [phase, sessionId, port, token, composers, recovery, waitingLan])
+
+  useEffect(() => {
+    if (phase !== 'creating' && recovery !== 'opening') { return }
+    const requestId = selectedCreate.current
+    if (!requestId) { return }
+    const timer = window.setTimeout(() => {
+      if (selectedCreate.current !== requestId) { return }
+      cancelCreation()
+      reattachingCreateRef.current = false
+      historyOperation.current = null
+      if (recovery === 'opening') { markRecovery('stopped'); restoreUnconfirmed() }
+      else { setPhase(resumeRef.current ? 'resumeError' : 'selection') }
+      setNotice('')
+      setError(tRef.current('gatewayCreateTimedOut'))
+    }, 35000)
+    return () => window.clearTimeout(timer)
+  }, [phase, recovery, cancelCreation, restoreUnconfirmed])
 
   useEffect(() => {
     if (phase === 'chat' && sessionId && agentId && cwd) {
@@ -1290,6 +1642,23 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     input.style.height = `${Math.min(input.scrollHeight, 148)}px`
   }, [draft, chatView, phase])
 
+  useEffect(() => {
+    if (!watching || !watch || watch.status === 'snapshot') { return }
+    const poll = () => {
+      if (document.hidden || !external.current || !resumeRef.current || !cursor.current ||
+        historyOperation.current === 'create' || Date.now() - watchPending.current < 15000) { return }
+      latestHistory.current = crypto.randomUUID()
+      watchPending.current = Date.now()
+      try {
+        sendGatewayCommand({ type: 'session/history', watch: 1, cursor: cursor.current, requestId: latestHistory.current,
+          agent: resumeConfig.current.agent, nativeSessionId: resumeRef.current, cwd: resumeConfig.current.cwd })
+      } catch { setPaused(true) }
+    }
+    const timer = window.setInterval(poll, 5000)
+    document.addEventListener('visibilitychange', poll)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', poll) }
+  }, [watching, watch, agentId, cwd])
+
   const showNew = () => {
     historyOperation.current = null
     resumeRef.current = ''
@@ -1304,13 +1673,15 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     resumeRef.current = ''
     historyOperation.current = 'list'
     historyAgent.current = agentId
+    browseAgentRef.current = agentId
+    setBrowseAgentId(agentId)
     setHistoryFilter('')
     setSelectionView('history')
     setPhase('historyLoading')
     setError('')
     setNotice('')
     try {
-      sendGatewayCommand({ type: 'sessions/list', agent: agentId })
+      listSessions(agentId)
     } catch (cause) {
       historyOperation.current = null
       setError(nativeError(cause))
@@ -1323,7 +1694,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     historyAgent.current = targetAgent
     setHistoryLoading(true)
     try {
-      sendGatewayCommand({ type: 'sessions/list', agent: targetAgent })
+      listSessions(targetAgent)
     } catch {
       setHistoryLoading(false)
     }
@@ -1331,6 +1702,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
 
   const changeAgent = (nextAgent: string) => {
     if (nextAgent === agentId && nextAgent === browseAgentId) { return }
+    if (phaseRef.current === 'creating') {
+      clearNavigation()
+      setPhase('selection')
+      setNotice('')
+      setError('')
+    } else if (nextAgent !== agentId) { setCwd('.') }
     agentRef.current = nextAgent
     browseAgentRef.current = nextAgent
     historyOperation.current = null
@@ -1345,9 +1722,18 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
 
   const selectSidebarAgent = (nextAgent: string) => {
     if (!nextAgent) { return }
+    if (recoveryRef.current !== 'idle' || phaseRef.current === 'creating') {
+      parkCurrentSession(cwdRef.current, nextAgent)
+      browseAgentRef.current = nextAgent
+      setBrowseAgentId(nextAgent)
+      setSessions([])
+      fetchSessionsForAgent(nextAgent)
+      return
+    }
     browseAgentRef.current = nextAgent
     setBrowseAgentId(nextAgent)
-    if (phaseRef.current !== 'chat') {
+    if (phaseRef.current === 'selection' || phaseRef.current === 'history' || phaseRef.current === 'historyLoading') {
+      if (agentRef.current !== nextAgent) { setCwd('.') }
       agentRef.current = nextAgent
       setAgentId(nextAgent)
       const nextAgentObj = agents.find((agent) => agent.id === nextAgent)
@@ -1357,14 +1743,47 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     fetchSessionsForAgent(nextAgent)
   }
 
+  useEffect(() => {
+    if (!changing) { return }
+    const timer = window.setTimeout(() => {
+      transition.current = ''
+      setChanging(false)
+      try { syncSession(sessionId) } catch { setChecking(true) }
+    }, 30000)
+    return () => window.clearTimeout(timer)
+  }, [changing, sessionId])
+
+  const changeConversation = (agent: string, nextModel?: string, form?: FormData, useServer = false) => {
+    if (!shared || transition.current || phase !== 'chat' || running || aborting || composerUploading || composer.pending) { return }
+    const requestId = crypto.randomUUID()
+    transition.current = requestId
+    setChanging(true)
+    setError('')
+    try {
+      const revision = missedEvents.current || lastRevision.current < 0 ? undefined : lastRevision.current
+      const preferences = info && form ? {
+        wasRecall: info.recall, wasUpdates: info.updates,
+        recall: info.project ? form.has('recall') : info.recall, updates: form.has('updates'),
+      } : undefined
+      sendGatewayCommand(form === undefined
+        ? { type: 'session/switch', sessionId, requestId, revision, from: agentId, agent, model: nextModel,
+          ...(useServer ? { viaServer: true } : {}) }
+        : { type: 'session/memory', sessionId, requestId, revision, previous: shared.note, note: String(form.get('note') ?? ''), preferences })
+    } catch (cause) {
+      transition.current = ''
+      setChanging(false)
+      setError(nativeError(cause))
+    }
+  }
+
   const switchSessionModel = (nextModel: string) => {
-    setModel(nextModel)
-    if (phase !== 'chat' || !agentId || !cwd || running || aborting || composerUploading) { return }
+    if (shared) { changeConversation(agentId, nextModel); return }
+    if (phase !== 'chat' || !agentId || !cwd || running || aborting || composerUploading || selectedCreate.current) { return }
     reattachingCreateRef.current = true
     setError('')
     setNotice(t('gatewayCreating'))
     try {
-      sendGatewayCommand({
+      createSession({
         type: 'session/create',
         agent: agentId,
         cwd,
@@ -1378,14 +1797,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const load = () => {
-    if (!agentId || !cwd.trim()) { return }
+    if (!agentId || !cwd.trim() || selectedCreate.current) { return }
     historyOperation.current = null
     resumeRef.current = ''
     setPhase('creating')
     setError('')
     setNotice(t('gatewayCreating'))
     try {
-      sendGatewayCommand({
+      createSession({
         type: 'session/create', agent: agentId, cwd: cwd.trim(),
         ...(model.trim() ? { model: model.trim() } : {}),
       })
@@ -1410,8 +1829,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       }
       return
     }
+    clearNavigation()
     if (sessionRef.current) {
       snapshotCurrentSession()
+      resetWorkspace()
+      setRunning(false)
+      setAborting(false)
       sessionRef.current = ''
       nativeSessionRef.current = ''
       setSessionId('')
@@ -1421,6 +1844,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     agentRef.current = targetAgent
     setAgentId(targetAgent)
     setModel(nextModel)
+    cursor.current = undefined
+    watchPending.current = 0
+    setPaused(false)
+    setWatch(undefined)
+    setTarget(targetAgent)
+    if (external.current) { checkAccess(targetAgent) }
     resumeRef.current = session.id
     resumeTitleRef.current = session.name || codeTitle(session.preview)
     resumeConfig.current = { agent: targetAgent, cwd: session.cwd, model: nextModel }
@@ -1433,7 +1862,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setNotice(t('gatewayLoading'))
     try {
       const options = resumeConfig.current
-      sendGatewayCommand({ type: 'session/history', agent: options.agent, nativeSessionId: session.id })
+      latestHistory.current = crypto.randomUUID()
+      sendGatewayCommand({ type: 'session/history', agent: options.agent, nativeSessionId: session.id,
+        ...(standalone ? { continuity: 1, cwd: session.cwd, ...(external.current ? { watch: 1 } : {}) } : {}),
+        requestId: latestHistory.current })
     } catch (cause) {
       historyOperation.current = null
       setError(nativeError(cause))
@@ -1445,6 +1877,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     const nativeSessionId = resumeRef.current
     if (!nativeSessionId) { return }
     const options = resumeConfig.current
+    const source = watching && watch && external.current ? watch : undefined
+    if (watching && !source) { return }
+    const destination = source && target !== 'server' ? target : options.agent
+    latestHistory.current = ''
+    watchPending.current = 0
     historyOperation.current = 'create'
     activeAssistant.current = ''
     activeMessage.current = ''
@@ -1453,9 +1890,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     setNotice(t('gatewayCreating'))
     setPhase('creating')
     try {
-      sendGatewayCommand({
-        type: 'session/create', agent: options.agent, cwd: options.cwd, resume: nativeSessionId,
-        ...(options.model ? { model: options.model } : {}),
+      createSession({
+        type: 'session/create', agent: destination, cwd: options.cwd, resume: nativeSessionId,
+        ...(source ? { fromHistory: { agent: options.agent, revision: source.revision,
+          ...(target === 'server' ? { server: true } : {}) } } : {}),
+        ...(options.model && destination === options.agent && target !== 'server' ? { model: options.model } : {}),
       })
     } catch (cause) {
       historyOperation.current = null
@@ -1484,46 +1923,53 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const uploadSingleComposerFile = async (
     activeSession: string,
     rawFile: File,
+    signal: AbortSignal,
     onProgress?: (sent: number, total: number) => void,
   ): Promise<string> => {
     const file = modern ? rawFile : await prepareUploadFile(rawFile)
     const cleanName = file.name.replace(/[\\/]/gu, '_').trim() || 'upload.bin'
+    signal.throwIfAborted()
     if (modern && file.size > 0) {
-      try { return await uploadBlocks(activeSession, cleanName, file, onProgress) }
+      const upload = async (path: string) => {
+        await uploadWorkspaceFile(activeSession, path, file, signal, onProgress)
+        return path
+      }
+      try { return await upload(cleanName) }
       catch (error) {
         if ((error as { code?: string }).code !== 'workspace_exists') { throw error }
-        return uploadBlocks(activeSession, withTimestampSuffix(cleanName), file, onProgress)
+        return upload(withTimestampSuffix(cleanName))
       }
     }
     const base64 = await fileToBase64(file)
-    if (sessionRef.current !== activeSession) { throw new Error(t('gatewayClosed')) }
     const attempt = (targetPath: string) => new Promise<string>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        if (composerUploadResolver.current?.path === targetPath) {
-          composerUploadResolver.current = null
-          reject({ code: 'timeout', message: 'Upload timed out. Please retry.' })
+      signal.throwIfAborted()
+      const requestId = crypto.randomUUID()
+      const finish = () => {
+        window.clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        if (legacyUploads.current.get(activeSession)?.requestId === requestId) {
+          legacyUploads.current.delete(activeSession)
         }
-      }, 120_000)
-      composerUploadResolver.current = {
-        path: targetPath,
-        resolve: (value) => {
-          window.clearTimeout(timer)
-          resolve(value)
-        },
-        reject: (err) => {
-          window.clearTimeout(timer)
-          reject(err)
-        },
       }
+      const cancel = () => { finish(); reject(signal.reason) }
+      const timer = window.setTimeout(() => {
+        finish()
+        reject({ code: 'timeout', message: t('gatewayUploadInterrupted') })
+      }, 120_000)
+      signal.addEventListener('abort', cancel, { once: true })
+      legacyUploads.current.set(activeSession, {
+        path: targetPath, requestId,
+        resolve: value => { finish(); resolve(value) },
+        reject: error => { finish(); reject(error) },
+      })
       try {
         sendGatewayCommand(
-          { type: 'workspace/write', sessionId: activeSession, path: targetPath, base64 },
+          { type: 'workspace/write', sessionId: activeSession, requestId, path: targetPath, base64 },
           { onChunkProgress: onProgress },
         )
       } catch (cause) {
-        window.clearTimeout(timer)
-        composerUploadResolver.current = null
-        reject({ code: 'send_failed', message: nativeError(cause) })
+        finish()
+        reject(cause)
       }
     })
     try {
@@ -1538,94 +1984,97 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const addComposerFiles = (files: FileList | null) => {
-    if (!files || files.length === 0) { return }
-    const accepted: File[] = []
-    for (const file of Array.from(files)) {
-      if (file.size > uploadLimit(modern)) {
-        setError(t(modern ? 'gatewayLargeUploadLimit' : 'gatewayWorkspaceUploadTooLarge'))
-        continue
-      }
-      accepted.push(file)
-    }
-    if (accepted.length > 0) {
-      setError('')
-      setPendingFiles((current) => [...current, ...accepted])
-    }
+    if (!files?.length || !sessionId || sessionId !== sessionRef.current) { return }
+    const state = composers.get(sessionId)
+    if (state.upload) { return }
+    const accepted = Array.from(files).filter(file => file.size <= uploadLimit(modern))
+    composers.update(sessionId, {
+      files: [...state.files, ...accepted],
+      failure: accepted.length === files.length ? '' : t(modern ? 'gatewayLargeUploadLimit' : 'gatewayWorkspaceUploadTooLarge'),
+    })
   }
 
   const send = async () => {
-    const rawText = draft.trim()
-    const filesToUpload = pendingFiles
-    if (phase !== 'chat' || (!rawText && filesToUpload.length === 0) || !sessionId || running ||
-        awaitingSend.current?.session === sessionId || aborting || composerUploading) {
-      return
-    }
-    const activeSession = sessionRef.current || sessionId
+    if (recoveryRef.current !== 'idle' || waitingLan) { return }
+    // Capture the owner before any file read. Navigation may replace every active ref.
+    const sendSession = sessionId
+    const state = composers.get(sendSession)
+    const rawText = state.text.trim()
+    const filesToUpload = state.files
+    if (!sendSession || transition.current || sessionRef.current !== sendSession || selectedCreate.current || phase !== 'chat' || running || aborting ||
+        state.pending || state.upload || (uploading && filesToUpload.length > 0) || (!rawText && !filesToUpload.length)) { return }
+    const targetCwd = cwd.trim()
     let finalText = rawText
+    setError('')
     if (filesToUpload.length > 0) {
-      setComposerUploading(true)
-      setError('')
+      const controller = new AbortController()
+      const ownsUpload = () => composers.get(sendSession).upload === controller
+      const progress = (text: string) => {
+        if (ownsUpload() && !controller.signal.aborted) { composers.update(sendSession, { progress: text }) }
+      }
+      composers.update(sendSession, { upload: controller, failure: '', progress: '' })
       try {
         const uploadedPaths: string[] = []
-        for (let idx = 0; idx < filesToUpload.length; idx += 1) {
-          const file = filesToUpload[idx]
-          const prefix = `${t('gatewayUploadingFiles')} (${idx + 1}/${filesToUpload.length}) ${file.name}`
-          setNotice(prefix)
-          const savedPath = await uploadSingleComposerFile(
-            activeSession,
-            file,
-            (sent, total) => setNotice(`${prefix} · ${Math.round((sent / total) * 100)}%`),
-          )
+        for (const [index, file] of filesToUpload.entries()) {
+          const prefix = `${t('gatewayUploadingFiles')} (${index + 1}/${filesToUpload.length}) ${file.name}`
+          progress(prefix)
+          const savedPath = await uploadSingleComposerFile(sendSession, file, controller.signal,
+            (sent, total) => progress(`${prefix} · ${Math.round((sent / total) * 100)}%`))
+          if (!ownsUpload()) { return }
+          controller.signal.throwIfAborted()
           uploadedPaths.push(savedPath)
         }
-        if (sessionRef.current !== activeSession) {
-          setComposerUploading(false)
-          setNotice('')
-          return
-        }
-        const pathList = uploadedPaths.map((item) => `- \`${item}\``).join('\n')
+        const pathList = uploadedPaths.map(item => `- \`${item}\``).join('\n')
         finalText = rawText
           ? t('gatewayUploadedFilesPrompt', { paths: pathList, text: rawText })
           : t('gatewayUploadedFilesOnlyPrompt', { paths: pathList })
-        setPendingFiles([])
       } catch (cause) {
-        setComposerUploading(false)
-        setNotice('')
-        setError(nativeError(cause))
+        if (ownsUpload()) {
+          composers.update(sendSession, {
+            upload: undefined, progress: undefined,
+            failure: controller.signal.aborted ? t('gatewayUploadCancelled')
+              : cause instanceof DownloadInterrupted ? t('gatewayUploadInterrupted') : nativeError(cause),
+          })
+        }
         return
       }
-      setComposerUploading(false)
     }
 
-    const sendSession = sessionRef.current
-    if (!sendSession || sendSession !== activeSession) { return }
     let wireText = finalText
-    const targetCwd = cwdRef.current.trim()
-    if (workspaceGuidedSessionRef.current !== sendSession && targetCwd && targetCwd !== '.') {
-      workspaceGuidedSessionRef.current = sendSession
+    if (!state.guided && targetCwd && targetCwd !== '.') {
       wireText = `${finalText}\n\n[Singula Workspace Note: Current project directory is "${targetCwd}". Always save newly created or generated files (HTML, 3D scenes, images, PDFs, documents, scripts) inside this project directory rather than C:\\ default/temp folders, and mention their relative paths in your reply.]`
     }
-    stickToBottom.current = true
-    setAtBottom(true)
+    if (sendSession === sessionRef.current) { latestSync.current = '' }
     const row = newId('user')
     const inputId = crypto.randomUUID()
-    awaitingSend.current = { session: sendSession, id: inputId, row, text: finalText }
-    lastEvent.current = Date.now()
-    setChecking(false)
-    setEntries((current) => [...current, { id: row, role: 'user', text: finalText }])
-    activeAssistant.current = ''
-    activeMessage.current = ''
-    setDraft('')
-    setUnconfirmedDraft(false)
-    setError('')
-    setNotice('')
-    setRunning(true)
+    const entry: ChatEntry = { id: row, role: 'user', text: finalText }
+    composers.update(sendSession, {
+      pending: { id: inputId, row, text: finalText }, guided: true,
+      text: '', files: [], upload: undefined, progress: undefined, failure: '', unconfirmed: false,
+    })
+    if (sessionRef.current === sendSession) {
+      stickToBottom.current = true
+      setAtBottom(true)
+      lastEvent.current = Date.now()
+      setChecking(false)
+      setEntries(current => [...current, entry])
+      activeAssistant.current = ''
+      activeMessage.current = ''
+      setError('')
+      setNotice('')
+      setRunning(true)
+    } else {
+      setLiveSessions(current => current.map(item => item.sessionId !== sendSession ? item : {
+        ...item, entries: [...item.entries, entry], running: true,
+      }))
+    }
     try {
       sendGatewayCommand({ type: 'session/prompt', sessionId: sendSession, text: wireText,
+        ...(standalone || shared ? { agent: agentId } : {}),
         ...(protocol.current === 2 ? { inputId } : {}) })
     } catch (cause) {
-      restoreUnconfirmed()
-      if (!(cause instanceof DownloadInterrupted)) { setError(nativeError(cause)) }
+      restoreUnconfirmed(sendSession)
+      if (!(cause instanceof DownloadInterrupted)) { composers.update(sendSession, { failure: nativeError(cause) }) }
     }
   }
 
@@ -1642,8 +2091,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const removeLocalSession = (targetId: string) => {
+    composers.close(targetId)
     setLiveSessions((current) => current.filter((item) => item.sessionId !== targetId))
     if (targetId === sessionRef.current) {
+      clearNavigation()
       clearPersistedGatewaySession()
       pendingReattachRef.current = null
       reattachingCreateRef.current = false
@@ -1668,11 +2119,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   const closeLiveSessionById = (targetId: string) => {
     if (!targetId) { return }
     removeLocalSession(targetId)
-    pendingDisposesRef.current += 1
+    pendingDisposesRef.current.add(targetId)
     try {
       sendGatewayCommand({ type: 'session/dispose', sessionId: targetId })
     } catch {
-      pendingDisposesRef.current = Math.max(0, pendingDisposesRef.current - 1)
+      pendingDisposesRef.current.delete(targetId)
     }
   }
 
@@ -1680,15 +2131,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     const ids = new Set<string>(liveSessionsRef.current.map((item) => item.sessionId))
     if (sessionRef.current) { ids.add(sessionRef.current) }
     clearPersistedGatewaySession()
-    for (const id of ids) {
-      removeLocalSession(id)
-      pendingDisposesRef.current += 1
-      try {
-        sendGatewayCommand({ type: 'session/dispose', sessionId: id })
-      } catch {
-        pendingDisposesRef.current = Math.max(0, pendingDisposesRef.current - 1)
-      }
-    }
+    for (const id of ids) { closeLiveSessionById(id) }
   }
 
   const loadWorkspace = (path: string) => {
@@ -1758,6 +2201,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       sessionId: sessionRef.current,
       nativeSessionId: nativeSessionRef.current,
       agent: agentRef.current,
+      model: modelRef.current,
       cwd: cwdRef.current,
       title: deriveSessionTitle(entriesRef.current, cwdRef.current),
       entries: entriesRef.current,
@@ -1771,18 +2215,27 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const parkCurrentSession = (targetCwd?: string, targetAgent?: string) => {
+    if (recoveryRef.current !== 'idle') {
+      clearPersistedGatewaySession()
+      restoreUnconfirmed()
+      sessionRef.current = ''
+    }
+    clearNavigation()
     snapshotCurrentSession()
     sessionRef.current = ''
     nativeSessionRef.current = ''
     activeAssistant.current = ''
     activeMessage.current = ''
     setSessionId('')
+    setEntries([])
     setRunning(false)
     setAborting(false)
+    setChecking(false)
     setError('')
     setNotice('')
     resetWorkspace()
     if (targetAgent) {
+      if (!targetCwd && targetAgent !== agentRef.current) { setCwd(projectDirectories[0] || '.') }
       agentRef.current = targetAgent
       setAgentId(targetAgent)
       const nextAgentObj = agents.find((agent) => agent.id === targetAgent)
@@ -1797,7 +2250,9 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const attachLiveSession = (record: LiveSessionRecord) => {
-    if (sessionRef.current && sessionRef.current !== record.sessionId) {
+    if (record.sessionId === sessionRef.current) { setChatView('conversation'); return }
+    clearNavigation()
+    if (sessionRef.current) {
       snapshotCurrentSession()
     }
     sessionRef.current = record.sessionId
@@ -1808,9 +2263,17 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     activeMessage.current = ''
     setSessionId(record.sessionId)
     setAgentId(record.agent)
+    setModel(record.model ?? '')
+    setChecking(false)
+    if (browseAgentRef.current !== record.agent) {
+      browseAgentRef.current = record.agent
+      setBrowseAgentId(record.agent)
+      setSessions([])
+      fetchSessionsForAgent(record.agent)
+    }
     setCwd(record.cwd)
     setEntries(record.entries)
-    setRunning(record.running)
+    setRunning(record.running || !!composers.get(record.sessionId).pending)
     setAborting(false)
     setNotice(record.notice)
     setError('')
@@ -1818,7 +2281,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     stickToBottom.current = true
     setPhase('chat')
     try {
-      sendGatewayCommand({ type: 'session/sync', sessionId: record.sessionId })
+      syncSession(record.sessionId)
     } catch {
       // Cached entries are already displayed.
     }
@@ -1855,8 +2318,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         attachLiveSession(match)
       }
     },
-    resumeHistorySession: (session: GatewaySessionSummary) => {
-      resume(session, browseAgentRef.current || agentRef.current)
+    resumeHistorySession: (session: GatewaySessionSummary, sourceAgent?: string) => {
+      resume(session, sourceAgent || browseAgentRef.current || agentRef.current)
     },
     closeLiveSession: (targetSessionId: string) => {
       closeLiveSessionById(targetSessionId)
@@ -1890,7 +2353,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       refreshSessions: () => workspaceBridgeRef.current.refreshSessions?.(),
       startNewSession: (targetCwd) => workspaceBridgeRef.current.startNewSession?.(targetCwd),
       attachLiveSession: (id) => workspaceBridgeRef.current.attachLiveSession?.(id),
-      resumeHistorySession: (session) => workspaceBridgeRef.current.resumeHistorySession?.(session),
+      resumeHistorySession: (session, agent) => workspaceBridgeRef.current.resumeHistorySession?.(session, agent),
       closeLiveSession: (id) => workspaceBridgeRef.current.closeLiveSession?.(id),
       closeAllLiveSessions: () => workspaceBridgeRef.current.closeAllLiveSessions?.(),
       setChatView: (view) => workspaceBridgeRef.current.setChatView?.(view),
@@ -1948,12 +2411,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       activeNativeSessionId: nativeSessionRef.current,
       activeCwd: cwd,
       activeChatView: chatView,
-      liveSessions: mergedLive,
+      liveSessions: mergedLive.map(item => ({ ...item, composer: composerStatus(composerStates.get(item.sessionId)) })),
       historySessions: sessions,
       historyLoading,
       gitChangedCount: gitFiles.length,
     })
-  }, [agents, browseAgentId, agentId, sessionId, cwd, chatView, liveSessions, entries, running, sessions, historyLoading, gitFiles.length])
+  }, [agents, browseAgentId, agentId, sessionId, cwd, chatView, liveSessions, entries, running, sessions, historyLoading, gitFiles.length, composerStates])
 
   const readWorkspace = (path: string) => {
     if (!sessionId) { return }
@@ -1980,8 +2443,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
   }
 
   const uploadWorkspace = async (file: File | undefined) => {
-    const activeSession = sessionRef.current
-    if (!file || !activeSession || uploading || workspaceLoading) { return }
+    const activeSession = sessionId
+    if (!file || !activeSession || activeSession !== sessionRef.current || composerUploading || uploading || workspaceLoading) { return }
     if (file.size > uploadLimit(modern)) {
       setWorkspaceError(t(modern ? 'gatewayLargeUploadLimit' : 'gatewayWorkspaceUploadTooLarge'))
       setWorkspaceNotice('')
@@ -1999,6 +2462,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     try {
       if (modern && file.size > 0) {
         await uploadBlocks(activeSession, path, file, (bytes, total) => {
+          if (workspaceOperation.current !== operation) { return }
           setWorkspaceNotice(`${name} · ${Math.floor(100 * bytes / total)}%`)
         })
         if (sessionRef.current !== activeSession || workspaceOperation.current !== operation) { return }
@@ -2012,7 +2476,8 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
       if (sessionRef.current !== activeSession || workspaceOperation.current !== operation) { return }
       sendGatewayCommand({ type: 'workspace/write', sessionId: activeSession, path, base64 })
     } catch (cause) {
-      if (workspaceOperation.current === operation) { workspaceOperation.current = null }
+      if (workspaceOperation.current !== operation) { return }
+      workspaceOperation.current = null
       if (sessionRef.current === activeSession) {
         setUploading(false)
         setWorkspaceError(nativeError(cause))
@@ -2098,11 +2563,45 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     </div>
   )
 
+  useEffect(() => {
+    setPanelFull(false)
+    setPreviewFull(false)
+  }, [chatView, sessionId])
+  useEffect(() => {
+    setPreviewFull(false)
+  }, [workspaceFile, gitDiffPath])
+  useEffect(() => {
+    if (!panelFull && !previewFull) { return }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (previewFull) { setPreviewFull(false) } else { setPanelFull(false) }
+      }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [panelFull, previewFull])
+
+  const fullscreenButton = (level: 'panel' | 'preview') => {
+    if (!standalone) { return null }
+    const active = level === 'panel' ? panelFull : previewFull
+    const toggle = level === 'panel' ? setPanelFull : setPreviewFull
+    return (
+      <Button variant="outlined" size="s" data-full-toggle={level} data-exit-full={active ? level : undefined}
+        onClick={() => toggle(!active)}>
+        {t(active ? 'gatewayExitFullscreen' : 'gatewayFullscreen')}
+      </Button>
+    )
+  }
+
   const renderWorkspacePreviewCard = (file: GatewayWorkspaceFile) => {
     const canLivePreview = isHtmlFile(file) && file.text !== undefined
+    const image = standalone && file.mime.startsWith('image/')
+      ? file.base64 !== undefined ? `data:${file.mime};base64,${file.base64}`
+        : file.mime === 'image/svg+xml' && file.text !== undefined ? `data:image/svg+xml,${encodeURIComponent(file.text)}` : null
+      : null
     return (
       <section className={styles.workspacePreview} aria-label={file.name}
-        data-testid="workspace-preview">
+        data-testid="workspace-preview" data-workspace-full={previewFull ? 'preview' : undefined}>
         <div className={styles.workspacePreviewHeader}>
           <div className={styles.workspacePreviewMeta}>
             <strong>{file.name}</strong>
@@ -2111,9 +2610,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             </span>
           </div>
           <div className={styles.workspacePreviewActions}>
+            {(!canLivePreview || htmlPreviewMode === 'source') && fullscreenButton('preview')}
             {canLivePreview ? (
               <Button variant="outlined" size="s"
-                onClick={() => setHtmlPreviewMode((mode) => mode === 'preview' ? 'source' : 'preview')}>
+                onClick={() => {
+                  setPreviewFull(false)
+                  setHtmlPreviewMode((mode) => mode === 'preview' ? 'source' : 'preview')
+                }}>
                 {htmlPreviewMode === 'preview' ? t('gatewaySourceMode') : t('gatewayPreviewMode')}
               </Button>
             ) : null}
@@ -2132,12 +2635,18 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             </Button>
             <button type="button" className={styles.iconActionBtn}
               aria-label={t('gatewayClosePreview')} title={t('gatewayClosePreview')}
-              onClick={() => setWorkspaceFile(null)}>
+              onClick={() => {
+                setWorkspaceFile(null)
+                if (chatView === 'changes') { setGitDiffPath('') }
+              }}>
               <IconCloseOutline16 />
             </button>
           </div>
         </div>
-        {canLivePreview && htmlPreviewMode === 'preview' ? (
+        {image ? (
+          <WorkspaceImage key={file.relativePath} src={image} name={file.name}
+            full={previewFull} expand={() => setPreviewFull(true)} />
+        ) : canLivePreview && htmlPreviewMode === 'preview' ? (
           <WorkspaceHtmlPreview html={file.text ?? ''} name={file.name} />
         ) : file.text !== undefined ? (
           <pre className={styles.workspaceText}>{file.text}</pre>
@@ -2151,7 +2660,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
     )
   }
 
-  if (phase === 'chat' || phase === 'backfilling' || phase === 'historyError' || phase === 'resumeError' || phase === 'disposing') {
+  if (phase === 'watching' || phase === 'chat' || phase === 'backfilling' || phase === 'historyError' || phase === 'resumeError' || phase === 'disposing') {
     const currentProject = projectName(cwd)
     return (
       <div className={styles.panel}>
@@ -2160,18 +2669,32 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             <div className={styles.sessionTitleRow}>
               <span className={styles.agentPill}>
                 <span className={clsx(styles.liveDot, running && styles.liveDotRunning)} aria-hidden="true" />
-                <strong>{harnessLabel(agentId)}</strong>
+                {standalone && (shared || recovery !== 'idle') ? (
+                  <select aria-label={t('gatewaySwitchHarness')} data-testid="switch-harness" value={viaServer ? 'server' : agentId}
+                    disabled={recovery === 'idle' && (changing || running || aborting || composerUploading || !!composer.pending || phase !== 'chat')}
+                    onChange={event => {
+                      const next = event.target.value
+                      if (recovery !== 'idle') { selectSidebarAgent(next) }
+                      else if (next === 'server') { changeConversation('codex', undefined, undefined, true) }
+                      else { changeConversation(next) }
+                    }}>
+                    {agentId === 'codex' && external.current && recovery === 'idle' ? <option value="server">Codex App Server</option> : null}
+                    {agents.map(agent => (
+                      <option key={agent.id} value={agent.id} disabled={agent.error?.code === 'agent_unavailable'}>{harnessLabel(agent.id)}</option>
+                    ))}
+                  </select>
+                ) : <strong>{harnessLabel(agentId)}</strong>}
               </span>
               {currentProject && currentProject !== '.' ? (
                 <span className={styles.projectPill} title={cwd}>{currentProject}</span>
               ) : null}
-              {enabledModels.length > 0 ? (
+              {!viaServer && recovery === 'idle' && enabledModels.length > 0 ? (
                 <select
                   className={styles.modelSelect}
                   aria-label={t('gatewaySwitchModel')}
                   title={t('gatewaySwitchModel')}
                   value={model}
-                  disabled={running || aborting || composerUploading || phase !== 'chat'}
+                  disabled={changing || running || aborting || composerUploading || !!composer.pending || reattachingCreateRef.current || phase !== 'chat'}
                   onChange={(event) => switchSessionModel(event.target.value)}
                 >
                   {!model ? <option value="">{t('gatewayModel')}</option> : null}
@@ -2182,11 +2705,20 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               ) : null}
             </div>
             <span className={styles.statusSubtitle}>
-              {relayOffer && route !== 'offline' ? <span data-testid="gateway-route" data-route={route}>
+              {standalone && relayOffer ? <select className="route-inline" data-testid="gateway-route" data-route={route}
+                value={routePolicy} aria-label={t('gatewayRouteChoice')} onChange={event => selectGatewayRoute(event.target.value)}>
+                <option value="auto">{t('gatewayRouteAuto')}</option>
+                <option value="fixed">{t('gatewayRouteFixed')}</option>
+                <option value="relay">{t('gatewayRoutePinnedRelay')}</option>
+              </select> : null}
+              {relayOffer && route !== 'offline' ? <span data-testid={standalone ? undefined : 'gateway-route'} data-route={route}>
                 {t(route === 'lan' ? 'gatewayRouteLan' : route === 'p2p' ? 'gatewayRouteP2p' :
-                  route === 'relay' ? 'gatewayRouteRelay' : 'gatewayRouteTrying')} ·{' '}
+                  route === 'relay' ? 'gatewayRouteRelay' : waitingLan ? 'gatewayRouteWaiting' : 'gatewayRouteTrying')} ·{' '}
               </span> : null}
-              {running ? t(checking ? 'gatewayChecking' : 'gatewayRunning') : phase === 'resumeError' ? t(resumeStatus) : notice || t('gatewayReady')}
+              {waitingLan ? t('gatewayConnecting') : recovery === 'stopped' ? t('gatewayRestorePaused') :
+                watching ? t(paused ? 'gatewayWatchPaused' : watch?.status === 'running' ? 'gatewayWatchRunning'
+                : watch?.status === 'completed' ? 'gatewayWatchDone' : watch?.status === 'interrupted' ? 'gatewayWatchStopped'
+                  : watch?.status === 'snapshot' ? 'gatewayHistoryReadOnly' : 'gatewayWatchUnknown') : composer.progress || (running ? t(checking ? 'gatewayChecking' : 'gatewayRunning') : phase === 'resumeError' ? t(resumeStatus) : notice || t('gatewayReady'))}
             </span>
           </div>
           <div className={styles.controls}>
@@ -2200,8 +2732,42 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             ) : null}
           </div>
         </div>
+        {standalone && supportsContinuity === false ? <p className={styles.error}>{t('gatewayUpgrade')}</p> : null}
+        {standalone && shared ? (
+          <details key={sessionId} data-project-memory="">
+            <summary>{t('gatewayMemory')}{changing ? ' …' : ''}</summary>
+            <form key={JSON.stringify([shared.note, info?.updates, info?.recall])} onSubmit={event => {
+              event.preventDefault()
+              changeConversation(agentId, undefined, new FormData(event.currentTarget))
+            }}>
+              {info && <>
+                <label><input type="checkbox" name="updates" defaultChecked={info.updates} /> {t('gatewayProjectUpdates')}</label>
+                {info.project ? <label><input type="checkbox" name="recall" defaultChecked={info.recall} /> {t('gatewayRecall')} · {info.project}</label>
+                  : <div>{t('gatewayUnbound')}</div>}
+                {info.project && info.recall && info.status && info.status !== 'off' && <div role="status">
+                  {info.status === 'offline' ? t('gatewayRecallOffline') : info.status === 'missing' ? t('gatewayRecallMissing')
+                    : info.sources.length ? t('gatewayRecallUsed') + ' · ' + info.sources.join(' · ') : t('gatewayRecallEmpty')}
+                </div>}
+              </>}
+              <label>{t('gatewayMemoryHelp')}
+                <textarea rows={4} name="note" defaultValue={shared.note} maxLength={4000} />
+              </label>
+              <Button type="submit" size="s" disabled={changing || running || aborting || composerUploading || !!composer.pending}>
+                {t('gatewayMemorySave')}
+              </Button>
+            </form>
+          </details>
+        ) : null}
+        {shared?.volatile ? <p className={styles.error} role="alert">{t('gatewayMemoryVolatile')}</p> : null}
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
-        {(phase === 'historyError' || phase === 'resumeError') && resumeRef.current ? (
+        {recovery !== 'idle' ? (
+          <div className={styles.historyRecovery}>
+            {recovery === 'stopped' ? <Button variant="outlined" size="s" disabled={waitingLan}
+              onClick={recoverSession}>{t('gatewayRetryResume')}</Button> : null}
+            <Button variant="outlined" size="s" onClick={() => parkCurrentSession(cwd, agentId)}>{t('gatewayPickAnother')}</Button>
+          </div>
+        ) : null}
+        {!watching && (phase === 'historyError' || phase === 'resumeError') && resumeRef.current ? (
           <div className={styles.historyRecovery}>
             <Button variant="outlined" size="s" onClick={() => retryResume(phase === 'historyError')}>
               {t(phase === 'historyError' ? 'gatewayIgnoreHistoryResume' : 'gatewayRetryResume')}
@@ -2210,12 +2776,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           </div>
         ) : null}
         {chatView === 'changes' ? (
-          <section className={styles.workspace} aria-label={t('gatewayChanges')} data-testid="git-changes-panel">
+          <section className={styles.workspace} aria-label={t('gatewayChanges')} data-testid="git-changes-panel"
+            data-workspace-full={panelFull ? 'panel' : undefined}>
             <div className={styles.workspaceHeader}>
               <div className={styles.workspaceLocation}>
                 <strong>{t('gatewayChanges')}</strong>
                 {gitBranch ? <span className={styles.diffBranch}>{gitBranch}</span> : null}
               </div>
+              {fullscreenButton('panel')}
               <Button variant="outlined" size="s" disabled={gitLoading} onClick={loadGitStatus}>
                 {t('gatewayRefresh')}
               </Button>
@@ -2229,15 +2797,21 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
               <div className={styles.workspaceList}>
                 {gitFiles.map((file) => {
                   const expanded = gitDiffPath === file.path
+                  const image = standalone && file.status !== 'D' && isImageName(file.path)
                   return (
                     <div key={file.path} className={styles.workspaceItemGroup}>
                       <button type="button"
                         className={clsx(styles.workspaceEntry, expanded && styles.workspaceEntryActive)}
-                        disabled={gitLoading}
+                        disabled={gitLoading || (image && workspaceLoading)}
                         onClick={() => {
                           if (expanded) {
                             setGitDiffPath('')
                             setGitDiff('')
+                          } else if (image) {
+                            setGitDiffPath(file.path)
+                            setGitDiff('')
+                            setGitError('')
+                            readWorkspace(file.path)
                           } else {
                             loadGitDiff(file.path)
                           }
@@ -2254,14 +2828,20 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                         </span>
                         <span className={styles.workspaceEntryEnd}><IconChevronRightOutline14 /></span>
                       </button>
-                      {expanded ? (
-                        <section className={styles.workspacePreview} aria-label={gitDiffPath} data-testid="git-diff-preview">
+                      {expanded && image ? (
+                        workspaceFile?.relativePath === file.path ? renderWorkspacePreviewCard(workspaceFile)
+                          : workspaceLoading ? <p className={styles.workspaceStatus} role="status">{t('gatewayWorkspaceLoading')}</p>
+                            : <p className={styles.error} role="alert">{workspaceError}</p>
+                      ) : expanded ? (
+                        <section className={styles.workspacePreview} aria-label={gitDiffPath} data-testid="git-diff-preview"
+                          data-workspace-full={previewFull ? 'preview' : undefined}>
                           <div className={styles.workspacePreviewHeader}>
                             <div className={styles.workspacePreviewMeta}>
                               <strong>{gitDiffPath}</strong>
                               {gitDiffTruncated ? <span className={styles.historyMeta}>{t('gatewayDiffTruncated')}</span> : null}
                             </div>
                             <div className={styles.workspacePreviewActions}>
+                              {fullscreenButton('preview')}
                               {gitDiff ? (
                                 <Button variant="outlined" size="s" onClick={() => copyText(`diff:${gitDiffPath}`, gitDiff)}>
                                   {copiedId === `diff:${gitDiffPath}` ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
@@ -2298,12 +2878,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           </section>
         ) : chatView === 'files' ? (
           <section className={styles.workspace} aria-label={t('gatewayProjectFiles')}
-            data-testid="workspace-browser">
+            data-testid="workspace-browser" data-workspace-full={panelFull ? 'panel' : undefined}>
             <div className={styles.workspaceHeader}>
               <div className={styles.workspaceLocation}>
                 <strong>{t('gatewayProjectFiles')}</strong>
                 <code className={styles.workspacePathCode}>{workspacePath}</code>
               </div>
+              {fullscreenButton('panel')}
               <Button variant="outlined" size="s" data-testid="workspace-parent"
                 disabled={workspaceLoading || !parentWorkspacePath(workspacePath)}
                 onClick={() => loadWorkspace(parentWorkspacePath(workspacePath) || '.')}>
@@ -2317,12 +2898,12 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                   placeholder={t('gatewayWorkspaceUploadPathPlaceholder')}
                   onChange={(event) => setUploadPath(event.target.value)} />
                 <Button variant="outlined" size="s" data-testid="workspace-upload"
-                  disabled={uploading || workspaceLoading || !sessionId}
+                  disabled={uploading || composerUploading || workspaceLoading || !sessionId}
                   onClick={() => uploadInputRef.current?.click()}>
                   <IconUploadOutline14 />
                   {uploading ? t('gatewayWorkspaceUploading') : t('gatewayWorkspaceUpload')}
                 </Button>
-                <input ref={uploadInputRef} type="file" hidden data-testid="workspace-upload-input"
+                <input key={sessionId} ref={uploadInputRef} type="file" hidden data-testid="workspace-upload-input"
                   onChange={(event) => {
                     const file = event.currentTarget.files?.[0]
                     event.currentTarget.value = ''
@@ -2402,11 +2983,14 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                       {phase === 'backfilling' ? t('gatewayLoading') : t('gatewayEmpty')}
                     </p>
                   </div>
-                ) : entries.map((entry) => {
+                ) : timeline(entries).map((entry) => {
                   const isStreamingEntry = running && entry.role === 'assistant' && entry.id === activeAssistant.current
                   return (
                     <div key={entry.id} className={clsx(styles.entry, styles[entry.role])}>
-                      {entry.role === 'tool' ? (
+                      {standalone && entry.role === 'tool' && entry.detail ? (
+                        <ToolActivity detail={entry.detail} state={entry.toolState} sessionId={sessionId}
+                          cwd={cwd} openFile={openWorkspaceFile} />
+                      ) : entry.role === 'tool' ? (
                         <div className={clsx(
                           styles.toolPill,
                           entry.toolState === 'running' && styles.toolRunning,
@@ -2420,7 +3004,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                         <>
                           <div className={styles.bubble}>
                             {entry.role === 'assistant'
-                              ? renderAssistantContent(entry, cwd, isStreamingEntry, openWorkspaceFile,
+                              ? renderAssistantContent(entry, cwd, sessionId, isStreamingEntry, openWorkspaceFile,
                                 t('gatewayOpenWorkspaceImage'), t('gatewayWorkspaceDownload'))
                               : entry.text}
                           </div>
@@ -2451,12 +3035,11 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                   if (scroll) { scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' }) }
                 }}>↓</Button> : null}
             </div>
-            {phase === 'chat' && !running && !draft.trim() && pendingFiles.length === 0 ? (
+            {!standalone && phase === 'chat' && !running && !draft.trim() && pendingFiles.length === 0 ? (
               <div className={styles.quickChips}>
                 {(['gatewayQuickStatus', 'gatewayQuickSummary', 'gatewayQuickTests', 'gatewayQuickFix'] as const).map((key) => (
                   <button key={key} type="button" className={styles.quickChip}
                     onClick={() => {
-                      setUnconfirmedDraft(false)
                       setDraft(t(key))
                       promptRef.current?.focus()
                     }}>
@@ -2465,6 +3048,40 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                 ))}
               </div>
             ) : null}
+            {watching ? (
+              <section className="history-watch" data-testid="history-watch">
+                <div>
+                  <span>{t(!access ? 'gatewayWatchChecking' : access.cli === 'logged_in' ? 'gatewayWatchOnline'
+                    : access.cli === 'logged_out' ? 'gatewayWatchOffline' : access.cli === 'missing'
+                      ? 'gatewayWatchMissing' : 'gatewayWatchUnverified')}</span>
+                  <button type="button" onClick={() => checkAccess(target === 'server' ? agentId : target)}>{t('gatewayWatchCheck')}</button>
+                  {(agentId === 'claude' || agentId === 'antigravity') && (
+                    <button type="button" onClick={() => {
+                      const host = window.AndroidCodeHost as { openOfficial?: (agent: string) => void } | undefined
+                      if (host?.openOfficial) { host.openOfficial(agentId) }
+                      else { window.open(agentId === 'claude' ? 'https://claude.ai/code' : 'https://antigravity.google.com/', '_blank', 'noopener') }
+                    }}>{t('gatewayWatchOfficial', { agent: harnessLabel(agentId) })}</button>
+                  )}
+                </div>
+                {access?.agent === 'codex' ? <small>{t(access.server ? 'gatewayServerReady' : 'gatewayServerUnavailable')}</small> : null}
+                {access?.apps.length ? <small>{t('gatewayWatchApps', { apps: access.apps.join(' · ') })}</small> : null}
+                {target !== agentId && target !== 'server' ? <small>{t('gatewayWatchShare', { agent: harnessLabel(target) })}</small> : null}
+                <div>
+                  <select aria-label={t('gatewaySwitchHarness')} value={target} onChange={event => {
+                    const next = event.target.value
+                    setTarget(next)
+                    if (next !== 'server') { checkAccess(next) }
+                  }}>
+                    {agents.map(agent => <option key={agent.id} value={agent.id}>{harnessLabel(agent.id)} · CLI</option>)}
+                    {agentId === 'codex' && (access?.server || target === 'server') ? <option value="server">Codex App Server</option> : null}
+                  </select>
+                  <Button size="s" disabled={paused || !external.current || watch?.status === 'running' ||
+                    (target !== agentId && target !== 'server' && !entries.length)}
+                    onClick={() => retryResume(false)}>{t(target === agentId || target === 'server' ? 'gatewayWatchResume' : 'gatewayWatchFork')}</Button>
+                </div>
+              </section>
+            ) : <>
+            {composer.failure ? <p className={styles.error} role="alert">{composer.failure}</p> : null}
             {unconfirmedDraft ? <p className={styles.error} role="alert">{t('gatewayNotConfirmed')}</p> : null}
             {pendingFiles.length > 0 ? (
               <div className={styles.pendingFiles} data-testid="gateway-pending-files">
@@ -2476,7 +3093,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                       className={styles.pendingFileRemove}
                       aria-label={t('gatewayRemoveFile')}
                       disabled={composerUploading}
-                      onClick={() => setPendingFiles((current) => current.filter((_, i) => i !== index))}
+                      onClick={() => composers.update(sessionId, { files: pendingFiles.filter((_, i) => i !== index), failure: '' })}
                     >
                       <IconCloseOutline16 />
                     </button>
@@ -2494,12 +3111,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                 data-testid="gateway-attach-btn"
                 aria-label={t('gatewayAttachFile')}
                 title={t('gatewayAttachFile')}
-                disabled={phase !== 'chat' || running || aborting || composerUploading}
+                disabled={phase !== 'chat' || running || aborting || composerUploading || reattachingCreateRef.current}
                 onClick={() => composerUploadInputRef.current?.click()}
               >
                 <IconPaperclip16 />
               </button>
               <input
+                key={sessionId}
                 ref={composerUploadInputRef}
                 type="file"
                 multiple
@@ -2510,10 +3128,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                   event.currentTarget.value = ''
                 }}
               />
-              <textarea ref={promptRef} id="gateway-prompt" aria-label={t('gatewayPrompt')} rows={1} value={draft}
-                disabled={phase !== 'chat' || composerUploading}
+              <textarea key={'prompt-' + sessionId} ref={promptRef} id="gateway-prompt" aria-label={t('gatewayPrompt')} rows={1} value={draft}
+                disabled={phase !== 'chat' || composerUploading || reattachingCreateRef.current}
                 placeholder={running ? t('gatewayPromptRunningPlaceholder') : t('gatewayPromptPlaceholder')}
-                onChange={(event) => { setUnconfirmedDraft(false); setDraft(event.target.value) }} onKeyDown={(event) => {
+                onChange={(event) => { setDraft(event.target.value) }} onKeyDown={(event) => {
                   if (event.key === 'Escape' && running && !aborting) {
                     event.preventDefault()
                     abort()
@@ -2524,7 +3142,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                     void send()
                   }
                 }} />
-              {running ? (
+              {composer.upload ? (
+                <Button type="button" size="s" variant="outlined" data-testid="gateway-cancel-upload"
+                  onClick={() => composer.upload?.abort()}>{t('cancel')}</Button>
+              ) : running ? (
                 <button
                   type="button"
                   className={clsx(styles.stopBtn, aborting && styles.stopBtnBusy)}
@@ -2539,11 +3160,13 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
                 </button>
               ) : (
                 <Button type="submit" size="m" className={styles.sendBtn}
-                  disabled={(!draft.trim() && pendingFiles.length === 0) || aborting || composerUploading || phase !== 'chat'}>
-                  {composerUploading ? t('gatewayWorkspaceUploading') : t('send')}
+                  disabled={(!draft.trim() && pendingFiles.length === 0) || (uploading && pendingFiles.length > 0) ||
+                    waitingLan || recovery !== 'idle' || aborting || !!composer.pending || reattachingCreateRef.current || phase !== 'chat'}>
+                  {t('send')}
                 </Button>
               )}
             </form>
+            </>}
           </ScrollToBottomContext.Provider>
         )}
       </div>
@@ -2636,7 +3259,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
         <div className={styles.fields}>
           <div className={styles.field}>
             <label htmlFor="gateway-agent">{t('gatewayHarness')}</label>
-            <select id="gateway-agent" value={agentId} disabled={phase !== 'selection' || agents.length === 0}
+            <select id="gateway-agent" value={agentId} disabled={(phase !== 'selection' && phase !== 'creating') || agents.length === 0}
               onChange={(event) => changeAgent(event.target.value)}>
               {agents.map((agent) => (
                 <option key={agent.id} value={agent.id}>{harnessLabel(agent.id)}</option>
@@ -2648,6 +3271,7 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
             {projectDirectories.length > 0 ? (
               <select id="gateway-cwd" className={styles.monoField} value={cwd} disabled={phase !== 'selection'} required
                 onChange={(event) => setCwd(event.target.value)}>
+                {cwd && !projectDirectories.includes(cwd) ? <option value={cwd}>{cwd}</option> : null}
                 {projectDirectories.map((directory) => (
                   <option key={directory} value={directory}>{directory}</option>
                 ))}
@@ -2681,7 +3305,10 @@ export const GatewayPanel = ({ port, token, relayOffer = '' }: {
           </div>
         </div>
         {selectedAgent?.error ? <p className={styles.notice} role="status">{selectedAgent.error.message}</p> : null}
-        <Button type="submit" size="m" className={styles.loadBtn} disabled={phase !== 'selection' || !agentId || !cwd.trim()}>
+        {waitingLan ? <p className={styles.notice} role="status">{t('gatewayRouteWaiting')}</p> : null}
+        {phase === 'creating' ? <Button type="button" size="s" variant="outlined"
+          onClick={() => parkCurrentSession(cwd, agentId)}>{t('gatewayCancelCreate')}</Button> : null}
+        <Button type="submit" size="m" className={styles.loadBtn} disabled={waitingLan || phase !== 'selection' || !agentId || !cwd.trim()}>
           {phase === 'creating' || phase === 'loading' ? t('gatewayLoading') : t('gatewayLoad')}
         </Button>
       </form>

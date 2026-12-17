@@ -6,6 +6,9 @@ import { IconCloseOutline16 } from '../base/icons.js'
 import styles from './WorkspaceHtmlPreview.module.css'
 
 let previewSeq = 0
+// The dedicated Code WebView exposes a native pairing bridge. Untrusted
+// workspace documents can render there, but must never execute scripts.
+const sandbox = document.documentElement.dataset.singula === 'code' ? '' : 'allow-scripts allow-pointer-lock allow-forms'
 
 const wrapPreviewDocument = (source: string, isSvg: boolean) => {
   if (!isSvg) { return source }
@@ -50,7 +53,7 @@ export const WorkspaceHtmlPreview = ({
       <div className={styles.fullscreenBackdrop} role="dialog" aria-modal="true" aria-label={name}>
         <div className={styles.fullscreenBar}>
           <strong className={styles.fullscreenTitle}>{name}</strong>
-          <Button variant="outlined" size="s" onClick={() => setFullscreen(false)}>
+          <Button variant="outlined" size="s" data-exit-html="" onClick={() => setFullscreen(false)}>
             <IconCloseOutline16 />
             {t('gatewayExitFullscreen')}
           </Button>
@@ -59,7 +62,7 @@ export const WorkspaceHtmlPreview = ({
           {...frameProps}
           title={name}
           className={styles.fullscreenFrame}
-          sandbox="allow-scripts allow-pointer-lock allow-forms"
+          sandbox={sandbox}
           allow="fullscreen; xr-spatial-tracking"
         />
       </div>
@@ -78,7 +81,7 @@ export const WorkspaceHtmlPreview = ({
         {...frameProps}
         title={name}
         className={styles.frame}
-        sandbox="allow-scripts allow-pointer-lock allow-forms"
+        sandbox={sandbox}
         allow="fullscreen; xr-spatial-tracking"
       />
     </div>

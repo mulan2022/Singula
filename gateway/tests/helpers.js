@@ -111,6 +111,8 @@ export async function startTestGateway(t, turn, {
   histories,
   session,
   kimiSession,
+  aiMemory,
+  mcpTransports,
   kimiInstallation,
   claudeSession,
   claudeInstallation,
@@ -152,8 +154,15 @@ export async function startTestGateway(t, turn, {
   if (antigravityInstallation !== undefined) antigravityRuntime.installation = antigravityInstallation;
   if (dshSession !== undefined) dshRuntime.session = dshSession;
   if (dshInstallation !== undefined) dshRuntime.installation = dshInstallation;
+  if (mcpTransports) {
+    for (const adapter of [runtime, kimiRuntime, claudeRuntime, antigravityRuntime, dshRuntime]) {
+      adapter.sessionCapabilities = () => ({ mcpTransports });
+    }
+  }
   const gateway = new Gateway({
     token: TEST_TOKEN,
+    recallFile: ':memory:',
+    aiMemory,
     runtimes: createRuntimeRegistry([runtime, kimiRuntime, claudeRuntime, antigravityRuntime, dshRuntime]),
     ...(history === undefined ? {} : { history }),
     ...(histories === undefined ? {} : { histories }),

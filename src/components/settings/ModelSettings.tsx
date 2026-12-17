@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  imageProviders, qwenImageModels, validImageModel, validQwenWorkspaceId,
+  imageProviders, isGatewayImage, isPinnedImage, qwenImageModels, validImageModel, validQwenWorkspaceId,
   type ImageProvider, type QwenImageRegion,
-} from '../../services/api/imageGeneration.js'
+} from '../../services/api/imageProviders.js'
 import { listProviderModels } from '../../services/api/providerClient.js'
 import {
+  connectModelGateway, disconnectModelGateway, restoreModelGateway, useModelGateway,
+} from '../../services/api/modelGateway.js'
+import {
   providerIds,
+  gatewayModelBase,
   providers,
   validProviderBase,
   type AnthropicAuth,
@@ -14,6 +18,7 @@ import {
 } from '../../services/api/providers.js'
 import {
   getProviderKey,
+  imageGatewayKey,
   setApiKey,
   setImageGeneration,
   setProviderProfile,
@@ -225,20 +230,49 @@ const ImageModelSettings = () => {
   const [key, setKey] = useState('')
   const [workspaceId, setWorkspaceId] = useState(initial?.provider === 'qwen' ? initial.workspaceId : '')
   const [region, setRegion] = useState<QwenImageRegion>(initial?.provider === 'qwen' ? initial.region : 'cn-beijing')
+  const gatewayKey = useSettings((state) => imageGatewayKey(state.providerProfiles.custom))
+  const route = useModelGateway((state) => state.route)
+  const [imageIds, setImageIds] = useState<string[]>([])
+  const [imageRefresh, setImageRefresh] = useState(0)
+  const [imageLoading, setImageLoading] = useState(false)
+  const [catalogError, setCatalogError] = useState('')
+  const gateway = provider === 'gateway'
+  useEffect(() => {
+    setImageIds([])
+    setCatalogError('')
+    setImageLoading(false)
+    if (!gateway || !gatewayKey || route === 'offline') { return }
+    const controller = new AbortController()
+    setImageLoading(true)
+    void listProviderModels('custom', gatewayKey, controller.signal, gatewayModelBase)
+      .then((ids) => {
+        if (!controller.signal.aborted) {
+          setImageIds(ids.filter(isPinnedImage).sort())
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setCatalogError(error instanceof Error ? error.message : t('providerCatalogError'))
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) { setImageLoading(false) } })
+    return () => controller.abort()
+  }, [gateway, gatewayKey, route, imageRefresh, t])
   const saved = profiles[provider]
-  const apiKey = key.trim() || saved?.apiKey || ''
+  const apiKey = gateway ? gatewayKey : key.trim() || saved?.apiKey || ''
   const modelId = model.trim()
   const workspace = workspaceId.trim()
-  const canSave = !!apiKey && validImageModel(modelId)
+  const canSave = !!apiKey && (gateway ? imageIds.includes(modelId) : validImageModel(modelId))
     && (provider !== 'qwen' || !workspace || validQwenWorkspaceId(workspace))
-  const providerLabel = (id: ImageProvider) => id === 'qwen' ? t('imageProviderQwen')
+  const providerLabel = (id: ImageProvider) => id === 'gateway' ? t('imageProviderGateway')
+    : id === 'qwen' ? t('imageProviderQwen')
     : id === 'seedream' ? t('imageProviderSeedream') : imageProviders[id].name
 
   return (
     <>
       <label>
         {t('imageProvider')}
-        <select value={provider} onChange={({ target }) => {
+        <select name="image-provider" value={provider} onChange={({ target }) => {
           const next = target.value as ImageProvider
           const profile = profiles[next]
           setProvider(next)
@@ -254,7 +288,19 @@ const ImageModelSettings = () => {
       </label>
       <label>
         {t('imageModel')}
-        {provider === 'qwen' ? (
+        {gateway ? (
+          <select name="gateway-image-model" value={imageIds.includes(model) ? model : ''}
+            disabled={imageLoading || !imageIds.length} onChange={({ target }) => setModel(target.value)}>
+            <option value="">{t(imageLoading ? 'modelCatalogLoading' : 'modelChoose')}</option>
+            {Array.from(new Set(imageIds.map(id => id.split('/')[0]))).map(name => (
+              <optgroup key={name} label={channelNames.get(name) ?? name}>
+                {imageIds.filter(id => id.startsWith(name + '/')).map(id => (
+                  <option key={id} value={id}>{id}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        ) : provider === 'qwen' ? (
           <select value={model} onChange={({ target }) => setModel(target.value)}>
             {qwenImageModels.map((id) => <option value={id} key={id}>{id}</option>)}
           </select>
@@ -275,12 +321,20 @@ const ImageModelSettings = () => {
           </select>
         </label> : null}
       </> : null}
-      <label>
+      {gateway ? <>
+        <p>{!gatewayKey ? t('imageGatewayKey') : route === 'offline' ? t('modelGatewayOffline')
+          : catalogError || (!imageLoading && (!imageIds.length || (model && !imageIds.includes(model)))
+            ? t('imageGatewayMissing') : t('imageGatewayInfo'))}</p>
+        <div className={styles.actions}>
+          <Button size="s" variant="outlined" disabled={!gatewayKey || imageLoading || route === 'offline'}
+            onClick={() => setImageRefresh(value => value + 1)}>{t('imageGatewayRefresh')}</Button>
+        </div>
+      </> : <label>
         {t('imageApiKey')}
         <input type="password" autoComplete="off" value={key}
           placeholder={saved ? t('modelKeySaved') : t('apiKeyPlaceholder')}
           onChange={({ target }) => setKey(target.value)} />
-      </label>
+      </label>}
       <div className={styles.actions}>
         <Button size="s" disabled={!canSave} onClick={() => {
           const fields = { apiKey, model: modelId }
@@ -294,9 +348,73 @@ const ImageModelSettings = () => {
           setKey('')
         }}>{t('imageDisable')}</Button> : null}
       </div>
-      <p role="status">{active ? t('imageEnabled', { provider: providerLabel(active.provider) }) : t('imageDisabled')}</p>
+      <p role="status">{active ? t('imageEnabled', { provider: active.provider === 'gateway'
+        ? providerLabel(active.provider) + ' · ' + active.model : providerLabel(active.provider) }) : t('imageDisabled')}</p>
     </>
   )
+}
+
+const ModelGatewaySettings = () => {
+  const t = useTranslate()
+  const { saved, connecting, route, error } = useModelGateway()
+  const [offer, setOffer] = useState('')
+  useEffect(() => { restoreModelGateway() }, [])
+  const online = route !== 'offline'
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <strong>{t('modelGatewayComputer')}</strong>
+        <span role="status" data-testid="gateway-route" data-route={route}>
+          {t(online ? route === 'lan' ? 'gatewayRouteLan' : route === 'p2p' ? 'gatewayRouteP2p'
+            : route === 'relay' ? 'gatewayRouteRelay' : 'gatewayRouteTrying'
+            : connecting ? 'codeConnecting' : saved ? 'modelGatewayDisconnected' : 'modelGatewayUnpaired')}
+        </span>
+      </div>
+      {!online && !connecting ? (
+        <label>
+          {t('codeRelayPairing')}
+          <input id="model-gateway-pairing" type="password" autoComplete="off" spellCheck={false}
+            maxLength={4096} value={offer} onChange={event => setOffer(event.target.value)}
+            placeholder={t(saved ? 'modelGatewaySaved' : 'codeRelayPairingPlaceholder')} />
+        </label>
+      ) : null}
+      <div className={styles.actions}>
+        {online || connecting ? (
+          <Button size="s" variant="outlined" onClick={disconnectModelGateway}>{t('codeDisconnect')}</Button>
+        ) : (
+          <Button size="s" variant="outlined" disabled={!saved && !offer.trim()} onClick={() => {
+            if (connectModelGateway(offer)) { setOffer('') }
+          }}>{t('codeConnect')}</Button>
+        )}
+      </div>
+      {error ? <p role="alert">{t('modelGatewayPairingError')}</p> : null}
+      <p>{t('modelGatewayHint')}</p>
+    </div>
+  )
+}
+
+// CLIProxyAPI publishes both the original model and channel/model. Only group matching
+// pairs so ordinary OpenAI-compatible catalogs with namespaced IDs remain intact.
+const channelNames = new Map([
+  ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['claude', 'Claude Code'],
+  ['google-ultra', 'Google AI Ultra'], ['copilot', 'GitHub Copilot'], ['kimi', 'Kimi.com'],
+  ['kimi-ai', 'Kimi.ai'], ['xai', 'xAI'], ['devin', 'Devin'], ['meta', 'Meta'],
+])
+
+const channelCatalog = (models: readonly string[]) => {
+  const ids = new Set(models)
+  const groups = new Map<string, string[]>([['', []]])
+  const channelOf = (id: string) => {
+    const slash = id.indexOf('/')
+    const name = id.slice(0, slash)
+    return slash > 0 && channelNames.has(name) && ids.has(id.slice(slash + 1)) ? name : ''
+  }
+  for (const id of models) {
+    const name = channelOf(id)
+    if (!groups.has(name)) { groups.set(name, []) }
+    groups.get(name)?.push(id)
+  }
+  return { groups, channelOf }
 }
 
 const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
@@ -307,10 +425,20 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
   const config = providers[provider]
   const [key, setKey] = useState('')
   const [base, setBase] = useState(profile?.base ?? config.base)
-  const [models, setModels] = useState(profile?.models ?? config.models)
+  const [models, setModels] = useState(() => {
+    const saved = profile?.models ?? config.models
+    return provider === 'custom' && base === gatewayModelBase ? saved.filter(id => !isGatewayImage(id)) : saved
+  })
   const [model, setModel] = useState(
     current.provider === provider ? current.model : (profile?.model ?? models[0] ?? '')
   )
+  const [emptyChannel, setEmptyChannel] = useState('')
+  const { groups, channelOf } = channelCatalog(provider === 'custom' ? models : [])
+  const grouped = groups.size > 1
+  const channel = model ? channelOf(model) : groups.has(emptyChannel) ? emptyChannel : ''
+  const missing = provider === 'custom' && models.length > 0 && !models.includes(model) &&
+    channelNames.has(model.split('/')[0]) && model.includes('/') && (grouped || base === gatewayModelBase)
+  const options = grouped ? missing ? [] : groups.get(channel) ?? [] : models
   const [status, setStatus] = useState('')
   const [loading, setLoading] = useState(false)
   const [anthropicAuth, setAnthropicAuth] = useState<AnthropicAuth>(profile?.anthropicAuth ?? 'api-key')
@@ -330,15 +458,18 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
     setLoading(true)
     setStatus('')
     try {
-      const catalog = await listProviderModels(provider, apiKey, controller.signal, validBase, anthropicAuth)
+      const ids = await listProviderModels(provider, apiKey, controller.signal, validBase, anthropicAuth)
+      const catalog = provider === 'custom' && validBase === gatewayModelBase ? ids.filter(id => !isGatewayImage(id)) : ids
       if (controller.signal.aborted) {
         return
       }
+      const routes = provider === 'custom' ? channelCatalog(catalog).groups : undefined
+      const split = routes && routes.size > 1
       setModels(catalog)
-      setModel((previous) => previous || catalog[0] || '')
+      setModel((previous) => previous || (split ? '' : catalog[0] || ''))
       setStatus(
         catalog.length
-          ? t('providerCatalogCount', { count: catalog.length })
+          ? t('providerCatalogCount', { count: split ? routes.get('')?.length ?? catalog.length : catalog.length })
           : t('providerCatalogEmpty')
       )
     } catch (error) {
@@ -366,7 +497,22 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
           onChange={(event) => setKey(event.target.value)}
         />
       </label>
-      {editableBase ? (
+      {provider === 'custom' ? (
+        <>
+          <div className={styles.actions}>
+            <Button size="s" variant="outlined" disabled={loading} onClick={() => {
+              const next = base === gatewayModelBase ? '' : gatewayModelBase
+              setBase(next)
+              setEmptyChannel('')
+              setModel('')
+              setModels([])
+              setStatus('')
+            }}>{t(base === gatewayModelBase ? 'modelGatewayDirect' : 'modelGatewayUse')}</Button>
+          </div>
+          {base === gatewayModelBase ? <ModelGatewaySettings /> : null}
+        </>
+      ) : null}
+      {editableBase && base !== gatewayModelBase ? (
         <label>
           {t('modelApiBase')}
           <input
@@ -377,6 +523,7 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
             disabled={loading}
             onChange={(event) => {
               setBase(event.target.value)
+              setEmptyChannel('')
               setModels(config.models)
             }}
           />
@@ -406,17 +553,41 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
           {t(loading ? 'modelCatalogLoading' : 'modelCatalogRefresh')}
         </Button>
       </div>
+      {grouped ? (
+        <label>
+          {t('modelChannel')}
+          <select name="model-channel" value={missing ? '-' : channel} onChange={({ target }) => {
+            const next = target.value
+            const plain = channel || missing ? model.slice(model.indexOf('/') + 1) : model
+            const candidate = next ? `${next}/${plain}` : plain
+            setEmptyChannel(next)
+            setModel(groups.get(next)?.includes(candidate) ? candidate : '')
+            setStatus('')
+          }}>
+            {missing ? <option value="-" disabled>{t('modelChoose')}</option> : null}
+            <option value="">{t('modelAutoRoute')}</option>
+            {[...channelNames].map(([name, title]) => groups.has(name)
+              ? <option key={name} value={name}>{title} ({groups.get(name)?.length})</option> : null)}
+          </select>
+        </label>
+      ) : null}
+      {missing ? <p role="alert">{t('modelChannelMissing')}</p> : null}
       {models.length ? (
         <label>
           {t('modelCatalog')}
           <select
-            value={models.includes(model) ? model : ''}
-            onChange={(event) => setModel(event.target.value)}
+            name="model-catalog"
+            value={options.includes(model) ? model : ''}
+            onChange={(event) => {
+              setEmptyChannel(channel)
+              setModel(event.target.value)
+              setStatus('')
+            }}
           >
             <option value="">{t('modelChoose')}</option>
-            {models.map((id) => (
+            {options.map((id) => (
               <option key={id} value={id}>
-                {id}
+                {channel ? id.slice(channel.length + 1) : id}
               </option>
             ))}
           </select>
@@ -435,7 +606,7 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
         <Button
           variant="primary"
           size="m"
-          disabled={!validBase || !model.trim() || !apiKey || loading}
+          disabled={!validBase || !model.trim() || !apiKey || loading || missing}
           onClick={() => {
             if (!validBase || !model.trim() || !apiKey) {
               return
@@ -449,6 +620,8 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
               models,
               model: model.trim(),
               ...(provider === 'custom-anthropic' ? { anthropicAuth } : {}),
+              ...(provider === 'custom' && profile?.base === validBase && profile?.reasoning
+                ? { reasoning: profile.reasoning } : {}),
             })
             setSelectedModel({ provider, model: model.trim() })
             setKey('')

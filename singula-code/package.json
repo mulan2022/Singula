@@ -1,0 +1,7 @@
+{
+  "name": "singula-code",
+  "private": true,
+  "version": "0.1.8",
+  "type": "module",
+  "scripts": { "build": "node build-web.mjs", "android": "pwsh -File build.ps1" }
+}

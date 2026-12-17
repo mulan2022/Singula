@@ -6,8 +6,5 @@ declare const classes: {
   readonly loadingView: string
   readonly loadingState: string
   readonly chatPanel: string
-  readonly codePanel: string
-  readonly chatHidden: string
-  readonly codeHidden: string
 }
 export = classes

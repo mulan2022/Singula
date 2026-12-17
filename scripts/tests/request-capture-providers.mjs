@@ -167,7 +167,7 @@ try {
   const installProviderFixture = () => {
     const testCase = localStorage.getItem('test-provider') || 'kimi'
     const provider = ({
-      'custom-legacy': 'custom', 'claude-tool-toggles': 'claude',
+      'custom-legacy': 'custom', 'custom-summary': 'custom', 'claude-tool-toggles': 'claude',
       'claude-relay-image': 'custom-anthropic', 'claude-relay-diary': 'custom-anthropic',
     })[testCase] || testCase
     const model = {
@@ -199,6 +199,7 @@ try {
     localStorage.setItem('chat-demo:folder:default:chat-demo:provider-profiles', JSON.stringify({
       [provider]: {
         apiKey: 'mock-key', models: [model],
+        ...(testCase.startsWith('custom-') ? { reasoning: { showSummary: true, effort: 'high' } } : {}),
         ...(['custom', 'custom-anthropic'].includes(provider) ? { base: 'https://example.test/v1' } : {}),
       },
     }))
@@ -256,8 +257,20 @@ try {
           headers: { 'content-type': 'text/event-stream' },
         })
       }
-      if (testCase === 'custom-legacy' && body.stream_options) {
-        return Response.json({ error: { message: 'Unknown field stream_options' } }, { status: 400 })
+      if (testCase === 'custom-legacy') {
+        const field = ['stream_options', 'include_reasoning', 'reasoning_effort'].find(key => key in body)
+        if (field) return Response.json({ error: { message: 'Unknown field ' + field } }, { status: 400 })
+      }
+      if (testCase === 'custom-summary' && window.mockBodies.length === 1) {
+        const frames = [
+          { delta: { reasoning_content: '工具前摘要' } },
+          { delta: { tool_calls: [{
+            id: 'summary-tool', index: 0, type: 'function', function: { name: 'chat_files_list', arguments: '{}' },
+          }] }, finish_reason: 'tool_calls' },
+        ]
+        return new Response(frames.map(choice => 'data: ' + JSON.stringify({ choices: [choice] }) + '\n\n').join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
       }
       if (window.rejectClaudeToolBeta && new Headers(options.headers).has('anthropic-beta')) {
         window.rejectClaudeToolBeta = false
@@ -319,6 +332,8 @@ try {
       await hasText('当前上下文 1,030 Token')
       await hasText('输入 1,000（缓存命中 350） · 输出 30')
       const [body] = await evaluate('window.mockBodies')
+      assert.equal(body.include_reasoning, undefined, provider)
+      assert.equal(body.reasoning_effort, undefined, provider)
       if (['kimi', 'glm', 'qwen', 'gemini', 'hunyuan', 'custom'].includes(provider)) {
         assert.equal(body.stream_options.include_usage, true, provider)
       } else {
@@ -399,10 +414,33 @@ try {
     await click('发送')
     await hasText('用量测试 custom-legacy')
     await hasText('会话累计 — Token')
-    const [first, retry] = await evaluate('window.mockBodies')
+    const [first, retry, withoutSummary, compatible] = await evaluate('window.mockBodies')
     assert.equal(first.stream_options.include_usage, true)
     assert.equal(retry.stream_options, undefined)
-    console.log('PASS custom legacy gateway without stream_options')
+    assert.equal(retry.include_reasoning, true)
+    assert.equal(withoutSummary.include_reasoning, undefined)
+    assert.equal(withoutSummary.reasoning_effort, 'high')
+    assert.equal(compatible.reasoning_effort, undefined)
+    assert.deepEqual(compatible.messages, first.messages)
+    assert.deepEqual(compatible.tools, first.tools)
+    console.log('PASS custom legacy gateway without stream_options or reasoning fields')
+
+    await evaluate('localStorage.setItem("test-provider", "custom-summary")')
+    await send('Page.reload')
+    await type('推理摘要与工具回放')
+    await click('发送')
+    await hasText('用量测试 custom-summary')
+    await hasText('工具前摘要')
+    const [beforeTool, afterTool] = await evaluate('window.mockBodies')
+    for (const turn of [beforeTool, afterTool]) {
+      assert.equal(turn.include_reasoning, true)
+      assert.equal(turn.reasoning_effort, 'high')
+    }
+    assert.deepEqual(afterTool.tools, beforeTool.tools)
+    assert.deepEqual(afterTool.messages.slice(0, beforeTool.messages.length), beforeTool.messages)
+    assert.equal(afterTool.messages.at(-2).reasoning_content, '工具前摘要')
+    assert.equal(afterTool.messages.at(-1).tool_call_id, 'summary-tool')
+    console.log('PASS custom reasoning settings persist through tool execution and preserve the prefix')
 
     const scoped = 'chat-demo:folder:default:chat-demo:'
     await evaluate(`localStorage.setItem('test-provider', 'claude-tool-toggles');

@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="348" viewBox="0 0 1120 348" fill="none">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Crisp Light Card Surface -->
+  <rect x="1" y="1" width="1118" height="346" rx="22" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+
+  <!-- LEFT COLUMN: Headline + Harness & Capability Badge Wall -->
+  <text x="42" y="72" class="sans" font-size="31" font-weight="800" fill="#09090b">一部手机，统御电脑端</text>
+  <text x="42" y="112" class="sans" font-size="31" font-weight="800" fill="#09090b">五大编程 Harness</text>
+  <text x="42" y="142" class="sans" font-size="14" font-weight="500" fill="#52525b">Singula Code v0.1.8 · 由 Singula Gateway 加密中枢驱动</text>
+
+  <!-- 5x2 Crisp Icon Tile Grid -->
+  <g transform="translate(42, 166)">
+    <!-- Codex -->
+    <rect x="0" y="0" width="66" height="58" rx="12" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.4"/>
+    <g transform="translate(21, 9)" stroke="#09090b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M12 2.5a3.4 3.4 0 0 1 3 1.8l3.2 1.9a3.4 3.4 0 0 1 0 5.8L15 13.9a3.4 3.4 0 0 1-6 0l-3.2-1.9a3.4 3.4 0 0 1 0-5.8L9 4.3a3.4 3.4 0 0 1 3-1.8Z"/>
+      <path d="M12 6v3.2l2.8 1.6M12 9.2l-2.8 1.6"/>
+    </g>
+    <text x="33" y="48" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#18181b">Codex</text>
+
+    <!-- Claude -->
+    <rect x="76" y="0" width="66" height="58" rx="12" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.4"/>
+    <g transform="translate(97, 9)" stroke="#09090b" stroke-width="1.75" stroke-linecap="round">
+      <path d="M12 3v14M5 10h14M7 5l10 10M17 5 7 15"/>
+    </g>
+    <text x="109" y="48" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#18181b">Claude</text>
+
+    <!-- Antigravity -->
+    <rect x="152" y="0" width="66" height="58" rx="12" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.4"/>
+    <path d="M177.5 28c1.9-3.1 4-13 6.8-13s4.9 9.9 6.8 13c-2.4-1-4.4-3.4-6.8-3.4s-4.4 2.4-6.8 3.4Z" fill="#09090b"/>
+    <text x="185" y="48" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#18181b">AGY</text>
+
+    <!-- Kimi -->
+    <rect x="228" y="0" width="66" height="58" rx="12" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.4"/>
+    <rect x="249" y="10" width="24" height="22" rx="5" fill="#09090b"/>
+    <path d="M256 15v12M256 21l5.5-5.5M258.5 18.6l4 8.4" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="266.5" cy="15.5" r="1.7" fill="#38bdf8"/>
+    <text x="261" y="48" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#18181b">Kimi</text>
+
+    <!-- DSH -->
+    <rect x="304" y="0" width="66" height="58" rx="12" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.4"/>
+    <path d="M326 16.5l4.5 4.2-4.5 4.2M333 25h7.5" stroke="#09090b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="341" cy="16.5" r="2" fill="#2563eb"/>
+    <text x="337" y="48" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#18181b">DSH</text>
+
+    <!-- Row 2: Core Protocol & Integrations -->
+    <rect x="0" y="70" width="118" height="44" rx="10" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="59" y="96" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#18181b">Noise 加密</text>
+
+    <rect x="126" y="70" width="118" height="44" rx="10" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="185" y="96" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#18181b">ai-memory</text>
+
+    <rect x="252" y="70" width="118" height="44" rx="10" fill="#f4f4f5" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="311" y="96" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#18181b">CLIProxyAPI</text>
+  </g>
+
+  <!-- RIGHT COLUMN: High-Contrast Graphic Bento Frame -->
+  <rect x="444" y="24" width="648" height="300" rx="20" fill="#ffffff" stroke="#18181b" stroke-width="2"/>
+
+  <!-- Tile 1: Left Tall Black Hero -->
+  <rect x="456" y="36" width="176" height="276" rx="14" fill="#09090b"/>
+  <text x="544" y="106" text-anchor="middle" class="sans" font-size="21" font-weight="700" fill="#ffffff">五大引擎</text>
+  <text x="544" y="164" text-anchor="middle" class="sans" font-size="44" font-weight="900" fill="#c8ff00">一端通控</text>
+  <text x="544" y="198" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#a1a1aa">独立包名 · 与 Chat 双开</text>
+  <rect x="478" y="244" width="132" height="42" rx="10" fill="#c8ff00"/>
+  <text x="544" y="271" text-anchor="middle" class="sans" font-size="16" font-weight="800" fill="#09090b">Singula Code</text>
+
+  <!-- Tile 2: Top Middle Acid-Lime Card -->
+  <rect x="642" y="36" width="276" height="110" rx="14" fill="#c8ff00"/>
+  <text x="660" y="70" class="sans" font-size="17" font-weight="800" fill="#09090b">同会话中途切换编程助手</text>
+  <text x="660" y="96" class="sans" font-size="13.5" font-weight="600" fill="#18181b">电脑历史 5 秒实时追踪 + 32K 接续</text>
+  <text x="660" y="120" class="sans" font-size="13.5" font-weight="600" fill="#18181b">内置 ai-memory 跨项目知识检索</text>
+
+  <!-- Tile 3: Top Right Ice-Blue Route Card -->
+  <rect x="928" y="36" width="152" height="110" rx="14" fill="#cbeeff"/>
+  <text x="1004" y="72" text-anchor="middle" class="sans" font-size="15.5" font-weight="800" fill="#09090b">局域网 · P2P</text>
+  <text x="1004" y="96" text-anchor="middle" class="sans" font-size="15.5" font-weight="800" fill="#09090b">加密中转</text>
+  <text x="1004" y="124" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#334155">线路随时一键切换</text>
+
+  <!-- Tile 4: Middle Cool-Gray Gateway Card -->
+  <rect x="642" y="156" width="276" height="90" rx="14" fill="#e4e4e7"/>
+  <rect x="662" y="180" width="42" height="42" rx="10" fill="#09090b"/>
+  <path d="M674 201h18M683 192l9 9-9 9" stroke="#c8ff00" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="716" y="197" class="sans" font-size="21" font-weight="900" fill="#09090b">Singula Gateway</text>
+  <text x="716" y="219" class="sans" font-size="12.5" font-weight="600" fill="#3f3f46">一台中枢同时驱动 Code 与 Chat API</text>
+
+  <!-- Tile 5: Middle Right Black Stat Card -->
+  <rect x="928" y="156" width="152" height="90" rx="14" fill="#09090b"/>
+  <text x="1004" y="186" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#d4d4d8">增量模型隧道</text>
+  <text x="1004" y="224" text-anchor="middle" class="mono" font-size="28" font-weight="900" fill="#c8ff00">SHA-256</text>
+
+  <!-- Tile 6: Bottom Warm-Sand Strip -->
+  <rect x="642" y="256" width="438" height="56" rx="14" fill="#ffebc2"/>
+  <text x="861" y="290" text-anchor="middle" class="sans" font-size="14.5" font-weight="700" fill="#18181b">工具调用时间线 · 红绿 Git Diff · 按需原图缩放与全屏 HTML / PDF</text>
+</svg>

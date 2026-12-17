@@ -246,6 +246,60 @@
   background: var(--glass-fill);
 }
 
+.methods, .syncBox {
+  display: grid;
+  gap: 8px;
+}
+
+.method {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  cursor: pointer;
+}
+
+.method input {
+  margin: 2px 0;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--dsw-alias-brand-primary);
+}
+
+.method strong, .syncBox strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.methodSelected {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-specific-selector);
+}
+
+.method strong {
+  margin-bottom: 4px;
+}
+
+.syncBox {
+  padding: 12px;
+  background: var(--dsw-specific-selector);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.syncBox progress {
+  width: 100%;
+  height: 9px;
+  accent-color: var(--dsw-alias-brand-primary);
+}
+
 .editorArea {
   display: block;
   box-sizing: border-box;

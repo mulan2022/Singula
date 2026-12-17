@@ -4,12 +4,12 @@ import { DirectLink } from '../src/direct-link.js';
 import { createHostLink } from '../src/direct-host.js';
 
 // An explicit scheduler lets the control and data paths race in either order.
-function pair(t) {
+function pair(t, mode = 'lan') {
   const left = { incoming: [], relay: [], direct: [], states: [] };
   const right = { incoming: [], relay: [], direct: [], states: [] };
   for (const side of [left, right]) {
     side.link = new DirectLink({
-      mode: 'lan', initiator: side === left,
+      mode, initiator: side === left,
       changed: state => side.states.push(state),
       deliver: message => side.incoming.push(message),
       relay: message => side.relay.push(message),
@@ -93,6 +93,31 @@ test('a silent direct connection falls back within the ACK deadline', t => {
   assert.equal(left.states.at(-1), 'relay');
 });
 
+test('a burst of small events does not force relay and unstable links back off', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { left, right, flush, connect } = pair(t);
+  connect();
+  for (let i = 0; i < 400; i++) assert.equal(left.link.send(String(i)), true);
+  for (const packet of left.direct.splice(0)) right.callbacks.packet(packet);
+  left.callbacks.packet(right.direct.at(-1));
+  assert.equal(right.incoming.length, 400);
+  assert.equal(left.states.at(-1), 'lan');
+  left.callbacks.fail();
+  flush();
+  t.mock.timers.tick(30001);
+  flush();
+  left.callbacks.open();
+  right.callbacks.open();
+  flush();
+  assert.equal(left.states.at(-1), 'lan');
+  left.callbacks.fail();
+  flush();
+  t.mock.timers.tick(30001);
+  assert.equal(left.states.at(-1), 'relay');
+  t.mock.timers.tick(30001);
+  assert.equal(left.states.at(-1), 'trying-lan');
+});
+
 test('an unavailable native adapter cannot disable relay delivery', t => {
   const states = [];
   const link = new DirectLink({ initiator: true, mode: 'lan', relay() {}, deliver() {},
@@ -101,6 +126,32 @@ test('an unavailable native adapter cannot disable relay delivery', t => {
   link.start();
   assert.equal(states.at(-1), 'relay');
   assert.equal(link.send('hello'), false);
+});
+
+test('fixed LAN never replays outstanding traffic through relay or starts WAN', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { left, right, connect, flush } = pair(t, 'fixed');
+  connect();
+  left.link.send('private prompt');
+  right.link.send('private output');
+  left.callbacks.fail();
+  assert.deepEqual(left.relay.map(frame => JSON.parse(frame).kind), ['stop']);
+  right.link.receive(left.relay.shift());
+  assert.deepEqual(right.relay.map(frame => JSON.parse(frame).kind), ['stop']);
+  flush();
+  assert.equal(left.states.at(-1), 'waiting-lan');
+  assert.equal(right.states.at(-1), 'waiting-lan');
+  t.mock.timers.tick(1501);
+  flush();
+  assert.equal(left.states.at(-1), 'trying-lan');
+  assert.equal(left.callbacks.wan, false);
+  left.callbacks.fail();
+  flush();
+  t.mock.timers.tick(3100);
+  flush();
+  assert.equal(left.callbacks.wan, false);
+  assert.deepEqual(right.incoming, []);
+  assert.deepEqual(left.incoming, []);
 });
 
 test('LAN-only host rejects requests for external ICE', t => {

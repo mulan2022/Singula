@@ -37,19 +37,23 @@ import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
 import { Cosmos } from './Cosmos.js'
 import { setSurface } from './theme.js'
-import { CodeView } from '../components/code/CodeView.js'
-import { setAppSection, useAppSection } from '../services/code/appSection.js'
+import { gatewayModelBase } from '../services/api/providers.js'
+import { restoreModelGateway } from '../services/api/modelGateway.js'
 import styles from './App.module.css'
 
 export const App = () => {
   const t = useTranslate()
   const [floating, setFloating] = useState(() => window.AndroidFloatingChat?.active() ?? false)
-  const activeTab = useAppSection((state) => state.active)
   const isMobile = useIsMobile()
   const locale = useSettings((state) => state.locale)
   // 移动端侧边栏以独立抽屉管理开合状态
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
   const ready = useChatStore((state) => state.ready)
+  const useGateway = useSettings((state) => state.selectedModel.provider === 'custom' &&
+    state.providerProfiles.custom?.base === gatewayModelBase)
+  useEffect(() => {
+    if (ready && useGateway) { restoreModelGateway() }
+  }, [ready, useGateway])
   const initError = useChatStore((state) => state.initError)
   const [storage, setStorage] = useState({ ...historyState })
   const [confirmRestore, setConfirmRestore] = useState(false)
@@ -88,9 +92,8 @@ export const App = () => {
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
   const activeId = useChatStore((state) => state.activeId)
-  const codeActive = !floating && activeTab === 'code'
   // 流光与玻璃只留给新对话页，对话中保持简洁实色
-  const welcome = !floating && activeTab === 'chat' && ready && activeId === null
+  const welcome = !floating && ready && activeId === null
 
   usePreventPageScroll(isMobile)
 
@@ -106,7 +109,6 @@ export const App = () => {
       if (status === 'open' || status === 'closed') {
         setFloating(status === 'open')
         if (status === 'open') {
-          setAppSection('chat')
           closeSettings()
           closeMobileSider()
           closeSearchPanel()
@@ -137,7 +139,6 @@ export const App = () => {
       const [folderId, sessionId] = JSON.parse(target) as [string, string]
       await initChat()
       if (useChatStore.getState().activeFolderId !== folderId && !(await switchFolder(folderId))) { return }
-      setAppSection('chat')
       closeSettings()
       closeMobileSider()
       closeSearchPanel()
@@ -187,7 +188,7 @@ export const App = () => {
     <>
       {welcome ? <Cosmos /> : null}
       <div ref={frameRef} className={styles.frame}>
-        {floating ? null : isMobile ? <MobileSider /> : siderCollapsed && !codeActive ? null : <Sider />}
+        {floating ? null : isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main className={styles.main}>
           {ready && (storage.stage === 'backupFailed' || storage.stage === 'failed' || storage.stage === 'protected') ? (
             <div className={styles.saveError} role="alert">
@@ -198,7 +199,7 @@ export const App = () => {
               ) : null}
             </div>
           ) : null}
-          {historyWarning && !codeActive && !floating ? (
+          {historyWarning && !floating ? (
             <div className={styles.saveError} role="alert" data-testid="history-warning">
               <span>{t(historyWarning)}</span>
             </div>
@@ -217,8 +218,7 @@ export const App = () => {
             </div>
           ) : null}
           <div className={styles.content}>
-            <div id="chat-panel" role="tabpanel" aria-labelledby="chat-tab" aria-hidden={codeActive}
-              className={codeActive ? styles.chatHidden : styles.chatPanel}>
+            <div id="chat-panel" className={styles.chatPanel}>
               {!floating && siderCollapsed ? <CollapsedSider /> : null}
               {!ready || (activeId !== null && !session) ? (
                 <div className={styles.loadingView}>
@@ -279,10 +279,6 @@ export const App = () => {
               ) : (
                 <Welcome compact={floating} />
               )}
-            </div>
-            <div id="code-panel" role="tabpanel" aria-labelledby="code-tab" aria-hidden={!codeActive}
-              className={codeActive ? styles.codePanel : styles.codeHidden}>
-              <CodeView active={codeActive} />
             </div>
           </div>
         </main>

@@ -19,6 +19,10 @@ declare const styles: {
   readonly "model": string;
   readonly "toggle": string;
   readonly "selected": string;
+  readonly "gateway": string;
+  readonly "effort": string;
+  readonly "reasoningMenu": string;
+  readonly "summarySwitch": string;
   readonly "right": string;
   readonly "sendButton": string;
   readonly "disabled": string;

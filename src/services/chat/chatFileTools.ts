@@ -6,6 +6,7 @@ import {
   DOCX_MIME, getFileExt, isLocalTextMime, PYTHON_MIME, XLSX_MIME, type LocalTextMime,
 } from '../attachments.js'
 import { loadFile, loadSession, loadSessionsWithFiles } from './db.js'
+import { semanticSearch } from './semanticRecall.js'
 import { pdfPageText, renderPdfPage, withPdf } from './pdfAttachments.js'
 import { readTextAttachment } from './textAttachments.js'
 import type { FileAttachment, Message } from './types.js'
@@ -364,10 +365,20 @@ export const createChatFileToolRunner = ({
           current_session: entry.currentSession,
           created_at: new Date(entry.createdAt).toISOString(),
         }))
+        const matches = query && scope === 'folder' && kind !== 'file'
+          ? await semanticSearch(folderId, query, { signal }) : undefined
+        signal.throwIfAborted()
+        const exact = new Set(filtered.map(entry => entry.file.id))
+        const extra = (matches ?? []).filter(hit => hit.file_id && !exact.has(hit.file_id)).map(hit => ({
+          file_id: hit.file_id, name: hit.name, kind: 'image', source: hit.role, match: 'visual candidate',
+          session_id: hit.session_id, session_title: hit.title, current_session: hit.session_id === sessionId,
+          created_at: new Date(hit.created_at).toISOString(),
+        }))
+        const files = [...slice, ...extra].slice(0, limit)
         return reply(JSON.stringify({
-          total_matching: filtered.length,
-          returned: slice.length,
-          files: slice,
+          total_matching: filtered.length + extra.length,
+          returned: files.length,
+          files,
         }))
       } catch {
         signal.throwIfAborted()

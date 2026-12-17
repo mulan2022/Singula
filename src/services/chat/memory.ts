@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { buildRecentRecall, findRccPatch, loadRecallSessions, tokenize } from './recall.js'
+import { semanticSearch } from './semanticRecall.js'
 import { publicMemoryPayload, splitMemorySources, withoutMemorySources } from './memorySources.js'
 import { chatMemoryInstructions, hasChatRecallInstructions } from './memoryPrompts.js'
 import type { ChatMemoryFrame, RccSnapshot } from './types.js'
@@ -34,6 +35,9 @@ export type MemoryVault = {
 }
 export type ChatMemory = MemoryVault & {
   enabled: boolean
+  semanticPeer?: string
+  semanticLibrary?: string
+  recallMode?: 'bm25' | 'rag'
   autoDream: boolean
   pinned: string
   month: string
@@ -232,7 +236,7 @@ export const readMemory = (folderId = getActiveFolderId()) => loadMemory(folderI
 export const useChatMemory = create<ChatMemory>(() => readMemory())
 
 export const activateChatMemory = (folderId: string) => {
-  useChatMemory.setState(readMemory(folderId))
+  useChatMemory.setState(readMemory(folderId), true)
 }
 
 export const saveChatMemory = (update: Partial<ChatMemory>, folderId = getActiveFolderId()) => {
@@ -245,7 +249,7 @@ export const saveChatMemory = (update: Partial<ChatMemory>, folderId = getActive
 
 export const syncChatMemory = (event: StorageEvent) => {
   if (event.key === scopedStorageKey(getActiveFolderId(), STORAGE_KEY) || event.key === null) {
-    useChatMemory.setState(readMemory())
+    useChatMemory.setState(readMemory(), true)
   }
 }
 
@@ -260,7 +264,7 @@ export const captureRcc = async (folderId: string, sessionId: string): Promise<R
 
 export const buildChatMemoryFrame = async (
   folderId: string, sessionId: string, snapshot: RccSnapshot | null | undefined,
-  previousFrames: ChatMemoryFrame[], question: string
+  previousFrames: ChatMemoryFrame[], question: string, signal?: AbortSignal
 ): Promise<ChatMemoryFrame | undefined> => {
   const { enabled, pinned, sections, observations, entities, lastDream } = readMemory(folderId)
   if (!enabled) {
@@ -275,7 +279,9 @@ export const buildChatMemoryFrame = async (
     : undefined
   const coveredIds = new Set(snapshot?.recent.map(({ id }) => id))
   const seenQuotes = new Set(previousFrames.flatMap(({ relatedQuote }) => relatedQuote ? [relatedQuote] : []))
-  const relatedQuote = snapshot && coveredIds.size && question.trim()
+  const hits = signal ? await semanticSearch(folderId, question, { exclude: sessionId, signal, auto: true }) : undefined
+  if (signal?.aborted || !readMemory(folderId).enabled) { return }
+  const relatedQuote = hits === undefined && snapshot && coveredIds.size && question.trim()
     ? findRccPatch(
         await loadRecallSessions(folderId, sessionId, coveredIds.size, coveredIds).catch(() => []),
         snapshot, question, seenQuotes
@@ -295,7 +301,7 @@ export const buildChatMemoryFrame = async (
   const relevantEntities = entities.filter((entity) =>
     [entity.name, ...entity.aliases].some((name) => name.length >= 2 && query.includes(name.toLowerCase()))
   ).slice(0, 4)
-  if (!needsGuide && !needsRecallGuide && !vaultChanged && !relevantEntities.length) {
+  if (!needsGuide && !needsRecallGuide && !vaultChanged && !relevantEntities.length && !hits?.length) {
     return
   }
   return {
@@ -304,6 +310,13 @@ export const buildChatMemoryFrame = async (
     payload: JSON.stringify({
       vault: vaultChanged ? withoutMemorySources(currentVault) : undefined,
       recent, relatedQuote,
+      ...(hits?.length ? {
+        retrieved: hits.map(({ role, title, text, created_at, file_id, name }) =>
+          ({ role, title, text, created_at, file_id, name })),
+        ...(hits.some(hit => hit.file_id) ? {
+          imageReferences: 'Candidate matches only. Use chat_file_read with file_id to inspect an image before describing it. Use mem_search for additional visual matches.',
+        } : {}),
+      } : {}),
       entities: relevantEntities.length ? withoutMemorySources(relevantEntities) : undefined,
     }),
     ...(recent ? { hasRcc: true } : {}),

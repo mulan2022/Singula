@@ -382,6 +382,11 @@ export class AntigravityHistory {
     return sessions;
   }
 
+  async watch(id) {
+    const entries = await readNativeAntigravityTranscript(id, { env: this.#env, homeDir: this.#homeDir });
+    if (entries !== null) return { entries };
+  }
+
   async readThread(nativeSessionId) {
     const nativeEntries = await readNativeAntigravityTranscript(nativeSessionId, {
       env: this.#env,

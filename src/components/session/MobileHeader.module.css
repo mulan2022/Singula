@@ -8,15 +8,14 @@
 }
 
 .title {
-  display: flex;
   flex: 1;
-  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 550;
+  color: var(--dsw-alias-label-primary);
   min-width: 0;
   margin: 0 8px;
-}
-
-.sectionToggle {
-  width: min(180px, 100%);
 }
 
 .floating {

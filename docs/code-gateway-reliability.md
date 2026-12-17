@@ -1,6 +1,28 @@
 # Code 会话恢复与文件传输
 
-2026-12-15 · Android 0.2.4 与同一工作区的 Gateway
+## 0.2.5 多会话切换
+
+2026-12-16。Code 以当前 Gateway 连接中的会话 ID 隔离输入文字、待发附件、上传进度和发送确认。同一目录、同一编程代理下开的两条会话也各有自己的草稿。
+
+- 发送后可以切换会话。先前的附件会继续传到原工作目录，提示词只发给原会话。侧栏标注上传中、草稿和需要检查的会话。点击取消会保留文字和附件，已经写入电脑的文件不会被删除。
+- 只切换会话会保留草稿。关闭会话会取消尚未完成的上传并释放该会话的草稿。草稿和附件保存在内存中，应用进程退出后不会保留。共用同一工作目录的代理仍然可以访问该目录中的文件。
+- 新版 Gateway 在创建会话、历史同步和旧式文件写入的响应中返回请求 ID。客户端同时检查会话 ID。旧 Gateway 按顺序返回创建结果，对无法判断归属的上传错误会停止相关上传，保留附件供检查。
+- 在项目根目录的 PowerShell 执行以下命令。浏览器测试运行本地 Gateway 和模拟编程代理，不向真实模型发送文件。
+
+```powershell
+pnpm build
+$env:SINGULA_TEST_SWITCH='1'
+$env:SINGULA_TEST_ROUTE='relay'
+node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+$env:SINGULA_TEST_LEGACY='1'
+node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+Remove-Item Env:SINGULA_TEST_LEGACY
+$env:SINGULA_TEST_ROUTE='lan'
+node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+Remove-Item Env:SINGULA_TEST_ROUTE,Env:SINGULA_TEST_SWITCH
+```
+
+测试用两组不同的文件内容和同名 `photo.png`，交换到达顺序后逐字节核对两个目录。覆盖旧协议模拟、取消和重试、延迟的文件选择和会话创建结果、未确认消息和关闭后台会话。
 
 ## 0.2.4 直连
 
@@ -58,7 +80,7 @@
 
 ## 回归方法
 
-项目根目录执行 `pnpm type`、`pnpm lint`、`pnpm build`，在 `gateway/` 执行 `node --test`。回到项目根目录执行 `node scripts/tests/gateway-apk-download-browser.mjs dist`。默认生成 30 MiB 加 13 字节的文件，可在 dist 后追加真实 APK 路径作为下载样本。
+项目根目录执行 `pnpm type`、`pnpm lint`、`pnpm build`，在 `gateway/` 执行 `node --test`。回到项目根目录执行 `node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist`。默认生成 30 MiB 加 13 字节的文件，可在 dist 后追加真实 APK 路径作为下载样本。
 
 浏览器测试用本机 Edge、加密中继、真实 Gateway、模拟的编程后端和 Android 文件接口。覆盖会话写锁、别名、上传确认丢失、下载中断续传、结束事件丢失和心跳无响应。真机验收仍需切换无线网和移动网络，检查任务只执行一次，双向传输后比对原始文件。
 

@@ -3,7 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { loadConfig } from './config.js';
+import { ensureCLIProxy, localGatewayOnline } from './cliproxy.js';
 import { Gateway } from './gateway.js';
+import { loadAiMemory } from './ai-memory.js';
 import { DEFAULT_RELAY_ENDPOINT, loadRelayIdentity, RelayHost } from './relay.js';
 
 function json(response, status, body) {
@@ -16,7 +18,9 @@ function json(response, status, body) {
 
 export async function startGatewayServer({ config, identity } = {}) {
   const resolvedConfig = config ?? await loadConfig();
-  const gateway = new Gateway({ token: resolvedConfig.token });
+  const gateway = new Gateway({ token: resolvedConfig.token,
+    aiMemory: loadAiMemory(path.resolve('.local', 'ai-memory.json')),
+    memoryDirectory: path.resolve('.local', 'continuity') });
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -87,11 +91,25 @@ export async function startGatewayServer({ config, identity } = {}) {
   return { config: resolvedConfig, gateway, port, relay, server, shutdown };
 }
 
+// Only user launchers manage local programs. Embedded/test servers stay isolated.
+export async function startLocalGateway({ config, identity } = {}) {
+  const resolved = config ?? await loadConfig();
+  let service;
+  try {
+    service = await startGatewayServer({ config: resolved, identity });
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE' || !await localGatewayOnline(resolved)) { throw error; }
+    console.log('Singula Gateway 已在运行，保留当前连接。');
+  }
+  await ensureCLIProxy();
+  return service;
+}
+
 const isEntrypoint = process.argv[1] !== undefined
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntrypoint) {
-  startGatewayServer().catch(() => {
+  startLocalGateway().catch(() => {
     console.error('Singula Gateway failed to start.');
     process.exitCode = 1;
   });

@@ -23,6 +23,10 @@ declare const styles: {
   readonly sectionPillActive: string
   readonly filledDot: string
   readonly card: string
+  readonly methods: string
+  readonly method: string
+  readonly methodSelected: string
+  readonly syncBox: string
   readonly editorArea: string
   readonly editorFooter: string
   readonly charMeta: string

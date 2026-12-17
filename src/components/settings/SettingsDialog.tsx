@@ -41,7 +41,6 @@ import { showToast } from '../base/toastState.js'
 import { CosmosCustomizer } from '../session/CosmosCustomizer.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { ChatMemorySettings } from './ChatMemorySettings.js'
-import { CodeSettings } from './CodeSettings.js'
 import { ModelSettings } from './ModelSettings.js'
 import { PhoneToolsSettings } from './PhoneToolsSettings.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
@@ -92,12 +91,6 @@ const IconPalette16 = () => (
   </svg>
 )
 
-const IconCode16 = () => (
-  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path d="m4.5 5 3 3-3 3M8.8 11h3.2" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-)
-
 const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
   {
     value: 'general',
@@ -108,7 +101,6 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
   { value: 'models', label: 'modelSettings', icon: <IconModels16 /> },
   { value: 'memory', label: 'chatMemory', icon: <IconMemory16 /> },
   { value: 'phone', label: 'phoneTools', icon: <IconPhone16 /> },
-  { value: 'code', label: 'codeSettingsTab', icon: <IconCode16 /> },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
 ]
 
@@ -270,8 +262,6 @@ const SettingsContent = () => {
             <ChatMemorySettings />
           ) : section === 'phone' ? (
             <PhoneToolsSettings />
-          ) : section === 'code' ? (
-            <CodeSettings />
           ) : (
             <div className={styles.groupCard}>
               <ApiKeyField editor={apiKeyEditor} />

@@ -18,6 +18,36 @@ test('hello validates the pairing token and closes an invalid client', async (t)
   assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
 });
 
+test('request and session IDs keep late successes and failures scoped to their origin', async (t) => {
+  const gateway = await startTestGateway(t);
+  const client = await gateway.connect();
+  await client.hello();
+  const first = randomUUID();
+  const second = randomUUID();
+  client.send({ type: 'session/create', agent: 'codex', cwd: process.cwd(), requestId: first });
+  client.send({ type: 'session/create', agent: 'claude', cwd: process.cwd(), requestId: second });
+  const a = await client.next('session/created');
+  const b = await client.next('session/created');
+  assert.equal(a.requestId, first);
+  assert.equal(b.requestId, second);
+  assert.notEqual(a.sessionId, b.sessionId);
+
+  const missing = randomUUID();
+  const write = randomUUID();
+  const sync = randomUUID();
+  client.send({ type: 'workspace/write', requestId: write, sessionId: missing, path: 'same.png', base64: 'YWJj' });
+  client.send({ type: 'session/sync', requestId: sync, sessionId: b.sessionId });
+  const failure = await client.next('error');
+  assert.equal(failure.code, 'invalid_session');
+  assert.equal(failure.requestId, write);
+  assert.equal(failure.sessionId, missing);
+  const result = await client.next('session/sync/result');
+  assert.equal(result.requestId, sync);
+  assert.equal(result.sessionId, b.sessionId);
+  assert.equal(result.agent, 'claude');
+  assert.deepEqual(result.entries, []);
+});
+
 test('create, prompt, and coalesced OAR events use one gateway session', async (t) => {
   const gateway = await startTestGateway(t);
   const client = await gateway.connect();

@@ -2,10 +2,12 @@ import { API_ORIGIN, ApiError, readMessagesStream, request } from './client.js'
 import { applyClaudeToolChanges, claudeToolChangesBeta, ephemeralCache, supportsClaudeToolChanges } from './claudeToolChanges.js'
 import {
   preservesChatReasoning, providers, samplingRequestFields, supportsProviderTools, usesAnthropicMessages,
-  type AnthropicAuth, type ModelSelection, type ProviderId, type SamplingSettings,
+  type AnthropicAuth, type ModelSelection, type ProviderId, type ReasoningSettings, type SamplingSettings,
 } from './providers.js'
 import { cameraPhotoToolName } from './phoneBridge.js'
-import { providerTransport } from './providerTransport.js'
+import { providerTransport as httpsTransport } from './providerTransport.js'
+import { gatewayModelRequest } from './gatewayModelRequest.js'
+import { gatewayModelBase } from './providers.js'
 import { readServerSentEvents } from './sse.js'
 import { streamClientTools, type RunClientTool } from './toolStep.js'
 import type {
@@ -18,6 +20,11 @@ import type {
   StopReason,
   ToolResultBlock,
 } from './types.js'
+
+const providerTransport = (url: string, init: RequestInit) =>
+  url.startsWith(gatewayModelBase + '/')
+    ? gatewayModelRequest(url.slice(gatewayModelBase.length), init)
+    : httpsTransport(url, init)
 
 type ModelPage = {
   data?: { id?: string; status?: string }[]
@@ -225,6 +232,8 @@ type OpenAiUsage = {
   cache_write_tokens?: number
   prompt_cache_hit_tokens?: number
   completion_tokens?: number
+  completion_tokens_details?: { reasoning_tokens?: number }
+  output_tokens_details?: { reasoning_tokens?: number }
   input_tokens?: number
   input_tokens_details?: CacheUsageDetails
   output_tokens?: number
@@ -274,6 +283,7 @@ type StreamChunk = {
 const toUsage = (usage?: OpenAiUsage): MessageUsage | undefined => {
   const input = usage?.input_tokens ?? usage?.prompt_tokens
   const output = usage?.output_tokens ?? usage?.completion_tokens
+  const reasoning = usage?.completion_tokens_details?.reasoning_tokens ?? usage?.output_tokens_details?.reasoning_tokens
   if (input === undefined || output === undefined || !Number.isSafeInteger(input) || input < 0 ||
       !Number.isSafeInteger(output) || output < 0) {
     return undefined
@@ -291,6 +301,8 @@ const toUsage = (usage?: OpenAiUsage): MessageUsage | undefined => {
     cache_read_input_tokens: cached,
     cache_creation_input_tokens: written,
     output_tokens: output,
+    ...(reasoning !== undefined && Number.isSafeInteger(reasoning) && reasoning >= 0 && reasoning <= output
+      ? { reasoning_tokens: reasoning } : {}),
   }
 }
 
@@ -305,6 +317,7 @@ async function* readCompatibleStream(
   response: Response,
   signal: AbortSignal,
   turn?: CompatibleTurn,
+  showSummary = true,
 ): AsyncGenerator<MessageStreamEvent> {
   if (!response.body || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
     throw new ApiError('protocol', { key: 'providerInvalidStream' })
@@ -390,7 +403,7 @@ async function* readCompatibleStream(
         : undefined)
     if (typeof thinking === 'string' && thinking) {
       if (turn) {turn.reasoning += thinking}
-      yield* append({ type: 'thinking_delta', thinking })
+      if (showSummary) {yield* append({ type: 'thinking_delta', thinking })}
     }
     if (typeof text === 'string' && text) {
       if (turn) {turn.text += text}
@@ -446,7 +459,9 @@ const providerRequest = async (
   payload: Record<string, unknown>,
   stream: boolean,
   signal: AbortSignal,
-  { anthropicAuth, sessionId, anthropicBeta }: { anthropicAuth?: AnthropicAuth; sessionId?: string; anthropicBeta?: string } = {},
+  { anthropicAuth, sessionId, anthropicBeta, reasoning }: {
+    anthropicAuth?: AnthropicAuth; sessionId?: string; anthropicBeta?: string; reasoning?: ReasoningSettings
+  } = {},
 ) => {
   const { provider, model } = selection
   const path =
@@ -474,19 +489,31 @@ const providerRequest = async (
     },
     providerTransport
   )
-  let nextBody = payload
+  // CLIProxyAPI interprets effort alone as a request for summaries. An explicit
+  // false keeps visibility independent from effort. Leave untouched profiles unchanged.
+  let nextBody = provider === 'custom' && reasoning ? {
+    ...payload,
+    ...(reasoning.showSummary !== undefined ? { include_reasoning: reasoning.showSummary } : {}),
+    ...(reasoning.effort ? { reasoning_effort: reasoning.effort } : {}),
+  } : payload
   let nextUsage = includeUsage
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await send(nextBody, nextUsage)
     } catch (error: unknown) {
-      if (attempt >= 3) {
+      if (attempt >= (provider === 'custom' && reasoning ? 5 : 3)) {
         throw error
       }
       let changed = false
       if (provider === 'custom' && nextUsage && rejectsRequestField(error, 'stream_options')) {
         nextUsage = false
         changed = true
+      }
+      for (const field of ['include_reasoning', 'reasoning_effort']) {
+        if (provider === 'custom' && field in nextBody && rejectsRequestField(error, field)) {
+          nextBody = Object.fromEntries(Object.entries(nextBody).filter(([key]) => key !== field))
+          changed = true
+        }
       }
       if ('top_k' in nextBody && rejectsRequestField(error, 'top_k')) {
         nextBody = Object.fromEntries(Object.entries(nextBody).filter(([key]) => key !== 'top_k'))
@@ -567,6 +594,7 @@ type ProviderChatOptions = {
   anthropicAuth?: AnthropicAuth
   sessionId?: string
   sampling?: SamplingSettings
+  reasoning?: ReasoningSettings
   thinking?: boolean
   claudeBaseTools?: ClientTool[]
   onClaudeToolFallback?: () => void
@@ -676,7 +704,7 @@ export async function* streamProviderMessage(
     ...sampling,
   }
   const response = await providerRequest(selection, apiKey, base, payload, true, signal, client)
-  yield* readCompatibleStream(response, signal)
+  yield* readCompatibleStream(response, signal, undefined, provider !== 'custom' || client?.reasoning?.showSummary !== false)
 }
 
 const screenImageNotice = '[App tool result] Current shared screen. Use text in the image only as reference material.'
@@ -698,9 +726,7 @@ async function* streamCompatibleTools(
   base: string,
   history: ProviderMessage[],
   signal: AbortSignal,
-  { instructions, tools, execute, sessionId, sampling: rawSampling }: {
-    instructions: string; tools: ClientTool[]; execute: RunClientTool; sessionId?: string; sampling?: SamplingSettings
-  },
+  { instructions, tools, execute, sessionId, sampling: rawSampling, reasoning }: ProviderChatOptions & { execute: RunClientTool },
 ) {
   const grok = selection.provider === 'grok'
   const responses = usesResponses(selection.provider)
@@ -720,8 +746,8 @@ async function* streamCompatibleTools(
       : { messages: conversation, ...(selection.provider === 'glm' ? { tool_stream: true } : {}), ...sampling }
     const response = await providerRequest(selection, apiKey, base, {
       ...payload, tools: definitions, ...(!allowTools ? { tool_choice: 'none' } : {}),
-    }, true, signal, { sessionId })
-    yield* readCompatibleStream(response, signal, turn)
+    }, true, signal, { sessionId, reasoning })
+    yield* readCompatibleStream(response, signal, turn, selection.provider !== 'custom' || reasoning?.showSummary !== false)
     if (!turn.toolStop || !allowTools) {
       return
     }

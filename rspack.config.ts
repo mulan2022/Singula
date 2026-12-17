@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +20,11 @@ const providerDevPaths: Record<string, string> = {
   'https://api.x.ai': '/_provider_dev/grok',
 }
 const root = path.dirname(fileURLToPath(import.meta.url))
+const codeRoot = process.env.SINGULA_EDITION === 'code'
+  ? (existsSync(path.resolve(root, 'singula-code/src/main.tsx'))
+    ? path.resolve(root, 'singula-code')
+    : path.resolve(root, '../singula-code'))
+  : ''
 const pdfjsRoot = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
 const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8')
@@ -43,9 +48,9 @@ export const createConfig = ({
   devServer,
 }: ConfigOptions = {}): Configuration => ({
   mode: dev ? 'development' : 'production',
-  entry: './src/main.tsx',
+  entry: codeRoot ? path.join(codeRoot, 'src/main.tsx') : './src/main.tsx',
   output: {
-    path: path.resolve(root, 'dist'),
+    path: path.resolve(codeRoot || root, 'dist'),
     // 运行时按当前脚本地址推导资源路径，file:// 下异步 chunk、字体都按相对位置加载
     publicPath: 'auto',
     filename: 'static/js/[name].[contenthash:8].js',
@@ -59,6 +64,10 @@ export const createConfig = ({
   // 开发模式预编译异步模块，保持首次加载代码高亮和公式时的页面状态
   lazyCompilation: false,
   resolve: {
+    ...(codeRoot ? {
+      modules: [path.join(root, 'node_modules'), 'node_modules'],
+      alias: { '../session/MobileHeader.js$': path.join(codeRoot, 'src/Header.tsx') },
+    } : {}),
     extensions: ['.tsx', '.ts', '.js'],
     // 将 .js 导入路径解析到同名 .ts、.tsx 或 .js 文件
     extensionAlias: { '.js': ['.ts', '.tsx', '.js'] },
@@ -95,9 +104,9 @@ export const createConfig = ({
   plugins: [
     // 经典 defer 脚本支持 file:// 页面的资源加载
     new rspack.HtmlRspackPlugin({
-      template: './src/index.html',
+      template: codeRoot ? path.join(codeRoot, 'src/index.html') : './src/index.html',
       scriptLoading: 'defer',
-      meta: { 'application-version': version },
+      meta: { 'application-version': codeRoot ? JSON.parse(readFileSync(path.join(codeRoot, 'package.json'), 'utf8')).version : version },
     }),
     new rspack.DefinePlugin({
       __API_ORIGIN__: JSON.stringify(apiOrigin),
@@ -107,7 +116,7 @@ export const createConfig = ({
       patterns: [
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
         // Android's local asset handler serves bundled dependencies under /static/.
-        ...[
+        ...(codeRoot ? [] : [
           ['legacy/build/pdf.min.mjs', 'pdf.js'],
           ['legacy/build/pdf.worker.min.mjs', 'worker.js'],
           ['LICENSE', 'LICENSE'],
@@ -116,7 +125,7 @@ export const createConfig = ({
             'openjpeg_nowasm_fallback.js', 'jbig2_nowasm_fallback.js',
             'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2',
           ].map((name) => [`wasm/${name}`, `wasm/${name}`]),
-        ].map(([from, to]) => ({ from: path.join(pdfjsRoot, from), to: `static/pdfjs/${to}` })),
+        ].map(([from, to]) => ({ from: path.join(pdfjsRoot, from), to: `static/pdfjs/${to}` }))),
       ],
     }),
   ],

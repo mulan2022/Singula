@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { activateChatMemory, buildChatMemoryFrame, captureRcc, readMemory, saveChatMemory } from './memory.js'
+import { activateChatMemory, buildChatMemoryFrame, captureRcc, readMemory, saveChatMemory, useChatMemory } from './memory.js'
+import { configureIndex, invalidateIndex, scheduleIndex, watchIndex } from './semanticRecall.js'
 import { executeMemoryTool, memoryTools } from './memoryTools.js'
 import { createChatFileToolRunner } from './chatFileTools.js'
 import { diarySearchTool, searchDiaries } from './diaryTools.js'
@@ -20,7 +21,7 @@ import { addUsage, totalTokens } from './tokenUsage.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import { createWebToolRunner, webTools as clientWebTools } from '../api/webSearch.js'
 import { streamClientTools } from '../api/toolStep.js'
-import { defaultModel, preservesChatReasoning, providers, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
+import { defaultModel, gatewayModelBase, preservesChatReasoning, providers, resolveReasoning, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { acceptsChatAttachment, cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
 import { activateSettingsFolder, getProviderKey, useSettings } from '../settings.js'
@@ -180,10 +181,19 @@ const enqueueLifecycle = <T>(run: () => Promise<T>): Promise<T> => {
   return task
 }
 
+watchIndex(useChatMemory.getState)
+useChatMemory.subscribe((next, prev) => {
+  if (next.enabled !== prev.enabled || next.semanticPeer !== prev.semanticPeer ||
+    next.recallMode !== prev.recallMode || next.semanticLibrary !== prev.semanticLibrary) {
+    configureIndex(next)
+  }
+})
+
 const activateFolder = (folderId: string, remember = true) => {
   setActiveFolderId(folderId, remember)
   activateSettingsFolder(folderId)
   activateChatMemory(folderId)
+  configureIndex(useChatMemory.getState())
   activatePhoneToolsFolder(folderId)
 }
 
@@ -269,6 +279,7 @@ const persist = (sessionId: string) => {
           pendingFiles.delete(sessionId)
         }
         if (getSession(sessionId) === session) {
+          if (!get().streaming[sessionId]) { scheduleIndex(sessionId) }
           unsavedSessions.delete(sessionId)
           set((state) => ({
             sessionSaveErrors: Object.fromEntries(
@@ -634,6 +645,7 @@ const removeFolderData = async (id: string): Promise<boolean> => {
   }
   try {
     await db.deleteFolder(id)
+    invalidateIndex(id, readMemory(id))
   } catch (error) {
     db.reportStorageError('delete chat folder')(error)
     return false
@@ -660,7 +672,10 @@ const commitImportedHistory = async (
   await db.clearStaging(folderId)
   try {
     await write()
-    return await db.commitStaging(folderId, mode)
+    const result = await db.commitStaging(folderId, mode)
+    if (mode === 'append') { scheduleIndex() }
+    else { invalidateIndex(folderId, useChatMemory.getState()) }
+    return result
   } catch (error) {
     await db.clearStaging(folderId).catch(db.reportStorageError('clear unfinished history import'))
     throw error
@@ -847,6 +862,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       await db.saveSession(cached, pendingFiles.get(id) ?? [])
     }
     await db.deleteSession(folderId, id)
+    invalidateIndex(folderId, useChatMemory.getState(), id)
     if (epoch !== historyEpoch) {
       return true
     }
@@ -928,6 +944,7 @@ const moveSessionData = async (id: string, targetFolderId: string): Promise<bool
     if (!movedId) {
       return false
     }
+    invalidateIndex(fromFolderId, useChatMemory.getState(), id)
     if (epoch !== historyEpoch) {
       return true
     }
@@ -1520,7 +1537,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     titleRequests.add(controller)
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
-  let reply: AssistantMessage = { ...initial, requestCapture: { runId: requestJournal.runId, state: 'recording' } }
+  const reasoning = resolveReasoning(apiBase, profile?.reasoning)
+  let reply: AssistantMessage = {
+    ...initial,
+    ...(selection.provider === 'custom' && apiBase === gatewayModelBase ? { thinking: reasoning?.showSummary } : {}),
+    requestCapture: { runId: requestJournal.runId, state: 'recording' },
+  }
   let requestUsage: MessageUsage | undefined
   let lastUsage = initial.usage
   let totalUsage = initial.totalUsage ?? initial.usage
@@ -1661,7 +1683,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               .flatMap(([, answer]) => answer.memoryFrame ? [answer.memoryFrame] : [])
             memoryFrame = await buildChatMemoryFrame(
               folderId, sessionId, getSession(sessionId)?.rccSnapshot, previousFrames,
-              wake?.task || prepared.question.content
+              wake?.task || prepared.question.content, wake ? undefined : controller.signal
             )
           }
           reply = { ...reply, memoryFrame, webSearchHint,
@@ -1904,6 +1926,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           : streamProviderMessage(selection, apiKey, apiBase, messages, controller.signal, {
             instructions, tools, execute, sessionId, anthropicAuth: profile?.anthropicAuth,
             sampling: settings.sampling,
+            reasoning,
             thinking: usesAnthropicMessages(selection.provider) ? !!initial.thinking : undefined,
             claudeBaseTools: claudeToolChanges ? claudeBaseTools : undefined,
             onClaudeToolFallback: () => { reply = { ...reply, claudeToolContext: undefined } },

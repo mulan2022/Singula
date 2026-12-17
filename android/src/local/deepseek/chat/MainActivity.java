@@ -2,10 +2,6 @@ package local.deepseek.chat;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
@@ -32,27 +28,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.LinkedHashSet;
 
-import org.json.JSONObject;
-
 public final class MainActivity extends Activity {
     private static final int PICK_FILE = 1;
     private static final int REQUEST_MICROPHONE = 2;
     private static final int SAVE_FILE = 3;
     private static final int OVERLAY_PERMISSION = 4;
     private static final int FLOATING_MICROPHONE = 5;
-    private static final String CODE_NOTIFY_CHANNEL = "code_tasks";
-    private static final int CODE_NOTIFY_ID = 1843;
 
     final LocalFiles localFiles = new LocalFiles();
     private ChatWebView chat;
     private boolean chatActivityVisible;
     private FrameLayout chatContent;
-    private CodeWebView codeView;
-    private DshSshController codeController;
-    private volatile String codeBackend = "dsh";
-    private final Object gatewayLock = new Object();
-    private GatewayWsClient gatewayClient;
-    private boolean codeVisible;
     private FloatingChatWindow floatingChat;
     private boolean openAfterPermission;
     private boolean requestFloatingMicrophoneOnResume;
@@ -81,9 +67,6 @@ public final class MainActivity extends Activity {
         }
         chatContent.getViewTreeObserver().addOnGlobalLayoutListener(
             () -> fitChatContent(chatContent.getRootWindowInsets()));
-        codeView = new CodeWebView(this);
-        codeView.view.setWebChromeClient(new AndroidDialogs());
-        codeController = new DshSshController(this, this::notifyCodeState);
         setContentView(chatContent);
         attachFullChat();
         openReply(getIntent());
@@ -107,186 +90,6 @@ public final class MainActivity extends Activity {
         chatContent.addView(chat.view, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         chatContent.requestApplyInsets();
-    }
-
-    void codeConnect(String config) {
-        String backend = "dsh";
-        try {
-            backend = new JSONObject(config).optString("backend", "dsh");
-        } catch (Exception ignored) {
-            // DshSshController reports malformed configuration through its normal state event.
-        }
-        codeBackend = backend;
-        closeGateway();
-        codeController.connect(config);
-    }
-
-    void codeDisconnect() {
-        codeController.disconnect();
-        closeGateway();
-        codeHide();
-    }
-
-    void codeTrustHostKey() {
-        codeController.trustHostKey();
-    }
-
-    void codeGatewayConnect(String config) {
-        final int port;
-        final String token;
-        try {
-            JSONObject options = new JSONObject(config);
-            port = options.optInt("port");
-            token = options.optString("token");
-        } catch (Exception invalid) {
-            notifyGatewayClose("Invalid gateway configuration");
-            return;
-        }
-        GatewayWsClient replacement = new GatewayWsClient(new GatewayWsClient.Listener() {
-            @Override public void onOpen() {}
-            @Override public void onMessage(String message) { dispatchGatewayEvent(message); }
-            @Override public void onClose(String message) { notifyGatewayClose(message); }
-            @Override public void onError(String message) { notifyGatewayClose(message); }
-        });
-        synchronized (gatewayLock) {
-            GatewayWsClient old = gatewayClient;
-            gatewayClient = replacement;
-            if (old != null) old.close();
-            replacement.connect(port, token);
-        }
-    }
-
-    void codeGatewayRelaySave(String pairing) {
-        codeController.saveRelayPairing(pairing);
-    }
-
-    String codeGatewayRelaySaved() {
-        return codeController.savedRelayPairing();
-    }
-
-    void codeGatewayCommand(String json) {
-        boolean sent;
-        synchronized (gatewayLock) {
-            sent = gatewayClient != null && gatewayClient.send(json);
-        }
-        if (sent) return;
-        try {
-            JSONObject event = new JSONObject();
-            event.put("type", "error");
-            event.put("code", "not_connected");
-            event.put("message", "Gateway is not connected");
-            dispatchGatewayEvent(event.toString());
-        } catch (Exception ignored) {
-            // Fixed JSON above should always be serializable.
-        }
-    }
-
-    private void closeGateway() {
-        GatewayWsClient old;
-        synchronized (gatewayLock) {
-            old = gatewayClient;
-            gatewayClient = null;
-        }
-        if (old != null) old.close();
-    }
-
-    private void notifyGatewayClose(String message) {
-        try {
-            JSONObject event = new JSONObject();
-            event.put("type", "gateway/close");
-            if (message != null && !message.isEmpty()) event.put("message", message);
-            dispatchGatewayEvent(event.toString());
-        } catch (Exception ignored) {
-            // A connection callback must not terminate the WebSocket worker.
-        }
-    }
-
-    private void dispatchGatewayEvent(String json) {
-        runOnUiThread(() -> {
-            String script = "window.dispatchEvent(new CustomEvent('android-gateway-event',{detail:"
-                + JSONObject.quote(json) + "}))";
-            chat.view.evaluateJavascript(script, null);
-        });
-    }
-
-    void codeShow(String bounds) {
-        runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            try {
-                JSONObject area = new JSONObject(bounds);
-                FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
-                    Math.max(1, area.optInt("width", 1)), Math.max(1, area.optInt("height", 1)));
-                layout.leftMargin = area.optInt("x");
-                layout.topMargin = area.optInt("y");
-                if (codeView.view.getParent() == null) chatContent.addView(codeView.view, layout);
-                else codeView.view.setLayoutParams(layout);
-                codeVisible = true;
-                codeView.view.setVisibility(WebView.VISIBLE);
-                codeView.view.bringToFront();
-            } catch (Exception ignored) {
-                // A stale layout event must not break the remote session.
-            }
-        });
-    }
-
-    void codeHide() {
-        runOnUiThread(() -> {
-            codeVisible = false;
-            if (codeView != null) codeView.view.setVisibility(WebView.GONE);
-        });
-    }
-
-    void codeNotifyDone(String title, String body) {
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager == null || !manager.areNotificationsEnabled()) return;
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-        String safeTitle = title == null || title.trim().isEmpty() ? "Singula Code" : title.trim();
-        String safeBody = body == null ? "" : body.trim();
-        if (safeTitle.length() > 120) safeTitle = safeTitle.substring(0, 120);
-        if (safeBody.length() > 400) safeBody = safeBody.substring(0, 400);
-        NotificationChannel channel = new NotificationChannel(
-                CODE_NOTIFY_CHANNEL, "Singula Code", NotificationManager.IMPORTANCE_HIGH);
-        channel.enableVibration(true);
-        manager.createNotificationChannel(channel);
-        Intent open = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pending = PendingIntent.getActivity(this, CODE_NOTIFY_ID, open,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification.Builder builder = new Notification.Builder(this, CODE_NOTIFY_CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(safeTitle)
-                .setContentText(safeBody)
-                .setStyle(new Notification.BigTextStyle().bigText(safeBody))
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setContentIntent(pending)
-                .setAutoCancel(true);
-        manager.notify(CODE_NOTIFY_ID, builder.build());
-    }
-
-    private void notifyCodeState(String json) {
-        runOnUiThread(() -> {
-            try {
-                JSONObject state = new JSONObject(json);
-                if (state.optString("status").equals("ready") && "dsh".equals(codeBackend)) {
-                    codeView.load(state.optString("url"));
-                }
-            } catch (Exception ignored) {
-                // The status event is still delivered to the Chat UI for diagnostics.
-            }
-            String script = "window.dispatchEvent(new CustomEvent('android-code-state',{detail:"
-                + JSONObject.quote(json) + "}))";
-            chat.view.evaluateJavascript(script, null);
-        });
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (codeVisible && codeView.goBack()) return;
-        super.onBackPressed();
     }
 
     private void fitChatContent(WindowInsets windowInsets) {
@@ -364,10 +167,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelComposerVoice();
-        codeHide();
-        codeController.disconnect();
-        closeGateway();
-        codeView.destroy();
         floatingChat.remove();
         chat.detach(this);
         super.onDestroy();
@@ -375,7 +174,6 @@ public final class MainActivity extends Activity {
 
     void openFloatingChat() {
         if (isFinishing() || isDestroyed()) return;
-        codeHide();
         if (Settings.canDrawOverlays(this)) {
             cancelComposerVoice();
             floatingChat.show();

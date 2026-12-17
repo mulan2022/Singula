@@ -1382,3 +1382,106 @@
   border-color: var(--dsw-alias-button-ghost-active-border);
   background: var(--dsw-alias-button-ghost-active-fill);
 }
+
+/* Keep the grid track inside the phone so long rows scroll locally. */
+[data-singula="code"] .workspaceList {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-singula="code"] .workspaceItemGroup {
+  min-width: 0;
+}
+
+[data-singula="code"] .workspaceHeader {
+  align-items: center;
+  gap: 6px;
+}
+
+[data-singula="code"] .workspaceLocation {
+  flex: 1 1 76px;
+}
+
+[data-singula="code"] .workspaceEntryName strong,
+[data-singula="code"] .workspacePreviewMeta strong,
+[data-singula="code"] .workspacePathCode,
+[data-singula="code"] .diffBranch {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: auto hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  overscroll-behavior-x: contain;
+}
+
+[data-singula="code"] .workspaceEntryName strong {
+  line-height: 26px;
+}
+
+[data-singula="code"] .workspacePreviewMeta {
+  flex: 1 1 150px;
+  max-width: 100%;
+}
+
+[data-singula="code"] .workspacePreviewActions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+[data-singula="code"] .workspaceText,
+[data-singula="code"] .diffViewer {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+}
+
+[data-singula="code"] .diffAdd {
+  color: var(--dsw-alias-label-primary);
+  background: rgba(34, 197, 94, 0.19);
+}
+
+.workspace[data-workspace-full],
+.workspacePreview[data-workspace-full] {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0 10px 8px;
+  border: 0;
+  border-radius: 0;
+  background: var(--dsw-alias-bg-base);
+  overscroll-behavior: contain;
+}
+
+.workspace[data-workspace-full] .workspaceHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 0;
+  margin-bottom: 0;
+  background: var(--dsw-alias-bg-base);
+}
+
+.workspacePreview[data-workspace-full] {
+  z-index: 110;
+  overflow: auto;
+}
+
+.workspacePreview[data-workspace-full] .workspacePreviewHeader {
+  padding: 10px 0;
+  margin: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspacePreview[data-workspace-full] .workspaceText,
+.workspacePreview[data-workspace-full] .diffViewer {
+  flex: 1 0 100px;
+  min-height: 0;
+  max-height: none;
+}

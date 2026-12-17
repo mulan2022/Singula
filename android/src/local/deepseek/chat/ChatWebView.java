@@ -27,8 +27,6 @@ import java.util.Map;
 public final class ChatWebView {
     private static final String ORIGIN = "https://localhost";
     private static final String VOICE_AUDIO = "/_voice_audio/";
-    private static final String HTML_PREVIEW = "/_preview/";
-    private static final int MAX_PREVIEW_HTML_BYTES = 4 * 1024 * 1024;
     private static final String CONTENT_SECURITY_POLICY =
         "script-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; "
         + "connect-src 'self' https://api.deepseek.com wss://relay.paseo.sh";
@@ -77,8 +75,29 @@ public final class ChatWebView {
         view.addJavascriptInterface(new ExportFiles(), "AndroidLocalFiles");
         view.addJavascriptInterface(new FloatingChat(), "AndroidFloatingChat");
         view.addJavascriptInterface(new ComposerVoice(), "AndroidVoiceRecording");
-        view.addJavascriptInterface(new CodeHostBridge(this), "AndroidCodeHost");
+        view.addJavascriptInterface(new ModelGatewayPairing(context), "AndroidModelGateway");
         view.loadUrl(ORIGIN + "/index.html");
+    }
+
+    // Keep the original encrypted slot so an upgrade never needs the pairing code again.
+    private static final class ModelGatewayPairing {
+        private final CodeSecrets secrets;
+        ModelGatewayPairing(Context context) { secrets = new CodeSecrets(context); }
+
+        @JavascriptInterface public String saved() {
+            try {
+                String value = secrets.get("relay.paseo.sh", 0, "singula", "pairing");
+                return value == null ? "" : value;
+            } catch (RuntimeException unavailable) { return ""; }
+        }
+
+        @JavascriptInterface public boolean save(String value) {
+            if (value == null || !value.startsWith("sgr1.") || value.length() > 4096) return false;
+            try {
+                secrets.put("relay.paseo.sh", 0, "singula", "pairing", value);
+                return true;
+            } catch (RuntimeException unavailable) { return false; }
+        }
     }
 
     static ChatWebView get(Context context) {
@@ -162,28 +181,10 @@ public final class ChatWebView {
 
     private String voiceAudioId;
     private byte[] voiceAudio;
-    private String previewHtmlId;
-    private byte[] previewHtml;
 
     synchronized void setVoiceAudio(String runId, byte[] wav) {
         voiceAudioId = runId;
         voiceAudio = wav;
-    }
-
-    synchronized String setHtmlPreview(String id, String html) {
-        if (id == null || html == null) return "";
-        String safeId = id.replaceAll("[^A-Za-z0-9._-]", "");
-        if (safeId.isEmpty() || safeId.length() > 64) return "";
-        byte[] bytes = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (bytes.length > MAX_PREVIEW_HTML_BYTES) return "";
-        previewHtmlId = safeId;
-        previewHtml = bytes;
-        return ORIGIN + HTML_PREVIEW + safeId;
-    }
-
-    private synchronized byte[] getHtmlPreview(String id) {
-        if (id == null || !id.equals(previewHtmlId)) return null;
-        return previewHtml;
     }
 
     synchronized void clearVoiceAudio(String runId) {
@@ -364,11 +365,6 @@ public final class ChatWebView {
                     byte[] wav = takeVoiceAudio(path.substring(VOICE_AUDIO.length()));
                     return wav == null ? missingAsset() : new WebResourceResponse("audio/wav", null, 200, "OK",
                         Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(wav));
-                }
-                if (path.startsWith(HTML_PREVIEW)) {
-                    byte[] htmlBytes = getHtmlPreview(path.substring(HTML_PREVIEW.length()));
-                    return htmlBytes == null ? missingAsset() : new WebResourceResponse("text/html", "UTF-8", 200, "OK",
-                        Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(htmlBytes));
                 }
             }
             if ("/".equals(path)) path = "/index.html";

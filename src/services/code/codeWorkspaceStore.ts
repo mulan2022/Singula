@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { CodeConnectionStatus } from './androidCode.js'
+import type { composerStatus } from './sessionComposers.js'
 import type { GatewayAgent, GatewaySessionSummary } from './gatewayClient.js'
 
 export const HARNESS_LABELS: Record<string, string> = {
@@ -48,6 +49,7 @@ export type CodeLiveSessionMeta = {
   cwd: string
   title: string
   running: boolean
+  composer?: ReturnType<typeof composerStatus>
 }
 
 export type CodeWorkspaceHandlers = {
@@ -56,7 +58,7 @@ export type CodeWorkspaceHandlers = {
   refreshSessions?: () => void
   startNewSession?: (cwd?: string) => void
   attachLiveSession?: (sessionId: string) => void
-  resumeHistorySession?: (session: GatewaySessionSummary) => void
+  resumeHistorySession?: (session: GatewaySessionSummary, agent?: string) => void
   closeLiveSession?: (sessionId: string) => void
   closeAllLiveSessions?: () => void
   setChatView?: (view: CodeChatView) => void

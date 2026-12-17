@@ -47,6 +47,16 @@
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.22);
 }
 
+[data-workspace-full] .viewer {
+  flex: 1;
+  min-height: 0;
+}
+
+[data-workspace-full] .stage {
+  flex: 1;
+  max-height: none;
+}
+
 .status {
   margin: 0;
   color: var(--dsw-alias-label-secondary);

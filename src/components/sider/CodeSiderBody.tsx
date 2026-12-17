@@ -15,7 +15,7 @@ import {
   NewChatIcon,
 } from '../base/icons.js'
 import { Select } from '../base/Select.js'
-import { openSettings } from '../settings/settingsDialogState.js'
+
 import { closeMobileSider } from './mobileSiderState.js'
 import siderStyles from './Sider.module.css'
 import styles from './CodeSiderBody.module.css'
@@ -85,6 +85,7 @@ const loadAliases = (): Record<string, string> => {
 }
 
 export const CodeSiderBody = () => {
+
   const t = useTranslate()
   const connected = useCodeWorkspace((state) => state.connected)
   const agents = useCodeWorkspace((state) => state.agents)
@@ -265,18 +266,23 @@ export const CodeSiderBody = () => {
                           <button
                             type="button"
                             className={styles.sessionMain}
+                            data-live-session={item.sessionId}
+                            data-composer-state={item.composer}
                             onClick={() => {
                               handlers.attachLiveSession?.(item.sessionId)
                               closeMobileSider()
                             }}
                           >
                             <span
-                              className={clsx(styles.liveDot, item.running && styles.liveDotRunning)}
+                              className={clsx(styles.liveDot, (item.running || item.composer === 'uploading') && styles.liveDotRunning)}
                               aria-hidden="true"
                             />
                             <span className={styles.sessionText}>
                               <span className={styles.sessionTitle}>{item.title || projectName(item.cwd)}</span>
                               <span className={styles.sessionMeta}>
+                                {item.composer ? <strong>{t(item.composer === 'uploading' ? 'codeUploadActive'
+                                  : item.composer === 'attention' ? 'codeDraftReview'
+                                    : item.composer === 'confirming' ? 'codeSending' : 'codeDraft')} · </strong> : null}
                                 {harnessLabel(item.agent)} · {projectName(item.cwd)}
                               </span>
                             </span>
@@ -349,7 +355,8 @@ export const CodeSiderBody = () => {
                           const openInfo = liveByNativeKey.get(`${selectedAgentId}:${session.id}`)
                           const isActive = Boolean(
                             (openInfo && openInfo.sessionId === activeSessionId) ||
-                            (activeNativeSessionId && session.id === activeNativeSessionId),
+                            (activeNativeSessionId && session.id === activeNativeSessionId &&
+                              liveSessions.some(item => item.sessionId === activeSessionId && item.agent === selectedAgentId)),
                           )
                           return (
                             <div
@@ -436,13 +443,13 @@ export const CodeSiderBody = () => {
           className={siderStyles.settings}
           onClick={() => {
             closeMobileSider()
-            openSettings('code')
+            handlers.disconnectRelay?.()
           }}
         >
           <span className={siderStyles.settingsIcon}>
             <IconSettingsOutline16 />
           </span>
-          <span className={siderStyles.settingsLabel}>{t('settings')}</span>
+          <span className={siderStyles.settingsLabel}>{t('codeDisconnect')}</span>
         </button>
       </div>
     </>

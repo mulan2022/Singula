@@ -1,6 +1,10 @@
 import clsx from 'clsx'
+import { createPortal } from 'react-dom'
+import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  IconCheckOutline16,
+  IconChevronDownOutline14,
   IconFolderOutline16,
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
@@ -8,8 +12,11 @@ import {
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { getProviderKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
-import { supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesDeepSeekWebTools } from '../../services/api/providers.js'
+import { getProviderKey, setProviderProfile, setSearch, setThinking, useSettings } from '../../services/settings.js'
+import {
+  resolveReasoning, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle,
+  usesDeepSeekWebTools, type ProviderProfile, type ReasoningSettings,
+} from '../../services/api/providers.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { isChatInputBusy, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -37,6 +44,60 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
+const CustomReasoning = ({ profile }: { profile: ProviderProfile }) => {
+  const t = useTranslate()
+  const [open, setOpen] = useState(false)
+  const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLButtonElement, HTMLDivElement>(
+    open, { side: 'top', align: 'center', offset: 8, maxHeight: 360, minSpace: 300 }
+  )
+  useDismiss(open, [anchorRef, floatingRef], () => setOpen(false), { captureEscape: true })
+  const { effort, showSummary } = resolveReasoning(profile.base, profile.reasoning) ?? {}
+  const options = [
+    [undefined, t('modelReasoningDefault')],
+    ['low', t('modelReasoningLow')],
+    ['medium', t('modelReasoningMedium')],
+    ['high', t('modelReasoningHigh')],
+    ['xhigh', t('modelReasoningXHigh')],
+  ] as const
+  const label = effort ? options.find(([value]) => value === effort)?.[1] : t('gatewayEffortAuto')
+  const save = (reasoning: ReasoningSettings) => {
+    setProviderProfile('custom', { ...profile, reasoning })
+  }
+  return (
+    <>
+      <button type="button" ref={anchorRef} aria-label={t('modelReasoningEffort')}
+        aria-expanded={open} aria-haspopup="dialog" title={t('modelReasoningEffort')}
+        className={clsx(styles.toggle, styles.effort, (effort || showSummary) && styles.selected)}
+        onClick={() => setOpen(!open)}>
+        <IconThinkOutline14 />
+        <span>{label}</span>
+        <IconChevronDownOutline14 />
+      </button>
+      {open && createPortal(
+        <div ref={floatingRef} className={styles.reasoningMenu} style={position ?? undefined}
+          role="dialog" aria-label={t('modelReasoningEffort')}>
+          <strong>{t('modelReasoningEffort')}</strong>
+          {options.map(([value, name]) => (
+            <button key={value ?? 'default'} type="button" aria-pressed={effort === value}
+              onClick={() => {
+                save({ ...profile.reasoning, effort: value })
+                setOpen(false)
+              }}>
+              {name}
+              {effort === value && <IconCheckOutline16 />}
+            </button>
+          ))}
+          <button type="button" role="switch" aria-checked={!!showSummary}
+            onClick={() => save({ effort, showSummary: !showSummary })}>
+            {t('modelReasoningSummary')}
+            <span className={styles.summarySwitch} />
+          </button>
+        </div>, document.body
+      )}
+    </>
+  )
+}
+
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId, compact = false }: { sessionId: string | null; compact?: boolean }) {
   const folderId = useChatStore((state) => state.activeFolderId)
@@ -55,6 +116,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   )
   const thinking = useSettings((state) => state.thinking)
   const model = useSettings((state) => state.selectedModel)
+  const custom = useSettings((state) => state.selectedModel.provider === 'custom' ? state.providerProfiles.custom : undefined)
   const deepseekTools = usesDeepSeekWebTools(model)
   const attachmentsAvailable = deepseekTools || supportsLocalAttachments(model)
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, deepseekTools) !== null)
@@ -80,7 +142,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
     const observer = new ResizeObserver(updateLabels)
     observer.observe(toggles)
     return () => observer.disconnect()
-  }, [t, model, compact])
+  }, [t, model, compact, custom])
 
   const acceptFiles = (files: File[]) => {
     if (files.length === 0 || useChatStore.getState().importingHistory) {
@@ -263,7 +325,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
       </div>
       <div className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
-        {compact ? null : <div ref={togglesRef} className={styles.toggles}>
+        {compact ? null : <div ref={togglesRef} className={clsx(styles.toggles, custom && styles.gateway)}>
           <button
             type="button"
             className={clsx(styles.toggle, styles.model)}
@@ -273,6 +335,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
           >
             {model.model}
           </button>
+          {custom && <CustomReasoning profile={custom} />}
           {supportsThinkingToggle(model.provider) ? <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"

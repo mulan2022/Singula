@@ -27,22 +27,6 @@
   flex-shrink: 0;
 }
 
-.sectionToggle {
-  flex: 1;
-  min-width: 0;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.brandMark {
-  flex-shrink: 0;
-}
-
 .appName {
   min-width: 0;
   padding-left: 4px;

@@ -41,9 +41,7 @@ Push-Location $root
 try {
     New-Item -ItemType Directory -Path $build -Force | Out-Null
     & (Join-Path $PSScriptRoot 'prepare-ocr.ps1')
-    & (Join-Path $PSScriptRoot 'prepare-ssh.ps1')
     $ocr = Join-Path $build 'ocr'
-    $ssh = Join-Path $build 'ssh'
     $assets = Join-Path $staging 'assets'
     $classes = Join-Path $staging 'classes'
     $dex = Join-Path $staging 'dex'
@@ -68,8 +66,6 @@ try {
     New-Item -ItemType Directory -Path $licenseAssets -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $licenseAssets
     Copy-Item -LiteralPath (Join-Path $android 'ocr-licenses') -Destination $licenseAssets -Recurse
-    $sshLicenseAssets = Join-Path $assets 'ssh'
-    Copy-Item -LiteralPath (Join-Path $android 'ssh-licenses') -Destination $sshLicenseAssets -Recurse
     foreach ($library in $libraryDirs) {
         foreach ($name in 'third_party_licenses.txt', 'third_party_licenses.json') {
             $license = Join-Path $library.FullName $name
@@ -181,11 +177,9 @@ try {
         $nestedLibs = Join-Path $_.FullName 'libs'
         if (Test-Path -LiteralPath $nestedLibs) { Get-ChildItem -LiteralPath $nestedLibs -File -Filter '*.jar' | ForEach-Object FullName }
     })
-    # The Code transport still needs OkHttp and the Kotlin standard library.
     $libraryJars += @(Get-ChildItem -LiteralPath $ocr -File -Filter '*.jar' |
         Where-Object { -not $RecoveryLite -or $_.Name -like 'kotlin-stdlib*.jar' -or $_.Name -like 'annotations-*.jar' } |
         ForEach-Object FullName)
-    $libraryJars += @(Get-ChildItem -LiteralPath $ssh -File -Filter '*.jar' | ForEach-Object FullName)
 
     $aapt2 = Join-Path $staging 'aapt2.exe'
     $generated = Join-Path $staging 'generated'
@@ -201,8 +195,11 @@ try {
         Pop-Location
     }
 
+    # The chat APK only needs the encrypted pairing store. No terminal, SSH or native Code WebView.
+    $codeOnly = @('CodeHostBridge.java', 'CodeWebView.java', 'DshRemoteBootstrap.java',
+        'DshSshController.java', 'GatewayWsClient.java', 'SshConfig.java')
     $sources = @(Get-ChildItem -LiteralPath ($sourceRoots + $generated) -Recurse -File -Filter '*.java' |
-        ForEach-Object FullName)
+        Where-Object { $_.Name -notin $codeOnly } | ForEach-Object FullName)
     if ($RecoveryLite) {
         $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -ne 'ScreenObserver.java' })
         $sources += Join-Path $recoveryRoot 'lite/ScreenObserver.java'

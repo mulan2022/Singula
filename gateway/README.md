@@ -29,9 +29,23 @@ npm install
 npm run setup
 ```
 
-On first run, `npm run setup` creates `.local/config.json` and `.local/relay.json`. It starts the Gateway, prints the private `sgr1.` pairing code, then checks your installed coding harnesses. Paste the code into **Singula → Code** on the phone.
+On first run, `npm run setup` creates `.local/config.json` and `.local/relay.json`. It starts the Gateway, prints the private `sgr1.` pairing code, then checks your installed coding harnesses. Paste the code in Singula's model settings or in Singula Code.
 
 Use `npm run setup -- --pair-only` (or `npm run pair`) if you only want to print the pairing code without starting the server.
+
+### Start the Windows CLIProxyAPI console with Gateway
+
+This optional integration uses your installed multi-channel console and its original CLIProxyAPI accounts. In the Gateway folder, create `.local/cliproxy.json` using the absolute paths of the console folder containing `control.py` and the Python interpreter that runs it.
+
+```json
+{
+  "home": "D:/Apps/codex-api",
+  "python": "D:/Apps/Python313/python.exe",
+  "showPanel": true
+}
+```
+
+Run `start-singula.cmd`, `start-singula.ps1`, `npm run setup` or `npm start`. Repeat the launch to reopen a closed console or start a stopped API. The local API keeps its original URL, key and account directory. Set `showPanel` to `false` for background service only. Stopping Gateway leaves the separate API and console running. Pairing-only commands skip both. Keep the private `.local` directory on upgrades. The distribution contains no local account files, machine paths or API keys.
 
 ## Run Manually
 

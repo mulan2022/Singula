@@ -1,11 +1,11 @@
 import { create } from 'zustand'
 import {
-  isImageProvider, isQwenImageModel, isQwenImageRegion, validImageModel, validQwenWorkspaceId,
+  isImageProvider, isPinnedImage, isQwenImageModel, isQwenImageRegion, validImageModel, validQwenWorkspaceId,
   type ImageGenerationSettings, type ImageProvider,
-} from './api/imageGeneration.js'
+} from './api/imageProviders.js'
 import type { TtsVoice } from './api/speech.js'
 import {
-  defaultModel, isProvider, normalizeSampling, validProviderBase,
+  defaultModel, gatewayModelBase, isProvider, normalizeSampling, reasoningEfforts, validProviderBase,
   type ModelSelection, type ProviderId, type ProviderProfile, type SamplingSettings,
 } from './api/providers.js'
 import { normalizeLocation, type UserLocation } from './location.js'
@@ -138,6 +138,10 @@ const readProfiles = (folderId: string): Settings['providerProfiles'] => {
         model: typeof profile.model === 'string' ? profile.model : undefined,
         ...(provider === 'custom-anthropic' && profile.anthropicAuth === 'bearer'
           ? { anthropicAuth: 'bearer' as const } : {}),
+        ...(provider === 'custom' && profile.reasoning ? { reasoning: {
+          showSummary: typeof profile.reasoning.showSummary === 'boolean' ? profile.reasoning.showSummary : undefined,
+          effort: reasoningEfforts.find((value) => value === profile.reasoning?.effort),
+        } } : {}),
         base: typeof profile.base === 'string' ? validProviderBase(provider, profile.base) : undefined,
         models: Array.isArray(profile.models)
           ? profile.models.filter((model): model is string => typeof model === 'string')
@@ -174,6 +178,9 @@ const readSampling = (folderId: string): SamplingSettings => {
 const readImageProfile = (raw: unknown): ImageGenerationSettings | null => {
   if (!raw || typeof raw !== 'object') { return null }
   const { provider, model, apiKey, workspaceId = '', region } = raw as Record<string, unknown>
+  if (provider === 'gateway') {
+    return typeof model === 'string' && isPinnedImage(model) ? { provider, model, apiKey: '' } : null
+  }
   if (!isImageProvider(provider) || typeof model !== 'string' || !validImageModel(model)
       || typeof apiKey !== 'string' || !apiKey.trim()) { return null }
   if (provider === 'qwen') {
@@ -210,11 +217,18 @@ const readImageGeneration = (folderId: string): Pick<Settings, 'imageGeneration'
   return { imageGeneration: null, imageProfiles }
 }
 
+// Only the custom Gateway profile owns the key. Resolve it again on folder or credential changes.
+export const imageGatewayKey = (custom?: ProviderProfile) =>
+  custom?.base === gatewayModelBase && /^sk-local-[a-f0-9]{48}$/.test(custom.apiKey ?? '') ? custom.apiKey ?? '' : ''
+
+const bindImageKey = (active: ImageGenerationSettings | null, custom?: ProviderProfile) =>
+  active?.provider === 'gateway' ? { ...active, apiKey: imageGatewayKey(custom) } : active
+
 export const setImageGeneration = (settings: ImageGenerationSettings | null) => {
   const imageProfiles = { ...useSettings.getState().imageProfiles }
-  if (settings) { imageProfiles[settings.provider] = settings }
+  if (settings) { imageProfiles[settings.provider] = settings.provider === 'gateway' ? { ...settings, apiKey: '' } : settings }
   writeFolderValue(getActiveFolderId(), KEYS.imageGeneration, JSON.stringify({ active: settings?.provider ?? null, profiles: imageProfiles }))
-  useSettings.setState({ imageGeneration: settings, imageProfiles })
+  useSettings.setState({ imageGeneration: bindImageKey(settings, useSettings.getState().providerProfiles.custom), imageProfiles })
 }
 
 type FolderSettings = Pick<Settings,
@@ -223,11 +237,13 @@ type FolderSettings = Pick<Settings,
 export const readFolderSettings = (folderId: string): FolderSettings => {
   const selectedModel = readModel(folderId)
   const providerProfiles = readProfiles(folderId)
+  const { imageGeneration, imageProfiles } = readImageGeneration(folderId)
   const profile = providerProfiles[selectedModel.provider]
   if (profile && !profile.model) { profile.model = selectedModel.model }
   return {
     apiKey: readFolderValue(folderId, KEYS.apiKey),
-    ...readImageGeneration(folderId),
+    imageProfiles,
+    imageGeneration: bindImageKey(imageGeneration, providerProfiles.custom),
     selectedModel,
     providerProfiles,
     sampling: readSampling(folderId),
@@ -288,7 +304,7 @@ export const setSelectedModel = (selectedModel: ModelSelection) => {
 export const setProviderProfile = (provider: ProviderId, profile: ProviderProfile) => {
   const providerProfiles = { ...useSettings.getState().providerProfiles, [provider]: profile }
   writeFolderValue(getActiveFolderId(), KEYS.providerProfiles, JSON.stringify(providerProfiles))
-  useSettings.setState({ providerProfiles })
+  useSettings.setState({ providerProfiles, imageGeneration: bindImageKey(useSettings.getState().imageGeneration, providerProfiles.custom) })
 }
 
 export const setThinking = (thinking: boolean) => {

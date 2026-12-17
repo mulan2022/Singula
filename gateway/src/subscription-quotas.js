@@ -43,6 +43,18 @@ function readKimiQuotas() {
 async function antigravityEnvironment() {
   const env = process.env;
   if (process.platform !== 'win32' || env.HTTPS_PROXY || env.https_proxy) return env;
+  // Desktop launches may predate the user's proxy settings. The CLI's
+  // PowerShell wrapper reads HKCU on each invocation, OAR runs agy.exe directly.
+  try {
+    const vars = await Promise.all(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'].map(async name => {
+      const { stdout } = await exec('reg.exe', ['query', 'HKCU\\Environment', '/v', name],
+        { timeout: 2500, maxBuffer: 8192, windowsHide: true });
+      const value = /^\s*(?:HTTP_PROXY|HTTPS_PROXY|NO_PROXY)\s+REG_SZ\s+([^\r\n]+)$/imu.exec(stdout)?.[1]?.trim();
+      return [name, value];
+    }).map(p => p.catch(() => [])));
+    const user = Object.fromEntries(vars.filter(([name, value]) => name && value && !env[name]));
+    if (user.HTTPS_PROXY) return { ...env, ...user };
+  } catch { /* Fall back to the enabled Windows system proxy. */ }
   // Agy's Go HTTP client uses environment proxy settings. Honor an enabled
   // Windows system proxy for this subprocess when no explicit override exists.
   try {
@@ -60,6 +72,16 @@ async function antigravityEnvironment() {
   } catch {
     return env;
   }
+}
+
+export async function antigravityOptions(agent, installation) {
+  if (agent !== 'antigravity' || installation?.via !== 'executable' || process.platform !== 'win32') return {};
+  const effective = await antigravityEnvironment();
+  const env = {};
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']) {
+    if (effective[key] && !process.env[key]) env[key] = effective[key];
+  }
+  return Object.keys(env).length ? { env } : {};
 }
 
 // Slash commands in the official headless CLI are handled before model invocation.

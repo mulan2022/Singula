@@ -1,6 +1,8 @@
 import { openClientSecureChannel, type SecureChannel, type Transport } from '@getpaseo/relay/e2ee'
 import { parseRelayPairing, relayClientUrl, type RelayPairing } from './relayPairing.js'
 import { DirectLink, createRtcPeer, type Route } from '../../../gateway/src/direct-link.js'
+import type { ModelDelta } from '../../../gateway/src/model-delta.js'
+import type { ToolSummary } from '../../../gateway/src/tool-summary.js'
 
 export type GatewayAgent = {
   id: string
@@ -10,8 +12,15 @@ export type GatewayAgent = {
 
 export type GatewaySessionEvent =
   | { kind: 'text_delta'; text: string; messageId?: string }
-  | { kind: 'tool_call_started'; callId: string; tool: string; input?: string }
-  | { kind: 'tool_call_ended'; callId: string; result?: 'ok' | 'failed'; exitCode?: number | null }
+  | { kind: 'tool_call_started'; callId: string; tool: string; toolName?: string; input?: string }
+  | { kind: 'tool_call_input'; callId: string; input: string }
+  | { kind: 'tool_call_input_delta'; callId: string; delta: string }
+  | { kind: 'tool_call_progress'; callId: string; output?: string; outputDelta?: string }
+  | { kind: 'tool_call_ended'; callId: string; result?: 'ok' | 'failed'; exitCode?: number | null
+      activity?: ToolSummary
+      content?: Array<{ type: 'text'; text: string } | { type: 'image'; mediaType: string; data: string }
+        | { type: 'image_ref'; imageId: string; mediaType: string; size: number }>
+      fileChanges?: Array<{ path: string; kind: string; moveTo?: string }> }
   | {
       kind: 'turn_ended'
       outcome: { kind: string; error?: string; message?: string; detail?: string }
@@ -33,6 +42,7 @@ export type GatewayHistoryEntry = {
 // Earlier clients prepended guidance, so a truncated native preview can contain
 // nothing but a directory. New clients put it last. Never rewrite agent output.
 export const visiblePrompt = (text: string) => text
+  .replace(/\n\n\[Singula Context v1\]\n[\s\S]*$/u, '')
   .replace(/^\s*\[Singula Workspace Note:[^\n]*?\]\s*/iu, '')
   .replace(/(?:^|\s+)\[Singula Workspace Note:(?: Current project directory is )?[^\n]*$/iu, '')
   .trim()
@@ -55,6 +65,7 @@ export type GatewayWorkspaceEntry = {
 }
 
 export type GatewayWorkspaceFile = {
+  imageId?: string
   relativePath: string
   name: string
   mime: string
@@ -92,16 +103,44 @@ export type GatewayActiveSession = {
   lastActivityAt?: number
 }
 
+export type ProjectMemory = { project: string; recall: boolean; updates: boolean; status?: string; sources: string[] }
+const parseProjectMemory = (raw: unknown): ProjectMemory | undefined => {
+  if (!raw || typeof raw !== 'object') { return undefined }
+  const value = raw as Record<string, unknown>
+  if (typeof value.project !== 'string' || typeof value.recall !== 'boolean' || typeof value.updates !== 'boolean') { return undefined }
+  return {
+    project: value.project, recall: value.recall, updates: value.updates,
+    status: typeof value.status === 'string' ? value.status : undefined,
+    sources: Array.isArray(value.sources) ? value.sources.filter((item): item is string => typeof item === 'string').slice(0, 3) : [],
+  }
+}
+
+export type HistoryWatch = { count: number; revision: string; append: boolean; status: string }
+export type AgentAccess = { type: 'agent/access/result'; requestId: string; agent: string; cli: string; apps: string[]; server: boolean }
+
 export type GatewayMessage =
+  | AgentAccess
+  | { type: 'recall/result'; requestId: string; result: unknown }
+  | { type: 'model/reply'; requestId: string } & (
+    | { kind: 'missing'; ids: string[] }
+    | { kind: 'head'; status: number; sse: boolean }
+    | { kind: 'data'; text: string }
+    | { kind: 'end' }
+    | { kind: 'error'; code: string })
   | { type: 'gateway/open' }
-  | { type: 'gateway/config/result'; protocol: number; sessionIdleMs: number; subscriptionQuotaAgents: readonly SubscriptionAgent[] }
+  | { type: 'gateway/config/result'; protocol: number; externalSessions?: boolean; continuity: boolean; sessionIdleMs: number; subscriptionQuotaAgents: readonly SubscriptionAgent[] }
   | { type: 'session/status/result'; sessionId: string; requestId: string; exists: boolean; running: boolean; pending: boolean; lastInputId?: string; revision: number }
   | GatewayQuotaResult
   | { type: 'agents/list/result'; agents: GatewayAgent[] }
-  | { type: 'sessions/list/result'; agent: string; sessions: GatewaySessionSummary[] }
+  | { type: 'sessions/list/result'; requestId?: string; agent: string; sessions: GatewaySessionSummary[] }
   | { type: 'sessions/active/result'; sessions: GatewayActiveSession[] }
   | {
       type: 'session/sync/result'
+      viaServer?: boolean
+      memory?: ProjectMemory
+      note?: string
+      volatile?: boolean
+      requestId?: string
       sessionId: string
       agent: string
       cwd: string
@@ -114,48 +153,60 @@ export type GatewayMessage =
       lastInputId?: string
       entries: GatewayHistoryEntry[]
     }
-  | { type: 'session/created'; sessionId: string; nativeSessionId?: string; model?: string }
-  | { type: 'session/history/result'; agent: string; nativeSessionId: string; entries: GatewayHistoryEntry[] }
-  | { type: 'session/prompt/result' | 'session/abort/result'; sessionId: string; accepted: boolean; status: string; code?: string; message?: string; running?: boolean; inputId?: string; revision?: number }
+  | { type: 'session/created'; agent?: string; requestId?: string; sessionId: string; nativeSessionId?: string; model?: string; note?: string; volatile?: boolean; memory?: ProjectMemory }
+  | { type: 'session/history/result'; watch?: HistoryWatch; requestId?: string; agent: string; nativeSessionId: string; entries: GatewayHistoryEntry[] }
+  | { type: 'session/prompt/result' | 'session/abort/result'; sessionId: string; accepted: boolean; status: string; code?: string; message?: string; running?: boolean; inputId?: string; revision?: number; memory?: ProjectMemory }
   | { type: 'session/event'; sessionId: string; revision?: number; event: GatewaySessionEvent }
   | { type: 'workspace/upload/result'; requestId: string; offset: number; next: number; digest: string }
   | { type: 'workspace/upload/error'; requestId: string; code: string; message: string }
   | { type: 'session/disposed'; sessionId: string }
-  | { type: 'workspace/list/result'; entries: GatewayWorkspaceEntry[] }
-  | ({ type: 'workspace/read/result' } & GatewayWorkspaceFile)
+  | { type: 'workspace/list/result'; sessionId: string; entries: GatewayWorkspaceEntry[] }
+  | ({ type: 'workspace/read/result'; sessionId: string; requestId?: string } & GatewayWorkspaceFile)
   | { type: 'workspace/download/result'; requestId: string; offset: number; base64: string }
   | { type: 'workspace/download/error'; requestId: string; code: string; message: string }
-  | { type: 'workspace/write/result'; relativePath: string; name: string; mime: string; size: number }
+  | { type: 'workspace/write/result'; requestId?: string; sessionId: string; relativePath: string; name: string; mime: string; size: number }
   | { type: 'git/status/result'; sessionId: string; branch: string; files: GatewayGitFile[]; truncated: boolean }
   | { type: 'git/diff/result'; sessionId: string; path: string; diff: string; truncated: boolean }
-  | { type: 'error'; code: string; message: string }
+  | { type: 'error'; requestId?: string; sessionId?: string; code: string; message: string }
   | { type: 'gateway/close'; code?: number; reason?: string; message?: string }
 
 export type GatewayCommand =
+  | { type: 'model/request'; requestId: string; operation: 'models' | 'chat' | 'image'; key: string; body?: string; delta?: ModelDelta }
+  | { type: 'model/cancel'; requestId: string }
+  | { type: 'recall/request'; requestId: string; library: string; action: string; data: unknown }
+  | { type: 'embedding/cancel'; requestId: string }
   | { type: 'agents/list' }
-  | { type: 'gateway/config'; sessionIdleMs: number; protocol?: 2 }
+  | { type: 'agent/access'; requestId: string; agent: string }
+  | { type: 'gateway/config'; sessionIdleMs?: number; protocol?: 2; lazyImages?: 1 }
   | { type: 'session/status'; sessionId: string; requestId: string }
   | { type: 'subscription/quotas'; requestId: string; agent?: SubscriptionAgent }
-  | { type: 'sessions/list'; agent: string }
+  | { type: 'sessions/list'; requestId?: string; agent: string }
   | { type: 'sessions/active' }
-  | { type: 'session/sync'; sessionId: string }
-  | { type: 'session/create'; agent: string; cwd: string; model?: string; resume?: string }
-  | { type: 'session/history'; agent: string; nativeSessionId: string }
-  | { type: 'session/prompt'; sessionId: string; text: string; inputId?: string }
+  | { type: 'session/sync'; requestId?: string; sessionId: string }
+  | { type: 'session/cancel-create'; requestId: string }
+  | { type: 'session/create'; requestId?: string; agent: string; cwd: string; model?: string; resume?: string; continuity?: 1; emptyResume?: 1; interruptible?: 1
+      fromHistory?: { agent: string; revision: string; server?: true } }
+  | { type: 'session/switch'; requestId: string; sessionId: string; from: string; agent: string; model?: string; revision?: number; viaServer?: boolean }
+  | { type: 'session/memory'; requestId: string; sessionId: string; previous: string; note: string; revision?: number
+      preferences?: { wasRecall: boolean; wasUpdates: boolean; recall: boolean; updates: boolean } }
+  | { type: 'session/history'; watch?: 1; cursor?: HistoryWatch; requestId?: string; agent: string; nativeSessionId: string; continuity?: 1; cwd?: string }
+  | { type: 'session/prompt'; sessionId: string; text: string; inputId?: string; agent?: string }
   | { type: 'session/abort'; sessionId: string }
   | { type: 'session/dispose'; sessionId: string }
   | { type: 'workspace/list'; sessionId: string; path: string }
-  | { type: 'workspace/read'; sessionId: string; path: string }
-  | { type: 'workspace/download'; sessionId: string; path: string; requestId: string; offset: number; revision: string; maxBytes?: number }
-  | { type: 'workspace/write'; sessionId: string; path: string; base64: string }
+  | { type: 'workspace/read'; sessionId: string; path: string; requestId?: string; previewImage?: 1 }
+  | { type: 'workspace/download'; sessionId: string; path: string; imageId?: string; requestId: string; offset: number; revision: string; maxBytes?: number }
+  | { type: 'workspace/write'; requestId?: string; sessionId: string; path: string; base64: string }
   | { type: 'workspace/upload'; sessionId: string; transferId: string; requestId: string; path: string; size: number; offset: number; base64: string }
   | { type: 'workspace/upload/cancel'; sessionId: string; transferId: string; requestId: string }
   | { type: 'git/status'; sessionId: string }
-  | { type: 'git/diff'; sessionId: string; path?: string }
+  | { type: 'git/diff'; sessionId: string; path?: string; requestId?: string }
 
 let relayPairing: RelayPairing | null = null
 let relayOffer = ''
 let relayWanted = false
+let modelOnly = false
+export const modelRelayRequested = () => relayWanted && modelOnly
 let relaySocket: WebSocket | null = null
 let relayChannel: SecureChannel | null = null
 let relayGeneration = 0
@@ -165,7 +216,22 @@ let relayPending: string[] = []
 let relaySendQueue: Promise<void> = Promise.resolve()
 let direct: DirectLink | null = null
 let route: Route | 'offline' = 'offline'
+export type RoutePolicy = 'auto' | 'fixed' | 'relay'
+const policyKey = 'singula.code.route-policy.v1'
+let preference: RoutePolicy = 'auto'
+try {
+  const saved = localStorage.getItem(policyKey)
+  if (document.documentElement.dataset.singula === 'code' && (saved === 'fixed' || saved === 'relay')) {
+    preference = saved
+  }
+} catch { /* Private storage may be unavailable. */ }
+export const gatewayRoutePolicy = () => preference
+const fixedLan = () => !modelOnly && preference === 'fixed'
 export const gatewayRoute = () => route
+export const pairedGatewayReady = () => relayWanted && !!relayChannel?.isOpen() && (!fixedLan() || route === 'lan')
+export const embeddingPeer = () => pairedGatewayReady() && modelOnly ? relayPairing?.publicKey : undefined
+let modelDelta: { known: Set<string> } | undefined
+export const gatewayDeltaCache = () => modelDelta
 export const subscribeGatewayRoute = (notify: () => void) => {
   window.addEventListener('singula-code-route', notify)
   return () => window.removeEventListener('singula-code-route', notify)
@@ -176,6 +242,7 @@ const updateRoute = (next: Route | 'offline') => {
   window.dispatchEvent(new Event('singula-code-route'))
 }
 const stopDirect = () => {
+  modelDelta = undefined
   direct?.close()
   direct = null
   updateRoute('offline')
@@ -331,14 +398,25 @@ const openRelay = (generation: number) => {
   relaySocket = socket
   const current = () => generation === relayGeneration && socket === relaySocket && relayWanted
   const deliver = (detail: string) => {
-    if (current()) { window.dispatchEvent(new CustomEvent('android-gateway-event', { detail })) }
+    if (!current()) { return }
+    if (detail.startsWith('{"type":"gateway/config/result",')) {
+      try {
+        const config = JSON.parse(detail)
+        if (config.protocol === 2 && config.modelDelta === 1) {
+          modelDelta ??= { known: new Set() }
+        }
+      } catch { /* Ignore malformed advertisements. */ }
+    }
+    window.dispatchEvent(new CustomEvent('android-gateway-event', { detail }))
   }
   const negotiate = (message: string) => {
     if (direct || typeof RTCPeerConnection !== 'function' || !relayChannel ||
         !message.startsWith('{"type":"gateway/config/result",')) { return }
     let config
     try { config = JSON.parse(message) } catch { return }
-    if (config.protocol !== 2 || (config.direct !== 'auto' && config.direct !== 'lan')) { return }
+    if (!modelOnly && preference === 'relay') { return }
+    if (config.protocol !== 2 || (fixedLan() ? config.direct !== 'fixed' :
+      config.direct !== 'auto' && config.direct !== 'lan')) { return }
     const channel = relayChannel
     direct = new DirectLink({
       mode: config.direct,
@@ -346,7 +424,19 @@ const openRelay = (generation: number) => {
       create: hooks => createRtcPeer(RTCPeerConnection, true, hooks),
       relay: data => { if (current()) { sendOnRelayChannel(channel, data) } },
       deliver,
-      changed: updateRoute,
+      changed(next) {
+        if (!current()) { return }
+        if (!fixedLan()) { updateRoute(next); return }
+        const wasReady = route === 'lan'
+        updateRoute(next === 'lan' ? 'lan' : 'waiting-lan')
+        if (next === 'lan' && !wasReady) {
+          emitGateway({ type: 'gateway/open' })
+          sendGatewayCommand({ type: 'agents/list' })
+          sendGatewayCommand({ type: 'sessions/active' })
+        } else if (next !== 'lan' && wasReady) {
+          emitGateway({ type: 'gateway/close', message: 'Singula Relay reconnecting' })
+        }
+      },
     })
     direct.start()
   }
@@ -392,11 +482,24 @@ const openRelay = (generation: number) => {
         if (!current()) { return }
         window.clearTimeout(handshake)
         relayAttempt = 0
+        if (fixedLan()) {
+          updateRoute('waiting-lan')
+          if (relayChannel) {
+            sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'hello', token: pairing.token, lanOnly: 1 }))
+            sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'gateway/config', protocol: 2, direct: 1, lazyImages: 1 }))
+          }
+          return
+        }
         updateRoute('relay')
         if (relayChannel) {
           sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'hello', token: pairing.token }))
-          sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'agents/list' }))
-          sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'sessions/active' }))
+          if (modelOnly) {
+            // Negotiate model deltas and direct transport without altering the Code app's idle timeout.
+            sendGatewayCommand({ type: 'gateway/config', protocol: 2 })
+          } else {
+            sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'agents/list' }))
+            sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'sessions/active' }))
+          }
           for (const command of relayPending.splice(0)) { sendOnRelayChannel(relayChannel, command) }
         }
         emitGateway({ type: 'gateway/open' })
@@ -407,6 +510,8 @@ const openRelay = (generation: number) => {
           const assembled = reassembleRelayMessage(data)
           if (assembled !== null && !direct?.receive(assembled)) {
             negotiate(assembled)
+            if (fixedLan() && !assembled.startsWith('{"type":"gateway/config/result",') &&
+              !assembled.startsWith('{"type":"error",')) { return }
             deliver(assembled)
           }
         }
@@ -432,7 +537,7 @@ export const restartRelay = () => {
 
 const ensureRelayAliveNow = () => {
   if (!relayWanted || !relayPairing || document.visibilityState !== 'visible') { return }
-  if (relayChannel?.isOpen()) { direct?.start(); return }
+  if (relayChannel?.isOpen()) { return } // Preserve DirectLink's retry delay on focus/visibility changes.
   if (relayRetry !== undefined) {
     window.clearTimeout(relayRetry)
     relayRetry = undefined
@@ -450,14 +555,15 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', ensureRelayAliveNow)
 }
 
-export const connectGatewayRelay = (offer: string) => {
+export const connectGatewayRelay = (offer: string, purpose: 'code' | 'models' = 'code') => {
   const pairing = parseRelayPairing(offer)
-  if (relayWanted && relayOffer === offer.trim()) {
-    if (relayChannel?.isOpen()) { emitGateway({ type: 'gateway/open' }) }
+  if (relayWanted && relayOffer === offer.trim() && modelOnly === (purpose === 'models')) {
+    if (pairedGatewayReady()) { emitGateway({ type: 'gateway/open' }) }
     else { ensureRelayAliveNow() }
     return
   }
   closeRelay()
+  modelOnly = purpose === 'models'
   relayPairing = pairing
   relayOffer = offer.trim()
   relayWanted = true
@@ -467,6 +573,18 @@ export const connectGatewayRelay = (offer: string) => {
 }
 
 export const disconnectGateway = () => { closeRelay() }
+
+export const selectGatewayRoute = (next: string) => {
+  if (next === preference || (next !== 'auto' && next !== 'fixed' && next !== 'relay')) { return }
+  preference = next
+  try { localStorage.setItem(policyKey, next) } catch { /* Keep the in-memory choice. */ }
+  window.dispatchEvent(new Event('singula-code-route'))
+  if (!relayWanted || modelOnly) { return }
+  const offer = relayOffer
+  closeRelay()
+  emitGateway({ type: 'gateway/close', message: 'Singula Relay reconnecting' })
+  connectGatewayRelay(offer)
+}
 
 const requireHost = () => {
   const host = window.AndroidCodeHost
@@ -485,15 +603,30 @@ export const sendGatewayCommand = (
   command: GatewayCommand,
   options?: { onChunkProgress?: (sent: number, total: number) => void },
 ) => {
-  const json = JSON.stringify(relayWanted && command.type === 'gateway/config' &&
+  if ((command.type === 'recall/request' || command.type === 'embedding/cancel') && !embeddingPeer()) {
+    throw new DownloadInterrupted()
+  }
+  if ((command.type === 'model/request' || command.type === 'model/cancel') && !pairedGatewayReady()) {
+    throw new DownloadInterrupted()
+  }
+  const json = JSON.stringify(relayWanted && (modelOnly || preference !== 'relay') && command.type === 'gateway/config' &&
     command.protocol === 2 && typeof RTCPeerConnection === 'function' ? { ...command, direct: 1 } : command)
   if (relayWanted) {
+    // The protected relay is for pairing and WebRTC negotiation only in LAN lock.
+    // Never enqueue a prompt or retry an unconfirmed command through another route.
+    if (fixedLan()) {
+      if (route === 'lan' && direct?.send(json)) { return }
+      if (command.type === 'agents/list' || command.type === 'sessions/active') { return }
+      throw new DownloadInterrupted()
+    }
     if (relayChannel?.isOpen()) {
       if (!direct?.send(json)) { sendOnRelayChannel(relayChannel, json, options?.onChunkProgress) }
     } else {
       // onopen always sends both exactly once, including on retries.
       if (command.type === 'agents/list' || command.type === 'sessions/active') { return }
-      if (command.type === 'session/prompt' || command.type === 'session/abort' ||
+      if (command.type === 'session/prompt' || command.type === 'session/abort' || command.type === 'session/cancel-create' ||
+          (command.type === 'session/create' && command.interruptible === 1) ||
+          command.type === 'session/switch' || command.type === 'session/memory' ||
           command.type === 'workspace/write' || command.type === 'workspace/upload' || command.type === 'workspace/download' ||
           command.type === 'session/status') {
         throw new DownloadInterrupted()
@@ -515,6 +648,25 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return null }
     const value = parsed as Record<string, unknown>
     const type = messageType(value)
+    if (type === 'recall/result' && typeof value.requestId === 'string') {
+      return { type, requestId: value.requestId, result: value.result }
+    }
+    if (type === 'model/reply') {
+      const { requestId, kind, status, sse, text, code } = value
+      if (typeof requestId !== 'string') { return null }
+      if (kind === 'missing' && Array.isArray(value.ids) && value.ids.length > 0 && value.ids.length <= 8192 &&
+          value.ids.every(id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))) {
+        return { type, requestId, kind, ids: value.ids }
+      }
+      if (kind === 'head' && typeof status === 'number' && Number.isInteger(status) &&
+          status >= 200 && status <= 599 && typeof sse === 'boolean') {
+        return { type, requestId, kind, status, sse }
+      }
+      if (kind === 'data' && typeof text === 'string') { return { type, requestId, kind, text } }
+      if (kind === 'end') { return { type, requestId, kind } }
+      if (kind === 'error' && typeof code === 'string') { return { type, requestId, kind, code } }
+      return null
+    }
     if (type === 'agents/list/result') {
       if (!Array.isArray(value.agents)) { return null }
       const agents = value.agents.flatMap((agent): GatewayAgent[] => {
@@ -542,6 +694,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       })
       return { type, agents }
     }
+    const requestId = typeof value.requestId === 'string' ? value.requestId : undefined
     if (type === 'sessions/list/result') {
       if (typeof value.agent !== 'string' || !Array.isArray(value.sessions)) { return null }
       const sessions = value.sessions.flatMap((session): GatewaySessionSummary[] => {
@@ -557,7 +710,11 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
             ? record.updatedAt : '',
         }]
       })
-      return { type, agent: value.agent, sessions }
+      return { type, requestId, agent: value.agent, sessions }
+    }
+    if (type === 'agent/access/result' && requestId && typeof value.agent === 'string' && typeof value.cli === 'string') {
+      return { type, requestId, agent: value.agent, cli: value.cli, server: value.server === true,
+        apps: Array.isArray(value.apps) ? value.apps.filter((app): app is string => typeof app === 'string') : [] }
     }
     if (type === 'session/history/result') {
       if (typeof value.agent !== 'string' || typeof value.nativeSessionId !== 'string' ||
@@ -568,9 +725,14 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         return (record.role === 'user' || record.role === 'assistant') && typeof record.text === 'string'
           ? [{ role: record.role, text: record.role === 'user' ? visiblePrompt(record.text) : record.text }] : []
       })
-      return { type, agent: value.agent, nativeSessionId: value.nativeSessionId, entries }
+      const cursor = value.watch as Partial<HistoryWatch> | undefined
+      const watch = cursor && typeof cursor.count === 'number' && typeof cursor.revision === 'string' &&
+        typeof cursor.status === 'string' ? { count: cursor.count, revision: cursor.revision,
+          status: cursor.status, append: cursor.append === true } : undefined
+      return { type, requestId, agent: value.agent, nativeSessionId: value.nativeSessionId, entries, watch }
     }
     if (type === 'workspace/list/result') {
+      if (typeof value.sessionId !== 'string') { return null }
       if (!Array.isArray(value.entries)) { return null }
       const entries = value.entries.flatMap((entry): GatewayWorkspaceEntry[] => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { return [] }
@@ -586,13 +748,14 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
           mtime: typeof record.mtime === 'string' || typeof record.mtime === 'number' ? record.mtime : '',
         }]
       })
-      return { type, entries }
+      return { type, sessionId: value.sessionId, entries }
     }
     if (type === 'workspace/read/result') {
+      if (typeof value.sessionId !== 'string') { return null }
       if (typeof value.relativePath !== 'string' || typeof value.name !== 'string' ||
         typeof value.mime !== 'string' || typeof value.size !== 'number') { return null }
       return {
-        type,
+        type, sessionId: value.sessionId, requestId,
         relativePath: value.relativePath,
         name: value.name,
         mime: value.mime,
@@ -615,10 +778,12 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       return { type, requestId: value.requestId, code: value.code, message: value.message }
     }
     if (type === 'workspace/write/result') {
+      if (typeof value.sessionId !== 'string') { return null }
       if (typeof value.relativePath !== 'string' || typeof value.name !== 'string' ||
         typeof value.mime !== 'string' || typeof value.size !== 'number') { return null }
       return {
-        type,
+        requestId,
+        type, sessionId: value.sessionId,
         relativePath: value.relativePath,
         name: value.name,
         mime: value.mime,
@@ -633,7 +798,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       const subscriptionQuotaAgents = Array.isArray(advertised)
         ? subscriptionAgents.filter((agent) => advertised.includes(agent))
         : value.subscriptionQuotas === true ? legacySubscriptionAgents : []
-      return { type, sessionIdleMs: value.sessionIdleMs, subscriptionQuotaAgents, protocol: value.protocol === 2 ? 2 : 1 }
+      return { type, sessionIdleMs: value.sessionIdleMs, subscriptionQuotaAgents, externalSessions: value.externalSessions === 1, continuity: value.continuity === 1, protocol: value.protocol === 2 ? 2 : 1 }
     }
     if (type === 'subscription/quotas/result' && typeof value.requestId === 'string' &&
       isSubscriptionAgent(value.agent) && Array.isArray(value.windows)) {
@@ -682,10 +847,14 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
           ? [{ role: record.role, text: record.role === 'user' ? visiblePrompt(record.text) : record.text }] : []
       })
       return {
-        type,
+        type, requestId,
         sessionId: value.sessionId,
+        viaServer: value.viaServer === true,
         agent: value.agent,
         cwd: value.cwd,
+        note: typeof value.note === 'string' ? value.note : undefined,
+        memory: parseProjectMemory(value.memory),
+        volatile: value.volatile === true,
         nativeSessionId: typeof value.nativeSessionId === 'string' ? value.nativeSessionId : undefined,
         model: typeof value.model === 'string' ? value.model : undefined,
         running: value.running === true,
@@ -698,7 +867,9 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     }
     if (type === 'error') {
       return typeof value.code === 'string' && typeof value.message === 'string'
-        ? { type, code: value.code, message: value.message } : null
+        ? { type, code: value.code, message: value.message,
+            sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined,
+            requestId: typeof value.requestId === 'string' ? value.requestId : undefined } : null
     }
     if (type === 'gateway/close') {
       return {
@@ -718,7 +889,11 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     }
     if (type === 'session/created') {
       return {
+        requestId, agent: typeof value.agent === 'string' ? value.agent : undefined,
         type, sessionId,
+        note: typeof value.note === 'string' ? value.note : undefined,
+        memory: parseProjectMemory(value.memory),
+        volatile: value.volatile === true,
         nativeSessionId: typeof value.nativeSessionId === 'string' ? value.nativeSessionId : undefined,
         model: typeof value.model === 'string' ? value.model : undefined,
       }
@@ -729,6 +904,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         type, sessionId,
         accepted: value.accepted === true,
         ...(type === 'session/prompt/result' ? {
+          memory: parseProjectMemory(value.memory),
           inputId: typeof value.inputId === 'string' ? value.inputId : undefined,
           revision: typeof value.revision === 'number' ? value.revision : undefined,
           running: typeof value.running === 'boolean' ? value.running : undefined,
@@ -886,7 +1062,7 @@ export const uploadWorkspaceFile = async (
 
 export async function* streamWorkspaceDownload(
   sessionId: string, file: GatewayWorkspaceFile & { downloadRevision: string }, signal: AbortSignal,
-  start = 0, progress?: (bytes: number, retry: number) => void, modern = false,
+  start = 0, progress?: (bytes: number, retry: number) => void, modern = false, preview = false,
 ) {
   if (!Number.isSafeInteger(start) || start < 0 || start > file.size) {
     throw new Error('Invalid download position.')
@@ -902,12 +1078,13 @@ export async function* streamWorkspaceDownload(
     signal.throwIfAborted()
     if (generation !== relayGeneration) { throw new Error('Gateway changed.') }
     progress?.(offset, retry)
-    const width = good >= 2 ? (onDirectRoute() ? 8 : 4) : 1
+    const width = preview ? (onDirectRoute() ? 2 : 1) : good >= 2 ? (onDirectRoute() ? 8 : 4) : 1
     let replies: string[]
     try {
       const count = Math.max(1, Math.min(width, Math.ceil((file.size - offset) / maxBytes)))
       replies = await Promise.all(Array.from({ length: count }, (_, index) =>
         requestBlock({ type: 'workspace/download', sessionId, path: file.relativePath, requestId: crypto.randomUUID(),
+          ...(file.imageId ? { imageId: file.imageId } : {}),
           offset: offset + index * maxBytes, revision: file.downloadRevision, maxBytes }, signal)))
     } catch (error) {
       if (!(error instanceof DownloadInterrupted) || retry >= 3) { throw error }

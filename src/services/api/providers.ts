@@ -1,3 +1,5 @@
+// Reserved, non-resolving origin. Intercepted before native HTTPS or fetch.
+export const gatewayModelBase = 'https://singula-gateway.invalid/v1'
 export const providers = {
   deepseek: {
     name: 'DeepSeek',
@@ -39,7 +41,25 @@ export const providers = {
 export type ProviderId = keyof typeof providers
 export type ModelSelection = { provider: ProviderId; model: string }
 export type AnthropicAuth = 'api-key' | 'bearer'
-export type ProviderProfile = { apiKey?: string; base?: string; models?: string[]; model?: string; anthropicAuth?: AnthropicAuth }
+export const reasoningEfforts = ['low', 'medium', 'high', 'xhigh'] as const
+export type ReasoningSettings = {
+  showSummary?: boolean
+  effort?: typeof reasoningEfforts[number]
+}
+// A Gateway effort selection also requests a summary unless explicitly hidden.
+export const resolveReasoning = (base?: string, reasoning?: ReasoningSettings): ReasoningSettings | undefined =>
+  base === gatewayModelBase && reasoning?.effort && reasoning.showSummary === undefined
+    ? { ...reasoning, showSummary: true }
+    : reasoning
+
+export type ProviderProfile = {
+  apiKey?: string
+  base?: string
+  models?: string[]
+  model?: string
+  anthropicAuth?: AnthropicAuth
+  reasoning?: ReasoningSettings
+}
 export type SamplingSettings = {
   temperature?: number
   topP?: number

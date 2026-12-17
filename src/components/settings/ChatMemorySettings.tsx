@@ -7,6 +7,10 @@ import {
   SECTION_KEYS, SECTION_LIMIT, useChatMemory, type MemorySection,
 } from '../../services/chat/memory.js'
 import { buildRecentRecall, loadRecallSessions } from '../../services/chat/recall.js'
+import { loadFile } from '../../services/chat/db.js'
+import { removeLibrary, scheduleIndex, semanticSearch, useSemanticStatus, type SemanticHit } from '../../services/chat/semanticRecall.js'
+import { embeddingPeer } from '../../services/code/gatewayClient.js'
+import { useModelGateway } from '../../services/api/modelGateway.js'
 import { selectSession, useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import { DiaryCalendar } from './DiaryCalendar.js'
@@ -20,6 +24,7 @@ const layers = {
   observations: 'memoryObservations',
   entities: 'memoryEntities',
   recall: 'memoryRecall',
+  semantic: 'semanticRecall',
   dream: 'memoryDream',
   diary: 'diary',
 } as const satisfies Record<string, TranslationKey>
@@ -100,6 +105,143 @@ const EditMemory = ({ value, limit, save }: {
       </div>
     </div>
   )
+}
+
+const MatchImage = ({ folder, file }: { folder: string; file: string }) => {
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    let active = true
+    let src = ''
+    void loadFile(folder, file).then(blob => {
+      if (active && blob) { src = URL.createObjectURL(blob); setUrl(src) }
+    }).catch(() => {})
+    return () => { active = false; if (src) { URL.revokeObjectURL(src) } }
+  }, [folder, file])
+  return url ? <img width="96" height="80" style={{ objectFit: 'contain' }} src={url} alt="" /> : null
+}
+
+const SemanticRecall = ({ folder }: { folder: string }) => {
+  const t = useTranslate()
+  const memory = useChatMemory()
+  const { enabled, semanticPeer, semanticLibrary, recallMode } = memory
+  const { status, done, total, part, parts, skipped } = useSemanticStatus()
+  const route = useModelGateway(state => state.route)
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [results, setResults] = useState<SemanticHit[]>()
+  const [error, setError] = useState<TranslationKey>()
+  const [pending, setPending] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const rag = recallMode === 'rag' && !!semanticLibrary
+  const selected = rag || pending
+  const peer = route === 'offline' ? undefined : embeddingPeer()
+  const sameComputer = !!peer && (!semanticLibrary || semanticPeer === peer)
+  const progress = status === 'ready' ? 100
+    : total ? Math.min(99, Math.floor(100 * (done + (parts ? part / parts : 0)) / total)) : 0
+  const canSearch = enabled && rag && status === 'ready'
+  const save = (mode: 'bm25' | 'rag') => {
+    if (mode === 'rag' && (!sameComputer || !enabled)) { return }
+    try {
+      saveChatMemory({
+        recallMode: mode,
+        ...(mode === 'rag' ? { semanticPeer: peer, semanticLibrary: semanticLibrary ?? crypto.randomUUID() } : {}),
+      }, folder)
+      setPending(false)
+      setConfirmClear(false)
+      setResults(undefined)
+      setError(undefined)
+    } catch { setError('memorySaveFailed') }
+  }
+  const clear = async () => {
+    setBusy(true)
+    try {
+      await removeLibrary(memory)
+      saveChatMemory({ semanticPeer: undefined, semanticLibrary: undefined, recallMode: 'bm25' }, folder)
+      setConfirmClear(false)
+      setError(undefined)
+    } catch { setError('semanticClearFailed') }
+    finally { setBusy(false) }
+  }
+  return <div className={styles.card}>
+    <h3 className={styles.heroTitle}>{t('semanticMethod')}</h3>
+    <div role="radiogroup" className={styles.methods} aria-label={t('semanticMethod')}>
+      {(['bm25', 'rag'] as const).map(mode => {
+        const checked = (mode === 'rag') === selected
+        return <label key={mode} className={clsx(styles.method, checked && styles.methodSelected)}>
+          <input type="radio" name="recall-method" value={mode} checked={checked}
+            disabled={busy && !rag} onChange={() => {
+              if (mode === 'bm25') { save('bm25') }
+              else { setPending(true); setConfirmClear(false); setError(undefined) }
+            }} />
+          <span>
+            <strong>{t(mode === 'bm25' ? 'semanticLocal' : 'semanticRemote')}</strong>
+            <span className={styles.heroDesc}>{t(mode === 'bm25' ? 'semanticLocalHelp' : 'semanticRemoteHelp')}</span>
+          </span>
+        </label>
+      })}
+    </div>
+    {pending && !rag && <>
+      <p className={styles.heroDesc}>{t('semanticHelp')}</p>
+      {(!enabled || !sameComputer) && <p role="status" className={styles.heroDesc}>
+        {t(!enabled ? 'semanticEnable' : semanticLibrary ? 'semanticReconnect' : 'semanticConnect')}
+      </p>}
+      <Button size="m" block disabled={!enabled || !sameComputer} onClick={() => save('rag')}>
+        {t(semanticLibrary ? 'semanticResume' : 'semanticStart')}
+      </Button>
+    </>}
+    {!selected && semanticLibrary && <>
+      <p className={styles.heroDesc}>{t('semanticRetained')}</p>
+      {confirmClear && <p className={styles.alert}>{t('semanticClearNote')}</p>}
+      <div className={styles.editorActions}>
+        {confirmClear && <Button size="s" variant="outlined" onClick={() => setConfirmClear(false)}>{t('semanticCancel')}</Button>}
+        <Button size="s" variant="dangerOutlined" disabled={!sameComputer || busy}
+          onClick={() => confirmClear ? void clear() : setConfirmClear(true)}>
+          {t(confirmClear ? 'semanticClearConfirm' : 'semanticClear')}
+        </Button>
+      </div>
+      {!sameComputer && <p className={styles.heroDesc}>{t('semanticReconnect')}</p>}
+    </>}
+    {rag && <div className={styles.syncBox}>
+      <div className={styles.heroTop} role="status">
+        <strong>{status === 'working' ? t('semanticProgress', { done, total })
+          : status === 'ready' ? t('semanticReady', { total })
+          : t(status === 'failed' ? 'semanticFailed' : status === 'offline' ? 'semanticOffline'
+            : status === 'preparing' ? 'semanticPreparing' : 'semanticEnable')}</strong>
+        {(status === 'working' || status === 'ready') && <span>{progress}%</span>}
+      </div>
+      {(status === 'preparing' || status === 'working' || status === 'ready') &&
+        <progress aria-label={t('semanticMethod')} max={100} value={status === 'preparing' ? undefined : progress} />}
+      {(status === 'preparing' || status === 'working') && <>
+        <span className={styles.heroDesc}>{parts ? t('semanticPart', { part, parts }) : t('semanticWait')}</span>
+      </>}
+      {!!skipped && <span className={styles.heroDesc}>{t('semanticSkipped', { skipped })}</span>}
+      {status === 'failed' && <Button size="s" variant="outlined" onClick={() => scheduleIndex()}>{t('semanticRetry')}</Button>}
+    </div>}
+    {error && <p className={styles.alert} role="alert">{t(error)}</p>}
+    {canSearch && <>
+      <input className={styles.editorArea} style={{ minHeight: 40, width: '100%' }} type="search"
+        value={query} maxLength={800} placeholder={t('semanticQuery')} aria-label={t('semanticQuery')}
+        onChange={event => { setQuery(event.target.value); setResults(undefined) }} disabled={busy} />
+      <Button size="s" disabled={busy || !query.trim()} onClick={async () => {
+        setBusy(true)
+        setError(undefined)
+        const hits = await semanticSearch(folder, query)
+        setResults(hits)
+        if (!hits) { setError('semanticSearchError') }
+        setBusy(false)
+      }}>{t('semanticSearch')}</Button>
+      {results?.length === 0 && <p className={styles.heroDesc}>{t('semanticNone')}</p>}
+      {results?.map(hit => <div className={styles.entityCard}
+        key={JSON.stringify([hit.session_id, hit.message_id, hit.file_id, hit.text_offset])}>
+        {hit.file_id && <MatchImage folder={folder} file={hit.file_id} />}
+        <p className={styles.heroDesc} style={{ overflowWrap: 'anywhere' }}>{hit.text || hit.name}</p>
+        <Button size="s" variant="outlined" onClick={() => {
+          selectSession(hit.session_id, hit.message_id)
+          closeSettings()
+        }}>{hit.title.slice(0, 24) || t('memorySource')}</Button>
+      </div>)}
+    </>}
+  </div>
 }
 
 const RecallPreview = () => {
@@ -325,6 +467,7 @@ export const ChatMemorySettings = () => {
       ) : null}
 
       {layer === 'recall' ? <RecallPreview /> : null}
+      {layer === 'semantic' ? <SemanticRecall key={folderId} folder={folderId} /> : null}
 
       {layer === 'diary' ? <DiaryCalendar key={folderId} folderId={folderId} /> : null}
 

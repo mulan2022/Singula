@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { defaultRuntimes } from '@botiverse/oar';
 import { loadConfig } from './config.js';
 import { SUPPORTED_AGENTS } from './gateway.js';
-import { startGatewayServer } from './index.js';
+import { startLocalGateway } from './index.js';
 import { listKimiModels } from './kimi-web.js';
 import { createPairingOffer, DEFAULT_RELAY_ENDPOINT, loadRelayIdentity } from './relay.js';
 
@@ -159,7 +159,7 @@ async function main() {
   if (!pairOnly) {
     console.log(`正在启动 Singula Gateway${relayEnabled ? ' + Relay' : ''}（保持此窗口运行，按 Ctrl+C 停止）...`);
     try {
-      await startGatewayServer({ config, identity });
+      if (!await startLocalGateway({ config, identity })) { return; }
     } catch (error) {
       if (error?.code !== 'EADDRINUSE') throw error;
       throw new Error(`地址 ${config.host}:${config.port} 已被占用。如果 Gateway 已在运行，请使用原来的窗口。否则请释放端口，或设置 SINGULA_GATEWAY_PORT 后重试。`, { cause: error });
@@ -178,7 +178,7 @@ async function main() {
   console.log('');
   console.log(offer);
   console.log('');
-  console.log('手机端操作：打开 Singula → Code → 粘贴上方 sgr1. 配对码 → 点击「连接」');
+  console.log('聊天请在 Singula 的「模型与 API」中连接 Gateway。编程请在 Singula Code 中连接。');
   console.log('--------------------------------------------------------------');
   console.log('');
   if (!pairOnly) await reportHarnesses();

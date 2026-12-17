@@ -181,10 +181,15 @@ class RelayClientSocket {
     for (const handler of this.handlers[event] ?? []) handler(...args);
   }
 
+  requireLan() {
+    this.fixed = true;
+  }
+
   enableDirect() {
     if (this.mode === 'off') return undefined;
-    this.direct ??= createHostLink(data => this.sendRelay(data), data => this.emit('message', data), this.mode);
-    return this.mode;
+    const mode = this.fixed ? 'fixed' : this.mode;
+    this.direct ??= createHostLink(data => this.sendRelay(data), data => this.emit('message', data), mode);
+    return mode;
   }
 
   events() {
@@ -192,7 +197,9 @@ class RelayClientSocket {
       onopen: () => { this.readyState = 1; },
       onmessage: (data) => {
         const full = this.reassembler.push(data);
-        if (full !== null && !this.direct?.receive(full)) this.emit('message', full);
+        if (full === null || this.direct?.receive(full)) return;
+        if (this.fixed && !this.direct && !full.startsWith('{"type":"gateway/config",')) return;
+        if (!this.fixed || !this.direct) this.emit('message', full);
       },
       onclose: () => {
         this.readyState = 3;
@@ -204,7 +211,10 @@ class RelayClientSocket {
   }
 
   send(data) {
-    if (!this.direct?.send(data)) this.sendRelay(data);
+    if (this.direct?.send(data)) return;
+    if (!this.fixed || data.startsWith('{"type":"gateway/config/result",') || data.startsWith('{"type":"welcome",')) {
+      this.sendRelay(data);
+    }
   }
 
   sendRelay(data) {

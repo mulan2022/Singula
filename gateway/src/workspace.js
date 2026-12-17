@@ -226,7 +226,7 @@ export async function listWorkspace(cwd, requestedPath, { includeDotfiles = fals
   };
 }
 
-export async function readWorkspace(cwd, requestedPath, streamLarge = false) {
+export async function readWorkspace(cwd, requestedPath, streamLarge = false, previewImage = false) {
   const { target, relativePath } = await resolveWorkspace(cwd, requestedPath);
   let stats;
   try {
@@ -240,6 +240,10 @@ export async function readWorkspace(cwd, requestedPath, streamLarge = false) {
 
   const name = path.basename(relativePath);
   const mime = mimeFor(name);
+  if (previewImage) {
+    if (!mime.startsWith('image/')) fail('workspace_not_image', 'An image is required.');
+    return { relativePath, name, mime, size: stats.size, downloadRevision: fileRevision(stats) };
+  }
   if (mime === APK_MIME) {
     return { relativePath, name, mime, size: stats.size, downloadRevision: fileRevision(stats) };
   }
