@@ -60,6 +60,7 @@ All OCR dependencies are pinned and SHA-256 checked by `scripts/prepare-ocr.ps1`
 - **Chart.js** (MIT) — https://github.com/chartjs/Chart.js
 - **fflate** (MIT) — https://github.com/101arrowz/fflate
 - **clsx** (MIT) — https://github.com/lukeed/clsx
+- **LobeHub Icons (`@lobehub/icons-static-svg`)** (MIT) — https://github.com/lobehub/lobe-icons (official AI brand SVG icons embedded in README documentation assets under `docs/assets/`)
 
 ---
 
