@@ -54,8 +54,8 @@
 | **Setup** | **No sign-up, no login** — scan a QR code and go | Often requires account login or configuring a managed workspace |
 | **Existing Sessions** | **Auto-discovers existing PC sessions** in-place — no need to reorganize projects | Built around creating new managed workspaces or Git worktrees inside the tool |
 | **Interaction Design** | **Mobile-first** — every layout and gesture designed for phone use (swipeable diffs, lazy pinch-zoom, one-tap route switch) | Desktop-first hub with mobile primarily as a companion monitor/approver |
-| **Footprint** | **Ultra-lightweight** — standalone Android APK is only **1.89 MB** | Heavier full desktop + mobile suite footprint |
-| **Agent Handoff & Memory** | **Switch agents anytime mid-thread** (32K context handoff) while carrying over your project notes & `ai-memory` | Agents typically run in separate tasks/worktrees rather than inheriting one live thread and local project memory |
+| **Mobile APK Size** | **Ultra-lightweight** — standalone Android APK is only **1.89 MB** | Mobile package is around **127 MB** |
+| **Project Memory & Handoff** | Switch agents anytime mid-thread (32K context handoff) with **unified cross-agent project memory** (project notes + local `ai-memory` knowledge & cross-project MCP) | Supports switching agents to continue conversations, but lacks unified cross-agent project memory like `ai-memory` |
 
 ---
 
