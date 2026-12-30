@@ -29,6 +29,7 @@
 
 .appName {
   min-width: 0;
+  margin-right: auto;
   padding-left: 4px;
   overflow: hidden;
   font-size: 20px;

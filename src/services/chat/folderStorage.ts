@@ -4,6 +4,7 @@ const ACTIVE_FOLDER_KEY = 'chat-demo:active-folder'
 const FOLDER_PREFIX = 'chat-demo:folder:'
 export const CHAT_MEMORY_STORAGE_KEY = 'chat-demo:chat-memory'
 export const DIARY_STORAGE_KEY = 'chat-demo:diary-enabled-at'
+export const LEGACY_CREDENTIALS = 'chat-demo:legacy-endpoint-keys'
 
 /** 这些旧 key 都属于文件夹；语言、主题等全局 UI 设置不在此列表中。 */
 const FOLDER_SETTINGS_KEYS = [
@@ -12,6 +13,7 @@ const FOLDER_SETTINGS_KEYS = [
   'chat-demo:selected-model',
   'chat-demo:dream-model',
   'chat-demo:provider-profiles',
+  LEGACY_CREDENTIALS,
   'chat-demo:thinking',
   'chat-demo:search',
   'chat-demo:compact',

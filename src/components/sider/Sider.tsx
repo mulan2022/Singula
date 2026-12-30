@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconCheckOutline16, IconDataOutline16, IconPanelLeftOutline16, IconSearchOutline16,
-  IconSettingsOutline16, NewChatIcon, IconStar16,
+  IconSettingsOutline16, NewChatIcon, IconStar16, IconFolderOutline16,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { searchConversations, type ConversationMatch } from '../../services/chat/searchConversations.js'
@@ -122,6 +122,17 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       <div className={styles.brandArea} data-testid="sider-brand">
         <div className={styles.top}>
           <span className={styles.appName}>{t('appName')}</span>
+          <IconButton
+            size="m"
+            icon={<IconFolderOutline16 />}
+            aria-label={t('chatFiles')}
+            tooltip={t('chatFiles')}
+            tooltipPlacement="bottom"
+            onClick={() => {
+              closeMobileSider()
+              window.dispatchEvent(new Event('singula-open-chat-files'))
+            }}
+          />
           <IconButton
             size="m"
             icon={<IconPanelLeftOutline16 />}

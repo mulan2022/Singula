@@ -1,13 +1,14 @@
 import { createId } from '../../utils/id.js'
+import { discoverCredentials, exportSharedKeys, transferSetting } from '../apiCredentials.js'
 import { storedSummary, transferHistory } from './db.js'
 import {
-  CHAT_MEMORY_STORAGE_KEY, DIARY_STORAGE_KEY, getActiveFolderId, readFolderValue, scopedStorageKey, writeFolderValue,
+  CHAT_MEMORY_STORAGE_KEY, DIARY_STORAGE_KEY, LEGACY_CREDENTIALS, getActiveFolderId, readFolderValue, scopedStorageKey, writeFolderValue,
 } from './folderStorage.js'
 import { base64, decode, encode, partSize } from './historyNative.js'
 import type { ChatFolder } from './types.js'
 
 const apiKeys = ['api-key', 'provider-profiles', 'selected-model', 'dream-model', 'image-generation', 'sampling']
-  .map(name => 'chat-demo:' + name)
+  .map(name => 'chat-demo:' + name).concat(LEGACY_CREDENTIALS)
 const allKeys = [...apiKeys, 'chat-demo:thinking', 'chat-demo:search', 'chat-demo:compact',
   DIARY_STORAGE_KEY, CHAT_MEMORY_STORAGE_KEY]
 const tables = ['sessions', 'files', 'diaries'] as const
@@ -15,7 +16,7 @@ type Send = (part: string) => Promise<void>
 type Pull = () => Promise<string>
 type Progress = (count: number, total: number) => void
 type Folder = { name: string; id: string; settings: Record<string, string | null> }
-type Manifest = { active: string; folders: Folder[]; total: number; sessions: number; api: boolean }
+type Manifest = { active: string; folders: Folder[]; total: number; sessions: number; api: boolean; sharedKeys?: string }
 
 function requireValid(ok: unknown): asserts ok {
   if (!ok) { throw new Error('Invalid phone transfer') }
@@ -61,7 +62,7 @@ export const sendPhoneData = async (api: boolean, send: Send, progress: Progress
       id, name,
       settings: Object.fromEntries((api ? apiKeys : allKeys).map(key => [
         key, key === CHAT_MEMORY_STORAGE_KEY ? memory(readFolderValue(id, key)) :
-          localStorage.getItem(scopedStorageKey(id, key)),
+          transferSetting(id, key),
       ])),
     }))
     const groups = api ? [] : await Promise.all(tables.map(async table => ({
@@ -69,7 +70,7 @@ export const sendPhoneData = async (api: boolean, send: Send, progress: Progress
     })))
     const total = groups.reduce((n, group) => n + group.keys.length, 0)
     const sessions = groups[0]?.keys.length ?? 0
-    const header: Manifest = { active: getActiveFolderId(), folders, total, sessions, api }
+    const header: Manifest = { active: getActiveFolderId(), folders, total, sessions, api, sharedKeys: exportSharedKeys() }
     await sendRow(send, header)
     let count = 0
     progress(0, total)
@@ -98,7 +99,7 @@ export const receivePhoneData = async (api: boolean, pull: Pull, progress: Progr
   const written: [string, string][] = []
   const now = Date.now()
   try {
-    return await transferHistory('write', async tx => {
+    const result = await transferHistory('write', async tx => {
       for (const item of header.folders) {
         requireValid(typeof item.id === 'string' && !ids.has(item.id) && typeof item.name === 'string' && item.name.trim())
         const id = createId()
@@ -137,7 +138,7 @@ export const receivePhoneData = async (api: boolean, pull: Pull, progress: Progr
         const id = folders[index].id
         for (const key of api ? apiKeys : allKeys) {
           const value = item.settings[key]
-          if (value === null || (key === 'chat-demo:dream-model' && value === undefined)) { continue }
+          if (value === null || (value === undefined && (key === 'chat-demo:dream-model' || key === LEGACY_CREDENTIALS))) { continue }
           requireValid(typeof value === 'string')
           written.push([id, key])
           if (key === CHAT_MEMORY_STORAGE_KEY) {
@@ -150,6 +151,8 @@ export const receivePhoneData = async (api: boolean, pull: Pull, progress: Progr
       }
       return { sessions, count: folders.length, folders, active }
     })
+    discoverCredentials(header.sharedKeys)
+    return result
   } catch (error) {
     for (const [id, key] of written) {
       try { writeFolderValue(id, key, null) } catch { /* No published folder references this ID. */ }

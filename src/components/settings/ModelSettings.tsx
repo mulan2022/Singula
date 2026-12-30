@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import { IconPhotoOutline16, IconSettingsOutline16, IconThinkOutline16 } from '../base/icons.js'
 import { SettingsList, SettingsRow } from './SettingsList.js'
+import { chatRoute, imageRoute, savedAddresses, sharedKey } from '../../services/apiCredentials.js'
+import { showToast } from '../base/toastState.js'
 import {
   imageProviders, isGatewayImage, isPinnedImage, qwenImageModels, validImageModel, validQwenWorkspaceId,
   type ImageProvider, type QwenImageRegion,
@@ -20,6 +22,7 @@ import {
 } from '../../services/api/providers.js'
 import {
   getProviderKey,
+  imageCredentialRoute,
   imageGatewayKey,
   setApiKey,
   setImageGeneration,
@@ -284,9 +287,11 @@ const ImageModelSettings = () => {
     return () => controller.abort()
   }, [gateway, gatewayKey, route, imageRefresh, t])
   const saved = profiles[provider]
-  const apiKey = gateway ? gatewayKey : key.trim() || saved?.apiKey || ''
   const modelId = model.trim()
   const workspace = workspaceId.trim()
+  const routeKey = imageRoute(provider, workspace, region)
+  const savedKey = saved && imageCredentialRoute(saved) === routeKey ? saved.apiKey : sharedKey(routeKey)
+  const apiKey = gateway ? gatewayKey : key.trim() || savedKey
   const canSave = !!apiKey && (gateway ? imageIds.includes(modelId) : validImageModel(modelId))
     && (provider !== 'qwen' || !workspace || validQwenWorkspaceId(workspace))
   const providerLabel = (id: ImageProvider) => id === 'gateway' ? t('imageProviderGateway')
@@ -357,15 +362,21 @@ const ImageModelSettings = () => {
       </> : <label>
         {t('imageApiKey')}
         <input type="password" autoComplete="off" value={key}
-          placeholder={saved ? t('modelKeySaved') : t('apiKeyPlaceholder')}
+          placeholder={savedKey ? t('modelKeySaved') : t('apiKeyPlaceholder')}
           onChange={({ target }) => setKey(target.value)} />
       </label>}
+      {!gateway && <p>{t('modelSharedKey')}</p>}
       <div className={styles.actions}>
         <Button size="s" disabled={!canSave} onClick={() => {
           const fields = { apiKey, model: modelId }
-          setImageGeneration(provider === 'qwen'
-            ? { ...fields, provider, workspaceId: workspace, region: workspace ? region : 'cn-beijing' }
-            : { ...fields, provider })
+          try {
+            setImageGeneration(provider === 'qwen'
+              ? { ...fields, provider, workspaceId: workspace, region: workspace ? region : 'cn-beijing' }
+              : { ...fields, provider }, key)
+          } catch {
+            showToast({ key: 'modelKeySaveFailed', type: 'error' })
+            return
+          }
           setKey('')
         }}>{t('imageSave')}</Button>
         {active ? <Button size="s" variant="outlined" onClick={() => {
@@ -445,11 +456,12 @@ const channelCatalog = (models: readonly string[]) => {
 const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
   const t = useTranslate()
   const profile = useSettings((state) => state.providerProfiles[provider])
-  const savedKey = useSettings((state) => getProviderKey(state, provider))
+  const configuredKey = useSettings((state) => getProviderKey(state, provider))
   const current = useSettings((state) => state.selectedModel)
   const config = providers[provider]
   const [key, setKey] = useState('')
-  const [base, setBase] = useState(profile?.base ?? config.base)
+  const [addresses] = useState(() => savedAddresses(provider).filter(address => address !== gatewayModelBase))
+  const [base, setBase] = useState(profile?.base ?? (config.base || (addresses.length === 1 ? addresses[0] : '')))
   const [models, setModels] = useState(() => {
     const saved = profile?.models ?? config.models
     return provider === 'custom' && base === gatewayModelBase ? saved.filter(id => !isGatewayImage(id)) : saved
@@ -470,6 +482,8 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
   const requestRef = useRef<AbortController | null>(null)
   const editableBase = ['kimi', 'glm', 'qwen', 'hunyuan', 'openai', 'claude', 'custom', 'custom-anthropic'].includes(provider)
   const validBase = validProviderBase(provider, base)
+  const savedKey = !validBase ? '' : validBase === (profile?.base ?? config.base)
+    ? configuredKey : sharedKey(chatRoute(provider, validBase))
   const apiKey = key.trim() || savedKey
   useEffect(() => () => requestRef.current?.abort(), [])
 
@@ -522,11 +536,13 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
           onChange={(event) => setKey(event.target.value)}
         />
       </label>
+      <p>{t('modelSharedKey')}</p>
       {provider === 'custom' ? (
         <>
           <div className={styles.actions}>
             <Button size="s" variant="outlined" disabled={loading} onClick={() => {
-              const next = base === gatewayModelBase ? '' : gatewayModelBase
+              const next = base === gatewayModelBase ? (addresses.length === 1 ? addresses[0] : '') : gatewayModelBase
+              setKey('')
               setBase(next)
               setEmptyChannel('')
               setModel('')
@@ -542,6 +558,7 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
           {t('modelApiBase')}
           <input
             type="url"
+            list={addresses.length ? 'saved-api-addresses' : undefined}
             autoComplete="off"
             placeholder={provider === 'custom' || provider === 'custom-anthropic' ? 'https://example.com/v1' : undefined}
             value={base}
@@ -552,6 +569,9 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
               setModels(config.models)
             }}
           />
+          {addresses.length > 0 && <datalist id="saved-api-addresses">
+            {addresses.map(address => <option value={address} key={address} />)}
+          </datalist>}
           {!validBase ? <span role="alert">{t('modelInvalidBase')}</span> : null}
         </label>
       ) : null}
@@ -636,18 +656,21 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
             if (!validBase || !model.trim() || !apiKey) {
               return
             }
-            if (provider === 'deepseek' && key.trim()) {
-              setApiKey(key.trim())
+            try {
+              if (provider === 'deepseek' && key.trim()) { setApiKey(key.trim()) }
+              setProviderProfile(provider, {
+                apiKey: provider === 'deepseek' ? undefined : apiKey,
+                base: validBase,
+                models,
+                model: model.trim(),
+                ...(provider === 'custom-anthropic' ? { anthropicAuth } : {}),
+                ...((profile?.base ?? config.base) === validBase && profile?.reasoning
+                  ? { reasoning: profile.reasoning } : {}),
+              }, provider === 'deepseek' ? '' : key)
+            } catch {
+              setStatus(t('modelKeySaveFailed'))
+              return
             }
-            setProviderProfile(provider, {
-              apiKey: provider === 'deepseek' ? undefined : apiKey,
-              base: validBase,
-              models,
-              model: model.trim(),
-              ...(provider === 'custom-anthropic' ? { anthropicAuth } : {}),
-              ...((profile?.base ?? providers[provider].base) === validBase && profile?.reasoning
-                ? { reasoning: profile.reasoning } : {}),
-            })
             setSelectedModel({ provider, model: model.trim() })
             setKey('')
             setStatus(t('modelApplied'))

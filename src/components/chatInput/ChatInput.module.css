@@ -1,4 +1,5 @@
 .wrapper {
+  container-type: inline-size;
   --line-height: 24px;
   --input-padding-top: 12px;
   display: flex;
@@ -341,6 +342,7 @@
 
   .effort {
     gap: 3px;
+    min-width: 40px;
     max-width: 112px;
 
     &.selected {
@@ -354,36 +356,52 @@
   }
 }
 
-@media (max-width: 480px) {
-  .gateway .toggleLabel {
+@container (max-width: 480px) {
+  .toggles .toggleLabel {
     display: none;
   }
 
   .functionRow:has(.toggles) {
     gap: 4px;
     padding-inline: 8px;
-    flex-wrap: wrap;
 
     .right {
       gap: 1px;
     }
 
-    .toggles:not(.gateway) {
+    .toggles {
       gap: 4px;
-      flex-basis: 88px;
-
-      &:has(> :nth-child(3)) {
-        flex-basis: 126px;
-      }
 
       .toggle {
         padding-inline: 8px;
       }
-    }
 
-    .gateway {
-      flex-basis: 170px;
+      .model { min-width: 48px; }
     }
+  }
+}
+
+@container (max-width: 390px) {
+  .gateway .effort > svg:first-child { display: none; }
+  .gateway .effort { max-width: 76px; }
+  .right .sendButton { margin-left: 2px; }
+}
+
+@container (max-width: 345px) {
+  .functionRow:has(.toggles) {
+    gap: 2px;
+    padding-inline: 6px;
+    .toggles .toggle { padding-inline: 6px; }
+    .right { gap: 0; }
+  }
+  .gateway .effort { max-width: 40px; }
+  .gateway .effort > svg:last-child { display: none; }
+}
+
+@container (max-width: 277px) {
+  .functionRow:has(.toggles) {
+    flex-wrap: wrap;
+    .toggles { flex-basis: 100%; }
   }
 }
 

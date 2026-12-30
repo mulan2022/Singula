@@ -182,6 +182,10 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
     await send('Emulation.setDeviceMetricsOverride', { width, height: 830, deviceScaleFactor: 2, mobile: true })
     await waitFor(() => evaluate(`(() => {
       const nodes = ['button[aria-label=推理强度]', 'button[aria-label=切换模型]', '[role=dialog][aria-label=推理强度]']
+      const send = document.querySelector('button[aria-label=发送]')?.getBoundingClientRect()
+      const model = document.querySelector(nodes[1])?.getBoundingClientRect()
+      if (!send || !model || Math.abs(send.y - model.y) > 2 || send.right > innerWidth) return false
+      if (document.querySelector('#chat-panel button[aria-label=聊天文件]')) return false
       return nodes.every(s => {
         const r = document.querySelector(s)?.getBoundingClientRect()
         return r && r.left >= 0 && r.right <= innerWidth && r.width >= 40 && r.top >= 0 && r.bottom <= innerHeight

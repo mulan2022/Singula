@@ -1,11 +1,12 @@
 import { create } from 'zustand'
+import { chatRoute, discoverCredentials, imageRoute, keepLegacyKey, saveSharedKey, sharedKey } from './apiCredentials.js'
 import {
   isImageProvider, isPinnedImage, isQwenImageModel, isQwenImageRegion, validImageModel, validQwenWorkspaceId,
   type ImageGenerationSettings, type ImageProvider,
 } from './api/imageProviders.js'
 import type { TtsVoice } from './api/speech.js'
 import {
-  defaultModel, gatewayModelBase, isProvider, providers, normalizeSampling, reasoningEfforts, validProviderBase,
+  defaultModel, gatewayModelBase, isProvider, providerIds, providers, normalizeSampling, reasoningEfforts, validProviderBase,
   type ModelSelection, type ProviderId, type ProviderProfile, type SamplingSettings,
 } from './api/providers.js'
 import { normalizeLocation, type UserLocation } from './location.js'
@@ -142,15 +143,16 @@ const readDreamModel = (folderId: string): DreamModel | null => {
   return null
 }
 
-const readProfiles = (folderId: string): Settings['providerProfiles'] => {
+const readProfiles = (folderId: string, resolveKeys = true): Settings['providerProfiles'] => {
   try {
     const saved = JSON.parse(readFolderValue(folderId, KEYS.providerProfiles) ?? '{}')
     const profiles: Settings['providerProfiles'] = {}
     for (const [provider, value] of Object.entries(saved ?? {})) {
       if (!isProvider(provider) || !value || typeof value !== 'object') {continue}
       const profile = value as ProviderProfile
+      const base = typeof profile.base === 'string' ? validProviderBase(provider, profile.base) : undefined
       profiles[provider] = {
-        apiKey: typeof profile.apiKey === 'string' ? profile.apiKey : undefined,
+        apiKey: (!profile.base || base) && typeof profile.apiKey === 'string' ? profile.apiKey : undefined,
         model: typeof profile.model === 'string' ? profile.model : undefined,
         ...(provider === 'custom-anthropic' && profile.anthropicAuth === 'bearer'
           ? { anthropicAuth: 'bearer' as const } : {}),
@@ -158,10 +160,17 @@ const readProfiles = (folderId: string): Settings['providerProfiles'] => {
           showSummary: typeof profile.reasoning.showSummary === 'boolean' ? profile.reasoning.showSummary : undefined,
           effort: reasoningEfforts.find((value) => value === profile.reasoning?.effort),
         } } : {}),
-        base: typeof profile.base === 'string' ? validProviderBase(provider, profile.base) : undefined,
+        base,
         models: Array.isArray(profile.models)
           ? profile.models.filter((model): model is string => typeof model === 'string')
           : undefined,
+      }
+    }
+    if (resolveKeys) {
+      for (const provider of providerIds) {
+        if (provider === 'deepseek' || profiles[provider]?.apiKey) { continue }
+        const apiKey = sharedKey(chatRoute(provider, profiles[provider]?.base), folderId)
+        if (apiKey) { profiles[provider] = { ...profiles[provider], apiKey } }
       }
     }
     return profiles
@@ -191,14 +200,16 @@ const readSampling = (folderId: string): SamplingSettings => {
   }
 }
 
-const readImageProfile = (raw: unknown): ImageGenerationSettings | null => {
+const readImageProfile = (raw: unknown, resolveKeys: boolean, folderId: string): ImageGenerationSettings | null => {
   if (!raw || typeof raw !== 'object') { return null }
-  const { provider, model, apiKey, workspaceId = '', region } = raw as Record<string, unknown>
+  const { provider, model, apiKey: saved, workspaceId = '', region } = raw as Record<string, unknown>
   if (provider === 'gateway') {
     return typeof model === 'string' && isPinnedImage(model) ? { provider, model, apiKey: '' } : null
   }
-  if (!isImageProvider(provider) || typeof model !== 'string' || !validImageModel(model)
-      || typeof apiKey !== 'string' || !apiKey.trim()) { return null }
+  if (!isImageProvider(provider) || typeof model !== 'string' || !validImageModel(model)) { return null }
+  const route = imageRoute(provider, typeof workspaceId === 'string' ? workspaceId : '', typeof region === 'string' ? region : undefined)
+  const apiKey = (typeof saved === 'string' && saved.trim()) || (resolveKeys ? sharedKey(route, folderId) : '')
+  if (resolveKeys && !apiKey) { return null }
   if (provider === 'qwen') {
     if (!isQwenImageModel(model)) { return null }
     if (workspaceId === '') {
@@ -210,18 +221,18 @@ const readImageProfile = (raw: unknown): ImageGenerationSettings | null => {
   return { provider, model, apiKey }
 }
 
-const readImageGeneration = (folderId: string): Pick<Settings, 'imageGeneration' | 'imageProfiles'> => {
+const readImageGeneration = (folderId: string, resolveKeys = true): Pick<Settings, 'imageGeneration' | 'imageProfiles'> => {
   const imageProfiles: ImageProfiles = {}
   try {
     const raw: unknown = JSON.parse(readFolderValue(folderId, KEYS.imageGeneration) ?? 'null')
-    const previous = readImageProfile(raw)
+    const previous = readImageProfile(raw, resolveKeys, folderId)
     if (previous) {
       return { imageGeneration: previous, imageProfiles: { [previous.provider]: previous } }
     }
     if (!raw || typeof raw !== 'object') { return { imageGeneration: null, imageProfiles } }
     const { active, profiles } = raw as Record<string, unknown>
     for (const candidate of Object.values(profiles && typeof profiles === 'object' ? profiles : {})) {
-      const profile = readImageProfile(candidate)
+      const profile = readImageProfile(candidate, resolveKeys, folderId)
       if (profile) { imageProfiles[profile.provider] = profile }
     }
     if (isImageProvider(active)) {
@@ -234,17 +245,34 @@ const readImageGeneration = (folderId: string): Pick<Settings, 'imageGeneration'
 }
 
 // Only the custom Gateway profile owns the key. Resolve it again on folder or credential changes.
-export const imageGatewayKey = (custom?: ProviderProfile) =>
-  custom?.base === gatewayModelBase && /^sk-local-[a-f0-9]{48}$/.test(custom.apiKey ?? '') ? custom.apiKey ?? '' : ''
+export const imageGatewayKey = (custom?: ProviderProfile, folderId = getActiveFolderId()) => {
+  const key = custom?.base === gatewayModelBase ? custom.apiKey : sharedKey(chatRoute('custom', gatewayModelBase), folderId)
+  return key && /^sk-local-[a-f0-9]{48}$/.test(key) ? key : ''
+}
 
-const bindImageKey = (active: ImageGenerationSettings | null, custom?: ProviderProfile) =>
-  active?.provider === 'gateway' ? { ...active, apiKey: imageGatewayKey(custom) } : active
+const bindImageKey = (active: ImageGenerationSettings | null, custom?: ProviderProfile, folderId?: string) =>
+  active?.provider === 'gateway' ? { ...active, apiKey: imageGatewayKey(custom, folderId) } : active
 
-export const setImageGeneration = (settings: ImageGenerationSettings | null) => {
-  const imageProfiles = { ...useSettings.getState().imageProfiles }
-  if (settings) { imageProfiles[settings.provider] = settings.provider === 'gateway' ? { ...settings, apiKey: '' } : settings }
-  writeFolderValue(getActiveFolderId(), KEYS.imageGeneration, JSON.stringify({ active: settings?.provider ?? null, profiles: imageProfiles }))
-  useSettings.setState({ imageGeneration: bindImageKey(settings, useSettings.getState().providerProfiles.custom), imageProfiles })
+export const imageCredentialRoute = (settings: ImageGenerationSettings) => settings.provider === 'qwen'
+  ? imageRoute(settings.provider, settings.workspaceId, settings.region) : imageRoute(settings.provider)
+
+export const setImageGeneration = (settings: ImageGenerationSettings | null, enteredKey = '') => {
+  const id = getActiveFolderId()
+  if (settings && enteredKey.trim() && settings.provider !== 'gateway') {
+    saveSharedKey(imageCredentialRoute(settings), enteredKey)
+  }
+  const { imageProfiles } = readImageGeneration(id, false)
+  if (settings) {
+    const old = imageProfiles[settings.provider]
+    if (old && imageCredentialRoute(old) !== imageCredentialRoute(settings)) {
+      keepLegacyKey(id, imageCredentialRoute(old), old.apiKey)
+    }
+    const override = old && imageCredentialRoute(old) === imageCredentialRoute(settings) ? old.apiKey : ''
+    imageProfiles[settings.provider] = { ...settings, apiKey: override }
+  }
+  writeFolderValue(id, KEYS.imageGeneration, JSON.stringify({ active: settings?.provider ?? null, profiles: imageProfiles }))
+  useSettings.setState({ imageGeneration: bindImageKey(settings, useSettings.getState().providerProfiles.custom),
+    imageProfiles: readImageGeneration(id).imageProfiles })
 }
 
 type FolderSettings = Pick<Settings,
@@ -257,9 +285,9 @@ export const readFolderSettings = (folderId: string): FolderSettings => {
   const profile = providerProfiles[selectedModel.provider]
   if (profile && !profile.model) { profile.model = selectedModel.model }
   return {
-    apiKey: readFolderValue(folderId, KEYS.apiKey),
+    apiKey: readFolderValue(folderId, KEYS.apiKey) || sharedKey(chatRoute('deepseek'), folderId) || null,
     imageProfiles,
-    imageGeneration: bindImageKey(imageGeneration, providerProfiles.custom),
+    imageGeneration: bindImageKey(imageGeneration, providerProfiles.custom, folderId),
     selectedModel,
     dreamModel: readDreamModel(folderId),
     providerProfiles,
@@ -281,6 +309,7 @@ export const useSettings = create<Settings>(() => ({
 
 /** 回复与压缩全部停止后调用，避免把新文件夹配置用于旧请求。 */
 export const activateSettingsFolder = (folderId: string) => {
+  discoverCredentials()
   useSettings.setState(readFolderSettings(folderId))
 }
 
@@ -306,8 +335,8 @@ export const setTtsVoice = (ttsVoice: TtsVoice) => {
 }
 
 export const setApiKey = (apiKey: string | null) => {
-  writeFolderValue(getActiveFolderId(), KEYS.apiKey, apiKey)
-  useSettings.setState({ apiKey })
+  saveSharedKey(chatRoute('deepseek'), apiKey)
+  useSettings.setState({ apiKey: apiKey?.trim() || null })
 }
 
 export const getProviderKey = (settings: Pick<Settings, 'apiKey' | 'providerProfiles'>, provider: ProviderId): string =>
@@ -328,9 +357,20 @@ export const setSelectedModel = (selectedModel: ModelSelection) => {
   useSettings.setState({ selectedModel })
 }
 
-export const setProviderProfile = (provider: ProviderId, profile: ProviderProfile) => {
-  const providerProfiles = { ...useSettings.getState().providerProfiles, [provider]: profile }
-  writeFolderValue(getActiveFolderId(), KEYS.providerProfiles, JSON.stringify(providerProfiles))
+export const setProviderProfile = (provider: ProviderId, profile: ProviderProfile, enteredKey = '') => {
+  const id = getActiveFolderId()
+  const route = chatRoute(provider, profile.base)
+  if (enteredKey.trim()) { saveSharedKey(route, enteredKey) }
+  // Persist the folder's model metadata, never a copy of its resolved global key.
+  const raw = readProfiles(id, false)
+  const old = raw[provider]
+  if (old && chatRoute(provider, old.base) !== route) {
+    keepLegacyKey(id, chatRoute(provider, old.base), old.apiKey)
+  }
+  const override = old && chatRoute(provider, old.base) === route ? old.apiKey : undefined
+  raw[provider] = { ...profile, apiKey: override }
+  writeFolderValue(id, KEYS.providerProfiles, JSON.stringify(raw))
+  const providerProfiles = readProfiles(id)
   useSettings.setState({ providerProfiles, imageGeneration: bindImageKey(useSettings.getState().imageGeneration, providerProfiles.custom) })
 }
 

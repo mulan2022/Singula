@@ -120,7 +120,8 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | 弹层基座（菜单 / 选择器 / 模态 / 提示 / Tooltip 定位） | `base/Modal.tsx:13`、`Menu.tsx:16`、`Select.tsx:14`、`Toast.tsx:7`、`Tooltip.tsx:15`、`anchored.ts:85 useAnchoredPosition` / `:203 useDismiss` | |
 | 设置面板 | `settings/SettingsDialog.tsx:54` → `SettingsContent:222`（页面栈）、`SettingsHome:112`（首页）、`SettingsList.tsx`（共用列表和条目）、`SettingCell:701`、`HistoryBackup:675` | |
 | 模型 / 服务商表单 | `settings/ModelSettings.tsx:36`（聊天 `:62`、采样 `:86`、生图 `:247`、Gateway `:382`、服务商 `:445`）、`ApiKeyField.tsx`、`useApiKeyForm.ts` | |
-| 手机工具设置（捕获 / OCR / 心跳） | `settings/PhoneToolsSettings.tsx:14`（`OcrSettingsPanel:178`）、`CapturePreview.tsx:9` | |
+| 手机工具设置（捕获 / OCR / 心跳） | `settings/PhoneToolsSettings.tsx`（含 `OcrSettingsPanel`）、`PhoneToolsSettings.module.css`、`CapturePreview.tsx` | |
+| 浏览和复用聊天文件 | `sider/Sider.tsx` 顶部入口 → `chatInput/ChatInput.tsx` → `chatInput/ChatFilesDialog.tsx` | |
 | 后台接收回复引导 | `settings/BackgroundReplyGuide.tsx` 在 `App.tsx` 首次启动时显示，之后从 `PhoneToolsSettings.tsx` 打开。通知状态和应用信息通过 `phoneBridge.ts` → `PhoneToolsBridge.java` 获取。测试见 `scripts/tests/code-tab-browser.mjs dist`。 | |
 | 聊天记忆面板 | `settings/ChatMemorySettings.tsx:316`（`MemorySource:38`、`EditMemory:71`、`SemanticRecall:146`、`RecallPreview:270`）、`DreamSessionPicker.tsx` | |
 | 收藏界面 | `favorites/FavoritesDialog.tsx:16`、`RequestCaptureView.tsx:8` | |
@@ -196,7 +197,7 @@ Chat 扫码换机 → `components/settings/PhoneTransfer.tsx`、`services/chat/p
 
 | 想改什么 | 打开 |
 | --- | --- |
-| 设置项（Key、模型、语言、主题、音色、思考、搜索、压缩阈值） | `services/settings.ts`（`KEYS` 表在 `:34`，全部按文件夹作用域） |
+| 设置项（Key、模型、语言、主题、音色、思考、搜索、压缩阈值） | `services/settings.ts`、`services/apiCredentials.ts`。同一服务商和地址的密钥全局共享，旧文件夹优先使用原值直至手动保存新密钥。模型与推理选项仍按文件夹保存。测试见 `scripts/tests/shared-credentials.mjs` |
 | 新增设置项的标准动作 | ①`settings.ts` 加字段 + `KEYS` 条目 + `setXxx` ②`folderStorage` 已自动按 folder 隔离 ③UI 加在 `SettingsDialog` 对应分节 |
 | 文件夹作用域存储 | `chat/folderStorage.ts`（`readFolderValue:42`、`writeFolderValue:50`、`migrateLegacyFolderStorage:63`） |
 | IndexedDB 表 / 版本迁移 | `chat/db.ts`（`DB_VERSION=15`，表：`folders` `sessions` `sessionSummaries` `files` `sessionsStaging` `filesStaging` `requestJournals` `requestPayloads` `favorites` `favoriteSnapshots` `diaries`） |
@@ -354,7 +355,7 @@ Web 侧的类型声明分散在各调用文件顶部的 `declare global { interf
 | 历史导入暂存 | `sessionsStaging` / `filesStaging`，空归档不能触发清空 | `db.ts addStagingSession` → `commitStaging` |
 | 记忆库、活动文件夹 | Android 以两份带校验的私有文件为准，Web 使用 localStorage | `folderStorage.ts`、`HistoryFiles.java` |
 | Android 本机快照 | `no_backup/singula-history-recovery/`，轮换两份自动快照，独立保留最近一次重要操作前的快照 | `HistoryVault.java`、`HistoryFiles.java` |
-| 设置、Key、模型、语言、主题 | localStorage（按文件夹） | `services/settings.ts` |
+| 设置、Key、模型、语言、主题 | localStorage（密钥、语言、主题全局，模型按文件夹） | `services/settings.ts`、`services/apiCredentials.ts` |
 | 未发送草稿 | 当前页面内存 | `chat/drafts.ts` |
 | 手机工具开关、OCR 参数、心跳计划 | Android `SharedPreferences`（按文件夹哈希命名） | `PhoneToolsBridge.prefs` |
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 export async function checkAndroidVoice({ send, evaluate, waitFor, click, hasText, setValue }) {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.removeItem('chat-demo:api-key')
+    localStorage.removeItem('chat-demo:shared-credentials-v1')
     localStorage.removeItem('chat-demo:folder:default:chat-demo:api-key')
     if (sessionStorage.cloudVoice) {
       localStorage.setItem('chat-demo:folder:default:chat-demo:api-key','mock-voice-key')
@@ -77,7 +78,7 @@ export async function checkAndroidVoice({ send, evaluate, waitFor, click, hasTex
   await listen()
   assert.equal(await evaluate('cloud'),false)
   await evaluate("voice('composer',currentVoice,'missingKey')")
-  await hasText('当前文件夹的「设置 → 数据管理」')
+  await hasText('「设置 → 数据管理」中配置 DeepSeek API Key')
   assert.equal(await value(),'前系统转写后')
   const floating = async () => {
     await evaluate('window.setFloating(true)')

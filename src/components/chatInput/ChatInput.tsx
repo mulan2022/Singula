@@ -5,7 +5,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import {
   IconCheckOutline16,
   IconChevronDownOutline14,
-  IconFolderOutline16,
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
   IconPhotoOutline16,
@@ -115,6 +114,14 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   const draft = useDrafts(() => getDraft(sessionId, folderId))
   const { text, attachments } = draft
   const [filesOpen, setFilesOpen] = useState(false)
+  useEffect(() => {
+    if (compact) { return }
+    const open = () => {
+      if (!useChatStore.getState().importingHistory) { setFilesOpen(true) }
+    }
+    window.addEventListener('singula-open-chat-files', open)
+    return () => window.removeEventListener('singula-open-chat-files', open)
+  }, [compact])
   const setText = (value: string) => setDraftText(sessionId, value)
   const streaming = useChatStore(
     (state) => sessionId !== null && isChatInputBusy(state, sessionId)
@@ -409,15 +416,6 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             tooltip={t('uploadFile')}
             disabled={importingHistory}
             onClick={() => ensureApiKey() && fileInputRef.current?.click()}
-          /> : null}
-          {!compact ? <IconButton
-            size="m"
-            tone="primary"
-            icon={<IconFolderOutline16 />}
-            aria-label={t('chatFiles')}
-            tooltip={t('chatFiles')}
-            disabled={importingHistory}
-            onClick={() => setFilesOpen(true)}
           /> : null}
           {filesOpen && !importingHistory && !compact ? (
             <ChatFilesDialog folderId={folderId} sessionId={sessionId} onClose={() => setFilesOpen(false)} onAttach={(file) => {

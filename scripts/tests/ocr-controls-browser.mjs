@@ -146,12 +146,17 @@ const transform=body=>{
   }
   const pageText = () => evaluate('document.body?.innerText || ""')
   const hasText = (text) => waitFor(async () => (await pageText()).includes(text))
-  const click = (text) => evaluate(`(() => {
-    const b = [...document.querySelectorAll('button')].find(x =>
-      x.getClientRects().length && !x.disabled &&
-      (x.innerText.trim() === ${JSON.stringify(text)} || x.getAttribute('aria-label') === ${JSON.stringify(text)}));
-    if (!b) throw Error('Button missing: ' + ${JSON.stringify(text)}); b.click()
-  })()`)
+  const click = async (text) => {
+    if (text === '发送') {
+      await waitFor(() => evaluate('!!document.querySelector("button[aria-label=发送][aria-disabled=false]")'))
+    }
+    return evaluate(`(() => {
+      const b = [...document.querySelectorAll('button')].find(x =>
+        x.getClientRects().length && !x.disabled &&
+        (x.innerText.trim() === ${JSON.stringify(text)} || x.getAttribute('aria-label') === ${JSON.stringify(text)}));
+      if (!b) throw Error('Button missing: ' + ${JSON.stringify(text)}); b.click()
+    })()`)
+  }
   const waitForButton = (text) => waitFor(() => evaluate(`[...document.querySelectorAll('button')].some(
     b => b.getClientRects().length && !b.disabled && b.innerText.trim() === ${JSON.stringify(text)})`))
   const type = async (text) => {

@@ -184,7 +184,7 @@ try {
   })
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail })
   const evaluate = async (expression) => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true })
     if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails))
     return result.result.value
   }
@@ -671,6 +671,30 @@ try {
     assert.equal((await readStore('favoriteSnapshots')).length, 2)
     await click('关闭')
 
+    const editModel = async () => {
+      await click('设置')
+      await click('模型与 API')
+      await click('聊天模型')
+      await hasText('保存并切换')
+    }
+    await editModel()
+    await click('保存并切换')
+    await hasText('已切换，下一条消息将使用此模型')
+    assert.equal(await localValue(scopedKey(workId, 'chat-demo:api-key')), 'work-key')
+    assert.equal(await localValue(scopedKey('default', 'chat-demo:api-key')), 'legacy-key')
+    await setDialogInput('new-shared-fixture')
+    await click('保存并切换')
+    await click('关闭')
+    await selectFolder('主文件夹')
+    await editModel()
+    assert.equal(await evaluate('document.querySelector(\'[role=dialog] input[type=password]\').placeholder'), '已保存，留空沿用')
+    assert.equal(await localValue(scopedKey('default', 'chat-demo:api-key')), null)
+    assert.equal(await localValue(scopedKey(workId, 'chat-demo:api-key')), null)
+    assert(JSON.parse(await localValue('chat-demo:shared-credentials-v1')).some(([,key]) => key === 'new-shared-fixture'))
+    await click('关闭')
+    await selectFolder('work')
+    console.log('PASS model-only edits preserve old keys, explicit replacement is shared across folders')
+
     // Folder deletion removes work data/settings but retains both favorite snapshots.
     await click('管理')
     await dialogButton('删除文件夹')
@@ -682,7 +706,8 @@ try {
     assert.equal((await readStore('sessions')).filter(item => item.folderId === workId).length, 0)
     assert.equal((await readStore('files')).filter(item => item.folderId === workId).length, 0)
     assert.equal(await localValue(scopedKey(workId, 'chat-demo:api-key')), null)
-    assert.equal(await localValue(scopedKey('default', 'chat-demo:api-key')), 'legacy-key')
+    assert.equal(await localValue(scopedKey('default', 'chat-demo:api-key')), null)
+    assert((await localValue('chat-demo:shared-credentials-v1')).includes('new-shared-fixture'))
     const retainedFavorites = await readStore('favorites')
     const retainedSnapshots = await readStore('favoriteSnapshots')
     assert.equal(retainedFavorites.length, 2)
