@@ -462,6 +462,26 @@ public final class PhoneToolsBridge {
     }
 
     @JavascriptInterface
+    public boolean replyNotificationsEnabled() {
+        android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
+        return manager.areNotificationsEnabled() && ChatReplyNotification.channelEnabled(manager);
+    }
+
+    @JavascriptInterface
+    public void openBackgroundSettings() {
+        Activity owner = activity;
+        if (owner == null || !resumed) return;
+        owner.runOnUiThread(() -> {
+            try {
+                owner.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.getPackageName(), null)));
+            } catch (ActivityNotFoundException unavailable) {
+                // Some managed phones do not expose per-app settings.
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void requestNotifications() {
         Activity activity = this.activity;
         if (activity == null) return;

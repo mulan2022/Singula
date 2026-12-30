@@ -76,7 +76,7 @@ type LegacyFavoriteSnapshot = Omit<FavoriteSnapshot, 'session'> & { session: Leg
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
 
-const storedSummary = (session: Session): StoredSessionSummary => ({
+export const storedSummary = (session: Session): StoredSessionSummary => ({
   ...toSessionSummary(session),
   fileIds: [
     ...new Set(
@@ -89,6 +89,9 @@ const storedSummary = (session: Session): StoredSessionSummary => ({
 
 const history = <R>(names: HistoryTable[], mode: HistoryMode, work: (tx: HistoryTx) => Promise<R>) =>
   runHistory(names, mode, work, openLegacy)
+
+export const transferHistory = <R>(mode: 'read' | 'write', work: (tx: HistoryTx) => Promise<R>) =>
+  history(['folders', 'sessions', 'sessionSummaries', 'files', 'diaries'], mode, work)
 
 const openLegacy = () =>
   (dbPromise ??= openDB<ChatDB>('chat-demo', DB_VERSION, {

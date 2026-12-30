@@ -53,16 +53,19 @@ const collectToolStep = async function* (events: AsyncIterable<MessageStreamEven
   return { toolStop, blocks: [...blocks].sort(([a], [b]) => a - b).map(([, item]) => completedBlock(item)) }
 }
 
+export type ToolRounds = { max: number; beforeRequest: () => void }
 export type RunClientTool = (call: ToolUseBlock) => Promise<ToolResultBlock>
 
 export async function* streamClientTools(
   history: MessageParam[],
   stream: (messages: MessageParam[], allowTools: boolean) => AsyncIterable<MessageStreamEvent>,
   execute: RunClientTool,
+  rounds?: ToolRounds,
 ) {
   const messages = [...history]
   for (let step = 0; ; step += 1) {
-    const allowTools = step < 4
+    rounds?.beforeRequest()
+    const allowTools = step < (rounds?.max ?? 4)
     const { blocks, toolStop } = yield* collectToolStep(stream(messages, allowTools))
     const calls = blocks.filter((block) => block.type === 'tool_use')
     if (!toolStop || !calls.length || !allowTools) {

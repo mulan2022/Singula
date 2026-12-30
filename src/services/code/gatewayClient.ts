@@ -1,3 +1,4 @@
+import { parseTools, type ToolSnapshot } from './sessionTimeline.js'
 import { openClientSecureChannel, type SecureChannel, type Transport } from '@getpaseo/relay/e2ee'
 import { parseRelayPairing, relayClientUrl, type RelayPairing } from './relayPairing.js'
 import { DirectLink, createRtcPeer, type Route } from '../../../gateway/src/direct-link.js'
@@ -35,6 +36,7 @@ export type GatewaySessionSummary = {
 }
 
 export type GatewayHistoryEntry = {
+  id?: string
   role: 'user' | 'assistant'
   text: string
 }
@@ -128,6 +130,7 @@ export type GatewayMessage =
     | { kind: 'end' }
     | { kind: 'error'; code: string })
   | { type: 'gateway/open' }
+  | { type: 'gateway/proxy'; unavailable: boolean }
   | { type: 'gateway/config/result'; protocol: number; externalSessions?: boolean; continuity: boolean; sessionIdleMs: number; subscriptionQuotaAgents: readonly SubscriptionAgent[] }
   | { type: 'session/status/result'; sessionId: string; requestId: string; exists: boolean; running: boolean; pending: boolean; lastInputId?: string; revision: number }
   | GatewayQuotaResult
@@ -151,12 +154,13 @@ export type GatewayMessage =
       activeMessageId?: string
       revision?: number
       lastInputId?: string
+      tools: ToolSnapshot[]
       entries: GatewayHistoryEntry[]
     }
   | { type: 'session/created'; agent?: string; requestId?: string; sessionId: string; nativeSessionId?: string; model?: string; note?: string; volatile?: boolean; memory?: ProjectMemory }
   | { type: 'session/history/result'; watch?: HistoryWatch; requestId?: string; agent: string; nativeSessionId: string; entries: GatewayHistoryEntry[] }
   | { type: 'session/prompt/result' | 'session/abort/result'; sessionId: string; accepted: boolean; status: string; code?: string; message?: string; running?: boolean; inputId?: string; revision?: number; memory?: ProjectMemory }
-  | { type: 'session/event'; sessionId: string; revision?: number; event: GatewaySessionEvent }
+  | { type: 'session/event'; sessionId: string; entryId?: string; revision?: number; event: GatewaySessionEvent }
   | { type: 'workspace/upload/result'; requestId: string; offset: number; next: number; digest: string }
   | { type: 'workspace/upload/error'; requestId: string; code: string; message: string }
   | { type: 'session/disposed'; sessionId: string }
@@ -177,7 +181,7 @@ export type GatewayCommand =
   | { type: 'embedding/cancel'; requestId: string }
   | { type: 'agents/list' }
   | { type: 'agent/access'; requestId: string; agent: string }
-  | { type: 'gateway/config'; sessionIdleMs?: number; protocol?: 2; lazyImages?: 1 }
+  | { type: 'gateway/config'; sessionIdleMs?: number; protocol?: 2; lazyImages?: 1; timeline?: 1 }
   | { type: 'session/status'; sessionId: string; requestId: string }
   | { type: 'subscription/quotas'; requestId: string; agent?: SubscriptionAgent }
   | { type: 'sessions/list'; requestId?: string; agent: string }
@@ -576,10 +580,21 @@ export const disconnectGateway = () => { closeRelay() }
 
 export const selectGatewayRoute = (next: string) => {
   if (next === preference || (next !== 'auto' && next !== 'fixed' && next !== 'relay')) { return }
+  const previous = preference
   preference = next
   try { localStorage.setItem(policyKey, next) } catch { /* Keep the in-memory choice. */ }
   window.dispatchEvent(new Event('singula-code-route'))
   if (!relayWanted || modelOnly) { return }
+  // Auto and relay share an authenticated session. LAN-only changes the handshake
+  // and must never drain pending data into a relay after the policy change.
+  if (previous !== 'fixed' && next !== 'fixed' && relayChannel?.isOpen()) {
+    if (next === 'relay') {
+      direct?.useRelay()
+      updateRoute('relay')
+    } else if (direct) { direct.start() }
+    else { sendGatewayCommand({ type: 'gateway/config', protocol: 2, lazyImages: 1, timeline: 1 }) }
+    return
+  }
   const offer = relayOffer
   closeRelay()
   emitGateway({ type: 'gateway/close', message: 'Singula Relay reconnecting' })
@@ -667,6 +682,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
       if (kind === 'error' && typeof code === 'string') { return { type, requestId, kind, code } }
       return null
     }
+    if (type === 'gateway/proxy' && typeof value.unavailable === 'boolean') { return { type, unavailable: value.unavailable } }
     if (type === 'agents/list/result') {
       if (!Array.isArray(value.agents)) { return null }
       const agents = value.agents.flatMap((agent): GatewayAgent[] => {
@@ -844,7 +860,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { return [] }
         const record = entry as Record<string, unknown>
         return (record.role === 'user' || record.role === 'assistant') && typeof record.text === 'string'
-          ? [{ role: record.role, text: record.role === 'user' ? visiblePrompt(record.text) : record.text }] : []
+          ? [{ id: typeof record.id === 'string' && record.id ? record.id : undefined, role: record.role, text: record.role === 'user' ? visiblePrompt(record.text) : record.text }] : []
       })
       return {
         type, requestId,
@@ -862,7 +878,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
         activeMessageId: typeof value.activeMessageId === 'string' ? value.activeMessageId : undefined,
         revision: typeof value.revision === 'number' ? value.revision : undefined,
         lastInputId: typeof value.lastInputId === 'string' ? value.lastInputId : undefined,
-        entries,
+        tools: parseTools(value.tools), entries,
       }
     }
     if (type === 'error') {
@@ -917,6 +933,7 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     if (type === 'session/event' && value.event && typeof value.event === 'object' &&
       !Array.isArray(value.event) && typeof (value.event as Record<string, unknown>).kind === 'string') {
       return { type, sessionId, event: value.event as GatewaySessionEvent,
+        entryId: typeof value.entryId === 'string' ? value.entryId : undefined,
         revision: typeof value.revision === 'number' ? value.revision : undefined }
     }
     if (type === 'git/status/result' && typeof value.branch === 'string' && Array.isArray(value.files)) {
@@ -1010,7 +1027,7 @@ const requestBlock = (
 })
 
 const uploadBlock = 192 * 1024
-const onDirectRoute = () => route === 'lan' || route === 'p2p'
+const onDirectRoute = () => route === 'lan' || route === 'p2p' || route === 'ipv6' || route === 'direct'
 const base64Block = (data: Uint8Array) => {
   if (typeof data.toBase64 === 'function') { return data.toBase64() }
   let raw = ''

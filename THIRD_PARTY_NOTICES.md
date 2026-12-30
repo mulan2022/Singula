@@ -14,6 +14,8 @@ Singula is distributed under the [MIT License](LICENSE). This project builds upo
 
 ## Remote Coding & Gateway Components
 
+- Chat transfer uses [uqr 0.1.2](https://github.com/unjs/uqr) under MIT (see `android/ocr-licenses/uqr.txt`) and [jsQR 1.4.0](https://github.com/cozmo/jsQR) under Apache 2.0 (see `android/ocr-licenses/Apache-2.0.txt`).
+
 - **Open Agent Runtime (`@botiverse/oar` 0.129.0)** — Unified programming interface for controlling and observing coding agent harnesses (Codex, Claude Code, Kimi Code, Antigravity) in `gateway/`:
   https://github.com/botiverse/oar  
   Licensed under the Apache License 2.0.

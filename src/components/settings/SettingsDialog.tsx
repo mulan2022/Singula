@@ -1,5 +1,6 @@
 import clsx from 'clsx'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { IconChevronRightOutline14 } from '../base/icons.js'
 import { hasNativeHistory, lastSnapshot, historyState } from '../../services/chat/historyNative.js'
 import { snapshotHistory } from '../../services/chat/historyStorage.js'
 import {
@@ -24,6 +25,7 @@ import { useChatStore } from '../../services/chat/store.js'
 import { saveLocalFile } from '../../services/download.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
+  getProviderKey,
   isChineseBrowser,
   setLocale,
   setCompactSettings,
@@ -40,16 +42,15 @@ import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { CosmosCustomizer } from '../session/CosmosCustomizer.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
-import { ChatMemorySettings } from './ChatMemorySettings.js'
-import { ModelSettings } from './ModelSettings.js'
+import { ChatMemorySettings, type MemoryPage } from './ChatMemorySettings.js'
+import { ModelSettings, type ModelPage } from './ModelSettings.js'
+import { SettingsList, SettingsRow } from './SettingsList.js'
 import { PhoneToolsSettings } from './PhoneToolsSettings.js'
+import { PhoneTransfer } from './PhoneTransfer.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
-/**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
- * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
- */
+/** Settings opens at the list. Chat shortcuts can open a detail directly. */
 export const SettingsDialog = () => {
   const open = useSettingsDialog((state) => state.open)
   const folderId = useChatStore((state) => state.activeFolderId)
@@ -91,20 +92,50 @@ const IconPalette16 = () => (
   </svg>
 )
 
-const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
-  {
-    value: 'general',
-    label: 'settingDialogAsideGeneralOptionLabel',
-    icon: <IconSettingsOutline16 />,
-  },
-  { value: 'ui', label: 'uiSettings', icon: <IconPalette16 /> },
-  { value: 'models', label: 'modelSettings', icon: <IconModels16 /> },
-  { value: 'memory', label: 'chatMemory', icon: <IconMemory16 /> },
-  { value: 'phone', label: 'phoneTools', icon: <IconPhone16 /> },
-  { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
-]
+const sections = {
+  models: { label: 'modelSettings', icon: <IconModels16 /> },
+  memory: { label: 'chatMemory', icon: <IconMemory16 /> },
+  phone: { label: 'phoneTools', icon: <IconPhone16 /> },
+  general: { label: 'settingDialogAsideGeneralOptionLabel', icon: <IconSettingsOutline16 /> },
+  ui: { label: 'uiSettings', icon: <IconPalette16 /> },
+  data: { label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
+} as const
 
-const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) => void }) => {
+type Page = { section: SettingsSection; title: TranslationKey; model?: ModelPage; memory?: MemoryPage }
+const sectionPage = (section: SettingsSection): Page => ({ section, title: sections[section].label })
+
+type HomeProps = {
+  open: (section: SettingsSection) => void
+  expanded: boolean
+  toggleGuide: () => void
+}
+const SettingsHome = (props: HomeProps) => {
+  const t = useTranslate()
+  const selected = useSettings(state => state.selectedModel)
+  const configured = useSettings(state => !!getProviderKey(state, selected.provider))
+  const enabled = useChatMemory(state => state.enabled)
+  const descriptions = {
+    models: configured ? selected.model : t('settingsKeyHint'),
+    memory: t(enabled ? 'memoryStatusOn' : 'memoryStatusOff'),
+    phone: t('settingsPhoneHint'),
+    general: t('settingsGeneralHint'),
+    ui: t('settingsUiHint'),
+    data: t('settingsDataHint'),
+  }
+  const row = (id: SettingsSection) => {
+    const { icon, label } = sections[id]
+    return <SettingsRow title={t(label)} icon={icon} subtitle={descriptions[id]} onClick={() => props.open(id)} />
+  }
+  return (
+    <div className={styles.sectionStack}>
+      <SettingsList>{row('models')}{row('memory')}{row('phone')}</SettingsList>
+      <SettingsList>{row('general')}{row('ui')}{row('data')}</SettingsList>
+      <SettingsGuide {...props} />
+    </div>
+  )
+}
+
+const SettingsGuide = ({ open, expanded, toggleGuide }: HomeProps) => {
   const t = useTranslate()
   const apiKey = useSettings((state) => state.apiKey)
   const providerProfiles = useSettings((state) => state.providerProfiles)
@@ -113,8 +144,6 @@ const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) 
     apiKey?.trim() || Object.values(providerProfiles).some((profile) => Boolean(profile?.apiKey?.trim()))
   )
   const allCoreDone = hasModelKey && memoryEnabled
-  const [expanded, setExpanded] = useState(!allCoreDone)
-
   const steps: {
     key: string
     title: TranslationKey
@@ -157,7 +186,8 @@ const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) 
         <button
           type="button"
           className={styles.guideToggle}
-          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          onClick={toggleGuide}
         >
           {t(expanded ? 'settingsGuideCollapse' : 'settingsGuideExpand')}
         </button>
@@ -178,7 +208,7 @@ const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) 
                 </div>
                 <p>{t(step.desc)}</p>
               </div>
-              <Button variant={step.done ? 'outlined' : 'primary'} size="s" onClick={() => onNavigate(step.target)}>
+              <Button variant={step.done ? 'outlined' : 'primary'} size="s" onClick={() => open(step.target)}>
                 {t('settingsGuideAction')}
               </Button>
             </div>
@@ -192,13 +222,28 @@ const SettingsGuide = ({ onNavigate }: { onNavigate: (section: SettingsSection) 
 const SettingsContent = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
-  const apiKey = useSettings((state) => state.apiKey)
-  const providerProfiles = useSettings((state) => state.providerProfiles)
-  const hasModelKey = Boolean(
-    apiKey?.trim() || Object.values(providerProfiles).some((profile) => Boolean(profile?.apiKey?.trim()))
-  )
-  // 打开时按调用方指定的分组选中，之后在弹窗内切换
-  const [section, setSection] = useState(() => useSettingsDialog.getState().section)
+  const [pages, setPages] = useState<Page[]>(() => {
+    const initial = useSettingsDialog.getState().section
+    if (!initial) { return [] }
+    const path = [sectionPage(initial)]
+    if (initial === 'models') {
+      path.push({ section: 'models', model: 'chat', title: 'settingsChatModel' })
+    }
+    return path
+  })
+  const page = pages.at(-1)
+  const section = page?.section
+  const content = useRef<HTMLDivElement>(null)
+  const scroll = useRef<number[]>([])
+  const [guideExpanded, setGuideExpanded] = useState(false)
+  const push = (target: Page) => {
+    scroll.current[pages.length] = content.current?.scrollTop ?? 0
+    scroll.current.length = pages.length + 1
+    setPages([...pages, target])
+  }
+  useLayoutEffect(() => {
+    if (content.current) { content.current.scrollTop = scroll.current[pages.length] ?? 0 }
+  }, [pages])
   // 切换分组不丢失正在输入的 API Key 与导入状态
   const apiKeyEditor = useApiKeyEditor()
   const historyImport = useHistoryImport()
@@ -206,39 +251,33 @@ const SettingsContent = () => {
   const replacingHistory = useChatStore((state) => state.importingHistory)
   const historyWarning = useChatStore((state) => state.historyWarning)
   const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
+  const [moving, setMoving] = useState(false)
+  const close = () => { if (!historyDelete.busy) { closeSettings() } }
+  const back = () => {
+    if (historyDelete.busy) { return }
+    if (page) { setPages(pages.slice(0, -1)) } else { close() }
+  }
   return (
     <>
       <Modal
-        title={t('settings')}
+        title={<div className={styles.pageHeading}>
+          {page && <button type="button" className={styles.pageBack} aria-label={t('settingsBack')} onClick={back}>
+            <IconChevronRightOutline14 />
+          </button>}
+          <span>{t(page?.title ?? 'settings')}</span>
+        </div>}
         closable
         className={styles.dialog}
         mainClassName={styles.dialogMain}
-        onClose={() => {
-          if (!historyDelete.busy) {
-            closeSettings()
-          }
-        }}
+        onClose={close}
+        onBack={back}
       >
-        <div role="tablist" className={styles.navigation}>
-          {sections.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              role="tab"
-              aria-selected={section === item.value}
-              className={clsx(styles.navItem, section === item.value && styles.navItemActive)}
-              onClick={() => setSection(item.value)}
-            >
-              {item.icon}
-              <span>{t(item.label)}</span>
-              {item.value === 'models' && !hasModelKey ? <span className={styles.navAlertDot} aria-hidden="true" /> : null}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" className={styles.content}>
-          {section === 'general' ? (
+        <div ref={content} data-settings-page={page?.memory ?? page?.model ?? section ?? 'home'} className={styles.content}>
+          {!section ? (
+            <SettingsHome open={id => push(sectionPage(id))} expanded={guideExpanded}
+              toggleGuide={() => setGuideExpanded(value => !value)} />
+          ) : section === 'general' ? (
             <div className={styles.sectionStack}>
-              <SettingsGuide onNavigate={setSection} />
               <div className={styles.groupCard}>
                 <div className={styles.groupLabel}>{t('settingsGroupAppearance')}</div>
                 <ThemeSetting />
@@ -257,14 +296,20 @@ const SettingsContent = () => {
           ) : section === 'ui' ? (
             <CosmosCustomizer />
           ) : section === 'models' ? (
-            <ModelSettings />
+            <ModelSettings page={page?.model} open={(model, title) => push({ section, title, model })} />
           ) : section === 'memory' ? (
-            <ChatMemorySettings />
+            <ChatMemorySettings key={page?.memory ?? 'list'} page={page?.memory}
+              open={(memory, title) => push({ section, title, memory })} />
           ) : section === 'phone' ? (
             <PhoneToolsSettings />
           ) : (
             <div className={styles.groupCard}>
               <ApiKeyField editor={apiKeyEditor} />
+              {window.AndroidChatTransfer && hasNativeHistory() ? (
+                <SettingCell label={t('moveTitle')} status={null} description={t('moveHint')}
+                  action={<Button variant="outlined" size="s" disabled={historyBusy || !!historyWarning}
+                    onClick={() => setMoving(true)}>{t('moveStart')}</Button>} />
+              ) : null}
               {hasNativeHistory() ? <HistoryBackup disabled={historyBusy} /> : null}
               {historyWarning ? (
                 <SettingCell label={t('historyProtect')} status={null} action={
@@ -298,6 +343,7 @@ const SettingsContent = () => {
         </div>
       </Modal>
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
+      {moving && <PhoneTransfer onClose={() => setMoving(false)} />}
       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
     </>
   )

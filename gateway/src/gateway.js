@@ -6,6 +6,7 @@ import { ClaudeHistory } from './claude-history.js';
 import { externalSnapshot, desktopPresence } from './external-sessions.js';
 import { CodexHistory } from './codex-history.js';
 import { serverAvailable, serverSession } from './codex-bridge.js';
+import { networkOptions } from './network.js';
 import { DshHistory } from './dsh-history.js';
 import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
@@ -15,12 +16,15 @@ import { Embeddings } from './embedding.js';
 import { RecallLibrary } from './recall.js';
 import { toolActivities } from './tool-activity.js';
 import { ToolImages } from './tool-images.js';
+import { SessionLedger } from './sessionLedger.js';
 import { Continuity, projectKey } from './continuity.js';
 import { antigravityOptions, createSubscriptionQuotaReader, SUBSCRIPTION_AGENTS } from './subscription-quotas.js';
 import { listWorkspace, readWorkspace, readWorkspaceDownload, writeWorkspace, WorkspaceError, WorkspaceUpload } from './workspace.js';
 
 export const GATEWAY_VERSION = '0.1.0';
 export const SUPPORTED_AGENTS = ['codex', 'kimi', 'claude', 'antigravity', 'dsh'];
+
+const harnessOptions = (id, installation) => id === 'dsh' ? networkOptions(id) : antigravityOptions(id, installation);
 
 const DEFAULT_AGENT = 'codex';
 const AGENT_NAMES = {
@@ -548,7 +552,7 @@ export class Gateway {
       const runtime = this.#runtime(agent);
       const installation = await runtime.installation();
       if (installation.kind !== 'available') return 'missing';
-      const options = await antigravityOptions(agent, installation);
+      const options = await harnessOptions(agent, installation);
       const auth = await runtime.authStatus?.(installation, { ...options, timeoutMs: 8000 });
       return ['logged_in', 'logged_out'].includes(auth?.kind) ? auth.kind : 'unknown';
     };
@@ -588,7 +592,7 @@ export class Gateway {
         const nativeKimi = id === 'kimi' && installation.via === 'executable';
         const auth = nativeKimi ? await runtime.authStatus?.(installation, { timeoutMs: 8_000 }) : undefined;
         const result = auth?.kind === 'logged_out' ? { kind: 'unauthenticated' }
-          : nativeKimi ? await listKimiModels(installation) : await runtime.listModels(installation, await antigravityOptions(id, installation));
+          : nativeKimi ? await listKimiModels(installation) : await runtime.listModels(installation, await harnessOptions(id, installation));
         if (result.kind === 'ok') {
           agent.models = result.models.map(publicModel);
         } else if (result.kind === 'unauthenticated') {
@@ -629,8 +633,18 @@ export class Gateway {
     this.#send(client, { type: 'sessions/list/result', ...replyId(message), agent, sessions });
   }
 
+  #proxyUnavailable = false;
+
+  setProxyUnavailable(unavailable) {
+    this.#proxyUnavailable = unavailable;
+    for (const client of this.#clients) {
+      if (client.authenticated && client.modern) this.#send(client, { type: 'gateway/proxy', unavailable });
+    }
+  }
+
   #configure(client, message) {
     if (message.protocol === 2) client.modern = true;
+    if (client.modern && message.timeline === 1) client.timeline = true;
     if (client.modern && message.lazyImages === 1) client.lazyImages = true;
     if (message.sessionIdleMs !== undefined) {
       const value = message.sessionIdleMs;
@@ -651,6 +665,7 @@ export class Gateway {
       ...(message.protocol === 2 ? { protocol: 2 } : {}),
       subscriptionQuotas: true, subscriptionQuotaAgents: SUBSCRIPTION_AGENTS,
     });
+    if (client.modern && this.#proxyUnavailable) this.#send(client, { type: 'gateway/proxy', unavailable: true });
   }
 
   #listActiveSessions(client) {
@@ -697,7 +712,8 @@ export class Gateway {
       ...this.#memoryInfo(record),
       // The initiating phone already owns this transcript. Fall back to
       // a full sync on a revision mismatch or after a reconnect.
-      entries: message.type !== 'session/sync' && message.revision === record.revision - 1 ? [] : record.entries,
+      ...(message.type !== 'session/sync' && message.revision === record.revision - 1
+        ? { entries: [] } : record.ledger.snapshot(client.timeline)),
     });
   }
 
@@ -818,12 +834,13 @@ export class Gateway {
       fail('resume_busy', 'Open the existing active conversation to continue.');
     }
     shared?.bind(agent, session.id, effectiveModel, !!resume && session.id === resume);
+    const ledger = new SessionLedger(shared?.log.entries.slice(-MAX_SYNC_ENTRIES));
     const record = {
       sessionId: randomUUID(), nativeSessionId: session.id, agent, cwd: workspaceRoot, viaServer,
       model: effectiveModel ?? '', session, shared, unsubscribe: undefined,
       disposing: false, running: false, submitting: false, upload: new WorkspaceUpload(),
       revision: 0, ended: 0, lastActivityAt: Date.now(),
-      entries: shared?.thread.entries.map(({ role, text }) => ({ role, text })) ?? [],
+      ledger, entries: ledger.entries,
       activeAssistantIndex: -1, activeMessageId: '',
     };
     this.#sessions.set(record.sessionId, record);
@@ -839,7 +856,7 @@ export class Gateway {
   async #openNative(agent, workspaceRoot, model, resume, shared) {
     const runtime = this.#runtime(agent);
     const installation = await this.#availableInstallation(runtime, agent);
-    const options = await antigravityOptions(agent, installation);
+    const options = await harnessOptions(agent, installation);
 
     if (typeof runtime.authStatus === 'function') {
       let auth;
@@ -969,7 +986,7 @@ export class Gateway {
           if (messageId) record.activeMessageId = messageId;
           record.entries[record.activeAssistantIndex].text += event.text;
         } else {
-          record.entries.push({ role: 'assistant', text: event.text });
+          record.entries.push({ id: randomUUID(), role: 'assistant', text: event.text });
           record.turn?.entries.push(record.entries.at(-1));
           if (record.entries.length > MAX_SYNC_ENTRIES) {
             record.entries.splice(0, record.entries.length - MAX_SYNC_ENTRIES);
@@ -988,7 +1005,8 @@ export class Gateway {
         record.activeAssistantIndex = -1;
         record.activeMessageId = '';
       }
-      this.#broadcast({ type: 'session/event', sessionId: record.sessionId, revision: record.revision, event });
+      const entryId = record.ledger.observe(event, record.entries[record.activeAssistantIndex]);
+      this.#broadcast({ type: 'session/event', sessionId: record.sessionId, revision: record.revision, event }, entryId);
     };
     const detachRaw = session.rawEvents?.(record => tools.observe(record, deliver));
     const detachEvents = session.events(deliver, { coalesceText: { maxHoldMs: 50 } });
@@ -1094,7 +1112,7 @@ export class Gateway {
       fail('invalid_request', 'inputId must be a UUID.');
     }
 
-    if (message.inputId && message.inputId === record.lastInputId) {
+    if (message.inputId && record.ledger.accepted.has(message.inputId)) {
       this.#send(client, { type: 'session/prompt/result', sessionId: record.sessionId, inputId: message.inputId,
         accepted: true, status: 'accepted', running: record.running });
       return;
@@ -1105,7 +1123,7 @@ export class Gateway {
       return;
     }
     const before = record.ended;
-    const question = { role: 'user', text: message.text };
+    const question = { id: message.inputId ?? randomUUID(), role: 'user', text: message.text };
     const submission = Symbol();
     record.submission = submission;
     record.submitting = true;
@@ -1157,6 +1175,7 @@ export class Gateway {
       }
       record.running = record.ended === before;
       record.lastInputId = message.inputId ?? result.request.body.inputId;
+      record.ledger.accept(question.id);
       record.revision++;
       record.lastActivityAt = Date.now();
       if (record.entries.length > MAX_SYNC_ENTRIES) {
@@ -1251,15 +1270,16 @@ export class Gateway {
     this.#broadcast({ type: 'session/disposed', sessionId: record.sessionId });
   }
 
-  #broadcast(message) {
+  #broadcast(message, entryId) {
     if (message.type === 'session/disposed') this.#toolImages.release(message.sessionId);
     let lazy;
     for (const client of this.#clients) {
       if (!client.authenticated) continue;
       if (client.lazyImages && message.event?.kind === 'tool_call_ended') {
         lazy ??= { ...message, event: this.#toolImages.defer(message.sessionId, message.event) };
-        this.#send(client, lazy);
-      } else this.#send(client, message);
+      }
+      const outgoing = client.lazyImages && lazy ? lazy : message;
+      this.#send(client, client.timeline && entryId ? { ...outgoing, entryId } : outgoing);
     }
   }
 

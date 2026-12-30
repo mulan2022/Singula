@@ -5,6 +5,7 @@ import { IconEditOutline16, IconEllipsisOutline16, IconTrashOutline16 } from '..
 import { renameSession, selectSession } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
+import { useAndroidBackLayer } from '../base/androidBack.js'
 import { Menu } from '../base/Menu.js'
 import { closeMobileSider } from './mobileSiderState.js'
 import styles from './SessionItem.module.css'
@@ -33,6 +34,7 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
+  useAndroidBackLayer(editing, () => setEditing(false))
   const displayTitle = session.title || t('untitledChat')
 
   if (editing) {

@@ -10,18 +10,6 @@ declare const styles: {
   readonly heroDesc: string
   readonly switchLabel: string
   readonly switchInput: string
-  readonly statsRow: string
-  readonly statItem: string
-  readonly statValue: string
-  readonly statLabel: string
-  readonly layerTabs: string
-  readonly layerTab: string
-  readonly layerTabActive: string
-  readonly tabBadge: string
-  readonly sectionPills: string
-  readonly sectionPill: string
-  readonly sectionPillActive: string
-  readonly filledDot: string
   readonly card: string
   readonly methods: string
   readonly method: string

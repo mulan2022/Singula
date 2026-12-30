@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { selectedRoute, lanCandidate } from '../src/ice-route.js';
 import { DirectLink } from '../src/direct-link.js';
 import { createHostLink } from '../src/direct-host.js';
 
@@ -29,8 +30,8 @@ function pair(t, mode = 'lan') {
   const connect = () => {
     left.link.start();
     flush();
-    left.callbacks.open();
-    right.callbacks.open();
+    left.callbacks.open('lan');
+    right.callbacks.open('lan');
     flush();
     assert.equal(left.states.at(-1), 'lan');
     assert.equal(right.states.at(-1), 'lan');
@@ -43,10 +44,10 @@ test('direct handoff drains the relay first and ignores stale channels', t => {
   left.link.start();
   assert.equal(left.link.send('normal relay'), false);
   flush();
-  left.callbacks.open();
+  left.callbacks.open('lan');
   assert(left.link.send('wait for the switch'));
   assert.equal(left.direct.length, 0);
-  right.callbacks.open();
+  right.callbacks.open('lan');
   flush();
   const stale = right.callbacks;
   right.callbacks.packet(left.direct.shift());
@@ -106,8 +107,8 @@ test('a burst of small events does not force relay and unstable links back off',
   flush();
   t.mock.timers.tick(30001);
   flush();
-  left.callbacks.open();
-  right.callbacks.open();
+  left.callbacks.open('lan');
+  right.callbacks.open('lan');
   flush();
   assert.equal(left.states.at(-1), 'lan');
   left.callbacks.fail();
@@ -161,4 +162,80 @@ test('LAN-only host rejects requests for external ICE', t => {
   const id = crypto.randomUUID();
   link.receive(JSON.stringify({ type: 'direct/v1', id, kind: 'start', value: true }));
   assert.deepEqual(messages, [{ type: 'direct/v1', id, kind: 'stop' }]);
+});
+
+test('manual relay selection drains both directions once and permits returning to auto', t => {
+  const { left, right, flush, connect } = pair(t);
+  connect();
+  left.link.send('submitted');
+  right.callbacks.packet(left.direct.shift());
+  right.direct.shift();
+  right.link.send('reply');
+  left.link.useRelay();
+  flush();
+  assert.deepEqual(right.incoming, ['submitted']);
+  assert.deepEqual(left.incoming, ['reply']);
+  assert.equal(left.link.send('use the existing relay'), false);
+  assert.equal(left.link.retry, undefined);
+  connect();
+});
+
+test('only the actual selected pair decides the route, including masked WebView addresses', async () => {
+  const stats = new Map([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'live' }],
+    ['stale', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'old', remoteCandidateId: 'old' }],
+    ['old', { candidateType: 'host', ip: '10.0.0.1' }],
+    ['live', { type: 'candidate-pair', state: 'succeeded', localCandidateId: 'a', remoteCandidateId: 'b' }],
+  ]);
+  const pc = { getStats: async () => stats };
+  stats.set('a', { candidateType: 'prflx' });
+  for (const [ip, expected] of [['240e:1::1', 'ipv6'], ['192.168.1.20', 'lan'], ['172.16.0.1', 'lan'],
+    ['100.99.0.1', 'p2p'], ['fd7a:115c:a1e0::1', 'p2p'], ['172.32.1.1', 'p2p'], ['foo.local', 'direct']]) {
+    stats.set('b', { ip, candidateType: 'host' });
+    assert.equal(await selectedRoute(pc), expected, ip);
+  }
+  stats.set('a', { ip: '10.0.0.2', candidateType: 'host' });
+  stats.set('b', { candidateType: 'prflx' });
+  assert.equal(await selectedRoute(pc, false), 'lan');
+  stats.set('b', { candidateType: 'srflx', address: '8.8.8.8' });
+  assert.equal(await selectedRoute(pc), 'p2p');
+  stats.set('b', { candidateType: 'relay', address: '240e:1::2' });
+  assert.equal(await selectedRoute(pc), 'turn');
+  assert.equal(await selectedRoute({}), 'direct');
+  assert.equal(lanCandidate('candidate:x 1 udp 123 240e::1 456 typ host'), false);
+  assert.equal(lanCandidate('candidate:x 1 udp 123 192.168.1.1 456 typ host'), true);
+});
+
+test('auto reports IPv6 on first try and follows a change, ignoring stale callbacks', t => {
+  const { left, right, flush } = pair(t, 'auto');
+  left.link.start();
+  flush();
+  left.callbacks.open('ipv6');
+  right.callbacks.open('ipv6');
+  flush();
+  assert.equal(left.states.at(-1), 'ipv6');
+  left.callbacks.route('direct');
+  assert.equal(left.states.at(-1), 'direct');
+  left.callbacks.fail();
+  left.callbacks.route('lan');
+  assert.equal(left.states.at(-1), 'relay');
+});
+
+test('fixed mode waits for both checks and rejects public, unknown and changed routes', t => {
+  for (const kind of ['ipv6', 'direct', 'p2p', 'turn']) {
+    const { left, right, flush } = pair(t, 'fixed');
+    left.link.start();
+    flush();
+    left.callbacks.open('lan');
+    flush();
+    assert.notEqual(left.states.at(-1), 'lan');
+    right.callbacks.open(kind);
+    flush();
+    assert.equal(left.states.at(-1), 'waiting-lan');
+  }
+  const { left, connect } = pair(t, 'fixed');
+  connect();
+  left.callbacks.route('ipv6');
+  assert.equal(left.states.at(-1), 'waiting-lan');
+  assert.equal(left.link.send('must not send'), false);
 });

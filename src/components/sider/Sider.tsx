@@ -19,6 +19,7 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { openFavorites, useFavorites } from '../../services/chat/favorites.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
+import { useAndroidBackLayer } from '../base/androidBack.js'
 import { SessionItem } from './SessionItem.js'
 import { FolderSwitcher } from './FolderSwitcher.js'
 import styles from './Sider.module.css'
@@ -63,6 +64,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [movePending, setMovePending] = useState(false)
   const [showMoveMemoryWarning, setShowMoveMemoryWarning] = useState(false)
   const [search, setSearch] = useState('')
+  useAndroidBackLayer(mobile, () => {
+    if (search) { setSearch('') } else { closeMobileSider() }
+  })
   const query = search.trim()
   const [matches, setMatches] = useState<ConversationMatch[] | 'error' | null>(null)
 
@@ -210,21 +214,15 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       </div>
       <div className={styles.bottom}>
-        <button type="button" className={styles.settings} onClick={() => {
-          closeMobileSider()
-          openFavorites()
-        }}>
+        <button type="button" className={styles.settings} onClick={() => openFavorites()}>
           <span className={styles.settingsIcon}><IconStar16 /></span>
           <span className={styles.settingsLabel}>{t('favorites')}{favoriteCount ? ' · ' + favoriteCount : ''}</span>
         </button>
-        <button type="button" className={styles.settings} onClick={() => {
-          closeMobileSider()
-          openSettings('memory')
-        }}>
+        <button type="button" className={styles.settings} onClick={() => openSettings('memory')}>
           <span className={styles.settingsIcon}><IconDataOutline16 /></span>
           <span className={styles.settingsLabel}>{t('chatMemory')}</span>
         </button>
-        <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
+        <button type="button" className={styles.settings} onClick={() => openSettings()}>
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />
           </span>

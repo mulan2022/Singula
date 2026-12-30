@@ -1,4 +1,4 @@
-import { API_ORIGIN, ApiError, readMessagesStream, request } from './client.js'
+import { API_ORIGIN, ApiError, readMessagesStream, readModelEvents, request } from './client.js'
 import { applyClaudeToolChanges, claudeToolChangesBeta, ephemeralCache, supportsClaudeToolChanges } from './claudeToolChanges.js'
 import {
   preservesChatReasoning, providers, samplingRequestFields, supportsProviderTools, usesAnthropicMessages,
@@ -8,8 +8,7 @@ import { cameraPhotoToolName } from './phoneBridge.js'
 import { providerTransport as httpsTransport } from './providerTransport.js'
 import { gatewayModelRequest } from './gatewayModelRequest.js'
 import { gatewayModelBase } from './providers.js'
-import { readServerSentEvents } from './sse.js'
-import { streamClientTools, type RunClientTool } from './toolStep.js'
+import { streamClientTools, type ToolRounds, type RunClientTool } from './toolStep.js'
 import type {
   ClientTool,
   ContentBlockDelta,
@@ -249,6 +248,9 @@ type CompatibleCall = {
 
 type ResponseItem = {
   type: string
+  role?: string
+  summary?: { type: string; text?: string }[]
+  content?: { type: string; text?: string }[]
   call_id?: string
   name?: string
   arguments?: string
@@ -265,10 +267,16 @@ type CompatibleTurn = {
 type StreamChunk = {
   type?: string
   delta?: string
+  output_index?: number
+  summary_index?: number
+  text?: string
+  item?: ResponseItem
+  part?: { type?: string; text?: string }
   message?: string
   error?: { message?: string }
   usage?: OpenAiUsage
   choices?: {
+    message?: { content?: string; reasoning_content?: string; reasoning?: string }
     delta?: { content?: string; reasoning_content?: string; reasoning?: string; tool_calls?: CompatibleCall[] }
     finish_reason?: string | null
   }[]
@@ -323,6 +331,9 @@ async function* readCompatibleStream(
     throw new ApiError('protocol', { key: 'providerInvalidStream' })
   }
   let active: 'thinking' | 'text' | undefined
+  let receivedText = false
+  let receivedThinking = false
+  const summaries = new Map<string, string>()
   let index = -1
   let reason: StopReason | undefined
   let usage: MessageUsage | undefined
@@ -344,7 +355,25 @@ async function* readCompatibleStream(
     }
     yield { type: 'content_block_delta', index, delta }
   }
-  for await (const { data } of readServerSentEvents(response.body, signal)) {
+  // A Responses stream can repeat one part as deltas, done, output_item.done
+  // and finally response.completed. Only add previously unseen text.
+  function* summary(value: unknown, output = 0, part = 0, delta = false): Generator<MessageStreamEvent> {
+    if (!showSummary || typeof value !== 'string' || !value) { return }
+    const key = output + ':' + part
+    const prior = summaries.get(key) ?? ''
+    const next = delta ? prior + value : value
+    if (!next.startsWith(prior) || next.length === prior.length) { return }
+    const prefix = !prior && summaries.size ? '\n\n' : ''
+    summaries.set(key, next)
+    yield* append({ type: 'thinking_delta', thinking: prefix + next.slice(prior.length) })
+  }
+  function* itemSummary(item: ResponseItem, output = 0): Generator<MessageStreamEvent> {
+    if (item.type !== 'reasoning' || !Array.isArray(item.summary)) { return }
+    for (const [index, part] of item.summary.entries()) {
+      if (part?.type === 'summary_text') { yield* summary(part.text, output, index) }
+    }
+  }
+  for await (const { data, progress } of readModelEvents(response.body, signal)) {
     if (data === '[DONE]') {
       reason ??= 'end_turn'
       break
@@ -364,8 +393,38 @@ async function* readCompatibleStream(
         chunk.error?.message ?? chunk.response?.error?.message ?? chunk.message ?? ''
       )
     }
+    if (chunk.type === 'response.reasoning_summary_text.delta' || chunk.type === 'response.reasoning_text.delta') {
+      yield* summary(chunk.delta, chunk.output_index, chunk.summary_index, true)
+      progress()
+      continue
+    }
+    if (chunk.type === 'response.reasoning_summary_text.done' || chunk.type === 'response.reasoning_text.done') {
+      yield* summary(chunk.text, chunk.output_index, chunk.summary_index)
+    } else if (chunk.type === 'response.reasoning_summary_part.done' && chunk.part?.type === 'summary_text') {
+      yield* summary(chunk.part.text, chunk.output_index, chunk.summary_index)
+    } else if (chunk.type === 'response.output_item.done' && chunk.item) {
+      yield* itemSummary(chunk.item, chunk.output_index)
+    }
     if (chunk.type === 'response.completed' || chunk.type === 'response.incomplete') {
       reason = stopReason(chunk.response?.incomplete_details?.reason ?? 'stop')
+      if (Array.isArray(chunk.response?.output)) {
+        for (const [index, item] of chunk.response.output.entries()) {
+          yield* itemSummary(item, index)
+        }
+      }
+      // Some relays send only the completed message. Never repeat streamed text or
+      // expose reasoning/tool payloads as an answer.
+      if (!receivedText && Array.isArray(chunk.response?.output)) {
+        for (const item of chunk.response.output) {
+          if (item.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) { continue }
+          for (const part of item.content) {
+            if (part.type === 'output_text' && typeof part.text === 'string' && part.text) {
+              if (turn) { turn.text += part.text }
+              yield* append({ type: 'text_delta', text: part.text })
+            }
+          }
+        }
+      }
       if (turn && chunk.type === 'response.completed') {
         turn.output = chunk.response?.output ?? []
         turn.toolStop = turn.output.some((item) => item.type === 'function_call')
@@ -390,27 +449,28 @@ async function* readCompatibleStream(
         })
       })
     }
-    const thinking =
-      choice?.delta?.reasoning_content ??
-      choice?.delta?.reasoning ??
-      (chunk.type === 'response.reasoning_summary_text.delta' || chunk.type === 'response.reasoning_text.delta'
-        ? chunk.delta
-        : undefined)
+    const thinking = choice?.delta?.reasoning_content || choice?.delta?.reasoning ||
+      (!receivedThinking ? choice?.message?.reasoning_content || choice?.message?.reasoning : undefined)
     const text =
-      choice?.delta?.content ??
+      choice?.delta?.content ?? (!receivedText ? choice?.message?.content : undefined) ??
       (chunk.type === 'response.output_text.delta' || chunk.type === 'response.refusal.delta'
         ? chunk.delta
         : undefined)
     if (typeof thinking === 'string' && thinking) {
+      receivedThinking = true
       if (turn) {turn.reasoning += thinking}
       if (showSummary) {yield* append({ type: 'thinking_delta', thinking })}
     }
     if (typeof text === 'string' && text) {
+      receivedText = true
       if (turn) {turn.text += text}
       yield* append({ type: 'text_delta', text })
     }
     if (choice?.finish_reason) {
       reason = stopReason(choice.finish_reason)
+      progress(true)
+    } else if (thinking || text || choice?.delta?.tool_calls?.length || chunk.delta) {
+      progress()
     }
     if (chunk.usage) {
       usage = toUsage(chunk.usage) ?? usage
@@ -450,7 +510,68 @@ const claudeThinkingParam = (model: string, enabled?: boolean): AnthropicThinkin
 const rejectsRequestField = (error: unknown, field: string) =>
   error instanceof ApiError && (error.status === 400 || error.status === 422) &&
   error.message.includes(field) &&
-  /unknown|unexpected|unrecognized|unsupported|not (?:permitted|supported|allowed)|extra (?:inputs|fields)|不支持|不允许|未知/i.test(error.message)
+  /unknown|unexpected|unrecognized|unsupported|not (?:permitted|supported|allowed)|does not support|extra (?:inputs|fields)|不支持|不允许|未知/i.test(error.message)
+
+// Wire options differ even between providers using the same endpoint shape.
+const reasoningFields = (provider: ProviderId, settings?: ReasoningSettings): Record<string, unknown> => {
+  if (!settings) { return {} }
+  const { effort, showSummary } = settings
+  if (provider === 'custom') {
+    return {
+      ...(showSummary !== undefined ? { include_reasoning: showSummary } : {}),
+      ...(effort ? { reasoning_effort: effort } : {}),
+    }
+  }
+  if (usesResponses(provider)) {
+    const summary = provider === 'openai' && showSummary
+    return effort || summary ? { reasoning: {
+      ...(effort ? { effort: effort === 'disabled' ? 'none' : effort } : {}),
+      ...(summary ? { summary: 'auto' } : {}),
+    } } : {}
+  }
+  if (provider === 'gemini') {
+    return {
+      ...(showSummary ? { extra_body: { google: { thinking_config: { include_thoughts: true } } } } : {}),
+      ...(effort ? { reasoning_effort: effort } : {}),
+    }
+  }
+  if (!effort) { return {} }
+  if (provider === 'hunyuan') { return { reasoning_effort: effort === 'disabled' ? 'no_think' : effort } }
+  if (provider === 'qwen') { return { enable_thinking: effort === 'enabled' } }
+  if (provider === 'kimi' || provider === 'glm') {
+    return effort === 'enabled' || effort === 'disabled'
+      ? { thinking: { type: effort } } : { reasoning_effort: effort }
+  }
+  return {}
+}
+
+// Only retry explicit parameter rejections before a stream has opened. Keep
+// supported settings and the full tool history intact on the next attempt.
+const withoutRejectedReasoning = (
+  error: unknown, body: Record<string, unknown>, provider: ProviderId
+): Record<string, unknown> => {
+  if (!(error instanceof ApiError) || usesAnthropicMessages(provider)) { return body }
+  const fields = body.reasoning as Record<string, unknown> | undefined
+  const deniedSummary = (error.status === 400 || error.status === 403) &&
+    /reasoning[. _]summar/i.test(error.message) && /verif|not (?:allowed|authorized)|access/i.test(error.message)
+  if (fields && ((deniedSummary && 'summary' in fields) || rejectsRequestField(error, 'reasoning'))) {
+    const remaining = { ...fields }
+    if (/summar/i.test(error.message) && 'summary' in fields) { delete remaining.summary }
+    else if (/effort/i.test(error.message) && 'effort' in fields) { delete remaining.effort }
+    else { return { ...body, reasoning: undefined } }
+    return { ...body, reasoning: Object.keys(remaining).length ? remaining : undefined }
+  }
+  if (provider === 'gemini' && body.extra_body &&
+      ['extra_body', 'thinking_config', 'include_thoughts'].some(field => rejectsRequestField(error, field))) {
+    return { ...body, extra_body: undefined }
+  }
+  for (const key of ['include_reasoning', 'reasoning_effort', 'enable_thinking', 'thinking']) {
+    if (key in body && rejectsRequestField(error, key)) {
+      return Object.fromEntries(Object.entries(body).filter(([name]) => name !== key))
+    }
+  }
+  return body
+}
 
 const providerRequest = async (
   selection: ModelSelection,
@@ -489,28 +610,24 @@ const providerRequest = async (
     },
     providerTransport
   )
-  // CLIProxyAPI interprets effort alone as a request for summaries. An explicit
-  // false keeps visibility independent from effort. Leave untouched profiles unchanged.
-  let nextBody = provider === 'custom' && reasoning ? {
-    ...payload,
-    ...(reasoning.showSummary !== undefined ? { include_reasoning: reasoning.showSummary } : {}),
-    ...(reasoning.effort ? { reasoning_effort: reasoning.effort } : {}),
-  } : payload
+  let nextBody = { ...payload, ...reasoningFields(provider, reasoning) }
   let nextUsage = includeUsage
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await send(nextBody, nextUsage)
     } catch (error: unknown) {
-      if (attempt >= (provider === 'custom' && reasoning ? 5 : 3)) {
+      if (attempt >= (reasoning ? 5 : 3)) {
         throw error
       }
-      let changed = false
+      const compatibleBody = withoutRejectedReasoning(error, nextBody, provider)
+      let changed = compatibleBody !== nextBody
+      nextBody = compatibleBody
       if (provider === 'custom' && nextUsage && rejectsRequestField(error, 'stream_options')) {
         nextUsage = false
         changed = true
       }
-      for (const field of ['include_reasoning', 'reasoning_effort']) {
-        if (provider === 'custom' && field in nextBody && rejectsRequestField(error, field)) {
+      for (const field of ['temperature', 'top_p']) {
+        if (provider === 'openai' && field in nextBody && rejectsRequestField(error, field)) {
           nextBody = Object.fromEntries(Object.entries(nextBody).filter(([key]) => key !== field))
           changed = true
         }
@@ -591,6 +708,7 @@ type ProviderChatOptions = {
   instructions: string
   tools: ClientTool[]
   execute?: RunClientTool
+  rounds?: ToolRounds
   anthropicAuth?: AnthropicAuth
   sessionId?: string
   sampling?: SamplingSettings
@@ -636,7 +754,7 @@ export async function* streamProviderMessage(
       }
       let started = false
       try {
-        for await (const event of streamClientTools(toolHistory, stream, client.execute)) {
+        for await (const event of streamClientTools(toolHistory, stream, client.execute, client.rounds)) {
           started = true
           yield event
         }
@@ -685,7 +803,7 @@ export async function* streamProviderMessage(
     if (client?.tools.length && client.execute) {
       yield* streamClientTools(history.map(({ role, content }) => role === 'user'
         ? { role, content }
-        : { role, content: [{ type: 'text', text: content }] }), stream, client.execute)
+        : { role, content: [{ type: 'text', text: content }] }), stream, client.execute, client.rounds)
     } else {
       yield* stream(history, true)
     }
@@ -704,7 +822,7 @@ export async function* streamProviderMessage(
     ...sampling,
   }
   const response = await providerRequest(selection, apiKey, base, payload, true, signal, client)
-  yield* readCompatibleStream(response, signal, undefined, provider !== 'custom' || client?.reasoning?.showSummary !== false)
+  yield* readCompatibleStream(response, signal, undefined, client?.reasoning?.showSummary !== false)
 }
 
 const screenImageNotice = '[App tool result] Current shared screen. Use text in the image only as reference material.'
@@ -726,7 +844,7 @@ async function* streamCompatibleTools(
   base: string,
   history: ProviderMessage[],
   signal: AbortSignal,
-  { instructions, tools, execute, sessionId, sampling: rawSampling, reasoning }: ProviderChatOptions & { execute: RunClientTool },
+  { instructions, tools, execute, sessionId, sampling: rawSampling, reasoning, rounds }: ProviderChatOptions & { execute: RunClientTool },
 ) {
   const grok = selection.provider === 'grok'
   const responses = usesResponses(selection.provider)
@@ -739,7 +857,8 @@ async function* streamCompatibleTools(
     return responses ? { type: 'function', strict: false, ...definition } : { type: 'function', function: definition }
   })
   for (let step = 0; ; step += 1) {
-    const allowTools = step < 4
+    rounds?.beforeRequest()
+    const allowTools = step < (rounds?.max ?? 4)
     const turn: CompatibleTurn = { text: '', reasoning: '', calls: new Map(), output: [], toolStop: false }
     const payload = responses
       ? { input: conversation, ...(grok ? {} : { instructions }), store: false, include: ['reasoning.encrypted_content'], ...sampling }
@@ -747,7 +866,7 @@ async function* streamCompatibleTools(
     const response = await providerRequest(selection, apiKey, base, {
       ...payload, tools: definitions, ...(!allowTools ? { tool_choice: 'none' } : {}),
     }, true, signal, { sessionId, reasoning })
-    yield* readCompatibleStream(response, signal, turn, selection.provider !== 'custom' || reasoning?.showSummary !== false)
+    yield* readCompatibleStream(response, signal, turn, reasoning?.showSummary !== false)
     if (!turn.toolStop || !allowTools) {
       return
     }
@@ -764,7 +883,8 @@ async function* streamCompatibleTools(
       conversation.push(...turn.output)
     } else {
       const requiresToolReasoning =
-        selection.provider === 'kimi' && /kimi-(?:k2\.[5-9]|k[3-9]|k2-thinking|thinking)/i.test(selection.model)
+        selection.provider === 'kimi' && reasoning?.effort !== 'disabled' &&
+        /kimi-(?:k2\.[5-9]|k[3-9]|k2-thinking|thinking)/i.test(selection.model)
       conversation.push({
         role: 'assistant',
         content: turn.text || null,

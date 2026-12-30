@@ -41,7 +41,9 @@ export const providers = {
 export type ProviderId = keyof typeof providers
 export type ModelSelection = { provider: ProviderId; model: string }
 export type AnthropicAuth = 'api-key' | 'bearer'
-export const reasoningEfforts = ['low', 'medium', 'high', 'xhigh'] as const
+const standardEfforts = ['low', 'medium', 'high'] as const
+const extendedEfforts = [...standardEfforts, 'xhigh'] as const
+export const reasoningEfforts = [...extendedEfforts, 'max', 'enabled', 'disabled'] as const
 export type ReasoningSettings = {
   showSummary?: boolean
   effort?: typeof reasoningEfforts[number]
@@ -51,6 +53,57 @@ export const resolveReasoning = (base?: string, reasoning?: ReasoningSettings): 
   base === gatewayModelBase && reasoning?.effort && reasoning.showSummary === undefined
     ? { ...reasoning, showSummary: true }
     : reasoning
+
+type Effort = typeof reasoningEfforts[number]
+// undefined means no control. An empty list still allows hiding returned summaries.
+export const reasoningOptions = ({ provider, model }: ModelSelection): readonly Effort[] | undefined => {
+  const id = model.toLowerCase().replace(/^models\//, '')
+  switch (provider) {
+    case 'custom': return extendedEfforts
+    case 'openai':
+      if (/^gpt-[1-4](?:\D|$)|^o1-(?:mini|preview)|-chat(?:-|$)/.test(id)) { return }
+      if (/^o\d-pro/.test(id)) { return [] }
+      if (/^gpt-6\.3-astra(?:-|$)/.test(id)) { return [...extendedEfforts, 'max'] }
+      if (/^gpt-5-pro/.test(id)) { return ['high'] }
+      if (/-pro(?:-|$)/.test(id)) { return ['medium', 'high', 'xhigh'] }
+      return /^o\d|^gpt-5(?:\.1)?(?:-|$)/.test(id) ? standardEfforts : extendedEfforts
+    case 'gemini':
+      if (/^gemini-(?:1\.|2\.0)/.test(id)) { return }
+      if (/^gemini-(?:helium|4-(?:neon|hydrogen))/.test(id)) { return extendedEfforts }
+      return /^gemini-3(?:\.\d+)?-pro/.test(id) ? ['low', 'high'] : standardEfforts
+    case 'grok':
+      if (/non-reasoning/.test(id)) { return }
+      if (/^grok-4\.3(?:-|$)/.test(id)) { return ['disabled', 'low', 'medium'] }
+      if (/^grok-4\.5(?:-|$)/.test(id)) { return standardEfforts }
+      return /^grok-4\.[67](?:-|$)/.test(id) ? extendedEfforts : []
+    case 'kimi':
+      if (/^kimi-k3\.2/.test(id)) { return [...extendedEfforts, 'max'] }
+      if (/^kimi-k3/.test(id)) { return ['low', 'high', 'max'] }
+      if (/^kimi-k2\.[56]/.test(id)) { return ['enabled', 'disabled'] }
+      return id.includes('thinking') ? [] : undefined
+    case 'glm':
+      if (/^glm-5\.[34]/.test(id)) { return ['low', 'high', 'max'] }
+      return /^glm-(?:4\.[567]|5(?:-|$))/.test(id) ? ['enabled', 'disabled'] : undefined
+    case 'qwen':
+      if (/instruct|non-thinking/.test(id)) { return }
+      if (/thinking/.test(id)) { return [] }
+      return /^qwen(?:[34]|-(?:plus|flash|max))/.test(id) ? ['enabled', 'disabled'] : undefined
+    case 'hunyuan':
+      if (/^hy4(?:-|$)/.test(id)) { return ['disabled', 'high'] }
+      if (id === 'hy3') { return ['disabled', 'low', 'high'] }
+  }
+  return undefined
+}
+
+export const chatReasoning = (selection: ModelSelection, base?: string, saved?: ReasoningSettings) => {
+  const options = reasoningOptions(selection)
+  if (!options) { return undefined }
+  const effort = saved?.effort && options.includes(saved.effort) ? saved.effort : undefined
+  if (selection.provider === 'custom') {
+    return resolveReasoning(base, saved && { ...saved, effort })
+  }
+  return { effort, showSummary: saved?.showSummary ?? true }
+}
 
 export type ProviderProfile = {
   apiKey?: string

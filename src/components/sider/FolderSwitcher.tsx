@@ -108,6 +108,7 @@ export const FolderSwitcher = () => {
       {editor === 'delete' ? (
         <Modal
           title={t('folderDeleteTitle')}
+          onBack={() => { if (!pending) { setEditor('manage') } }}
           onClose={() => { if (!pending) { setEditor(null) } }}
           footer={
             <>

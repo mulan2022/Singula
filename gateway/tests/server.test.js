@@ -21,6 +21,7 @@ test('real index serves HTTP health and WebSocket hello without Codex', async (t
       SINGULA_GATEWAY_TOKEN: TEST_TOKEN,
       SINGULA_GATEWAY_HOST: '127.0.0.1',
       SINGULA_GATEWAY_PORT: '0',
+      HTTPS_PROXY: 'http://fake:proxy-test-secret@127.0.0.1:0',
       SINGULA_RELAY_DISABLED: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -63,6 +64,10 @@ test('real index serves HTTP health and WebSocket hello without Codex', async (t
   const welcome = await client.hello();
   assert.equal(welcome.version, '0.1.0');
   assert.deepEqual(welcome.agents, ['codex', 'kimi', 'claude', 'antigravity', 'dsh']);
+  client.send({ type: 'gateway/config', protocol: 2 });
+  assert.equal((await client.next('gateway/proxy')).unavailable, true);
+  assert.match(errors, /代理端口/);
+  assert.equal((output + errors).includes('proxy-test-secret'), false);
   assert.equal(output.includes(TEST_TOKEN), false);
   assert.equal(errors.includes(TEST_TOKEN), false);
 });

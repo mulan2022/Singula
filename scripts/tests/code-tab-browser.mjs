@@ -141,6 +141,44 @@ try {
     await waitFor(() => evaluate('!!document.querySelector("[data-testid=mobile-title]")'))
     assert.equal(await evaluate('document.querySelector("#chat-panel textarea").value'), '保留这条草稿')
     console.log('PASS chat-only desktop, settings, mobile, floating chat, draft and retained legacy state')
+    const { checkAndroidVoice } = await import('./android-voice.mjs')
+    await checkAndroidVoice({ send, evaluate, waitFor, click, hasText, setValue })
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      window.permissions = []
+      window.AndroidPhoneTools = {
+        state: () => '{}', setEnabled() {},
+        replyNotificationsEnabled: () => permissions.includes('notifications'),
+        requestNotifications() { permissions.push('notifications'); window.dispatchEvent(new Event('focus')) },
+        openBackgroundSettings() { permissions.push('battery') }
+      }
+    ` })
+    await send('Emulation.setDeviceMetricsOverride', {width:320,height:620,deviceScaleFactor:1,mobile:true})
+    await send('Page.reload')
+    await hasText('允许后台活动')
+    assert.deepEqual(await evaluate('permissions'),[])
+    assert(await evaluate(`[...document.querySelectorAll('[role=dialog]')].every(e =>
+      e.getBoundingClientRect().height <= innerHeight && e.scrollWidth <= e.clientWidth)`))
+    await click('暂时跳过')
+    await waitFor(() => evaluate('!document.querySelector("[role=dialog]")'))
+    await send('Page.reload')
+    await waitFor(() => evaluate("!!window.permissions && !!document.querySelector('#chat-panel textarea')"))
+    await pause(300)
+    assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false)
+    await click('打开边栏')
+    await hasText('设置')
+    await click('设置')
+    await hasText('手机工具')
+    await click('手机工具')
+    await hasText('后台接收回复')
+    await click('后台接收回复')
+    await hasText('允许后台活动')
+    await click('开启通知')
+    await hasText('已开启 · 管理通知')
+    await click('打开应用信息')
+    assert.deepEqual(await evaluate('permissions'),['notifications','battery'])
+    await click('完成')
+    await waitFor(() => evaluate("document.querySelectorAll('[role=dialog]').length === 1"))
+    console.log('PASS first-launch reply guide, skip, reopen, permission refresh and app settings')
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

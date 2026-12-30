@@ -16,8 +16,10 @@ try {
   const { default: rtc } = await import('@roamhq/wrtc');
   peer = createRtcPeer(rtc.RTCPeerConnection, false, {
     wan: process.argv[2] === 'wan',
+    lanOnly: process.argv[2] === 'fixed',
     signal: value => post('signal', value),
-    open: () => post('open'),
+    open: value => post('open', value),
+    route: value => post('route', value),
     packet: data => post('packet', data),
     fail,
   });

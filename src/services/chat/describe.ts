@@ -31,12 +31,15 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     const message =
       localMessage && isTranslationKey(localMessage.key)
         ? translate(localMessage.key, localMessage.params)
-        : reply.error.message
+        : reply.error.message ?? ''
     // 历史补传错误刷新后仍需说明原因，恢复沿用附件卡片或重新生成。
     if (kind === 'upload') {
       return { text: message || translate('uploadFileStatusFailed') }
     }
-    if (kind === 'network') {
+    if (kind === 'interrupted' && !message.trim()) {
+      return { text: translate(hasPreservedContent(reply) ? 'replyInterruptedPartial' : 'replyInterrupted') }
+    }
+    if (kind === 'network' && !localMessage) {
       return { text: translate('commonNetworkErrorToast') }
     }
     switch (classifyStatus(status)) {
@@ -51,13 +54,13 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
       case 'serverBusy':
         return { text: translate('completionServerBusyToast') }
       default:
-        return message ? { text: message } : null
+        return { text: message.trim() || translate('replyFailed') }
     }
   }
   const template = getTemplateText(reply)
   // 归档不带结构化错误，错误文案保存在模板中，仍按错误提示展示。
-  if (reply.status === 'error' && template) {
-    return { text: template }
+  if (reply.status === 'error') {
+    return { text: template.trim() || translate('replyFailed') }
   }
   if (reply.stopReason === 'refusal') {
     // 已有思考/正文/生成附件时保留已输出内容，仅在下方提示被上游截断；完全无内容时才展示兜底提示。
@@ -66,8 +69,12 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     }
     return { text: template || translate('replyRefused'), presentation: 'response' }
   }
-  if (template) {
+  if (template.trim()) {
     return { text: template, presentation: 'response' }
+  }
+  if (!hasPreservedContent(reply) && !reply.compact) {
+    if (reply.status === 'done') { return { text: translate('replyNoContent') } }
+    if (reply.status === 'stopped') { return { text: translate('replyStoppedEmpty') } }
   }
   return null
 }

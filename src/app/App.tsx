@@ -10,6 +10,7 @@ import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport
 import {
   bindChatPersistence,
   initChat,
+  newChat,
   retrySaveSessions,
   selectSession,
   switchFolder,
@@ -22,10 +23,12 @@ import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import { closeSettings, ensureApiKey } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
+import { BackgroundReplyGuide, needsReplyGuide } from '../components/settings/BackgroundReplyGuide.js'
 import { CapturePreview } from '../components/settings/CapturePreview.js'
 import { FavoritesDialog } from '../components/favorites/FavoritesDialog.js'
 import { closeFavorites, initFavorites } from '../services/chat/favorites.js'
 import { Toast } from '../components/base/Toast.js'
+import { bindAndroidBack } from '../components/base/androidBack.js'
 import { showToast } from '../components/base/toastState.js'
 import { controlObservation } from '../services/chat/observationControl.js'
 import { readPhoneTools } from '../services/api/phoneBridge.js'
@@ -58,6 +61,7 @@ export const App = () => {
   const [storage, setStorage] = useState({ ...historyState })
   const [confirmRestore, setConfirmRestore] = useState(false)
   const [confirmNewHistory, setConfirmNewHistory] = useState(false)
+  const [replyGuide, setReplyGuide] = useState(false)
   useEffect(() => {
     const refresh = () => setStorage({ ...historyState })
     const backup = (event: Event) => {
@@ -174,11 +178,18 @@ export const App = () => {
   // 移动端选中会话、切换布局后收起抽屉
   useEffect(closeMobileSider, [activeId, isMobile])
 
+  useEffect(() => bindAndroidBack(() => {
+    if (useChatStore.getState().activeId === null) { return false }
+    newChat()
+    return true
+  }), [])
+
   useEffect(() => {
     void initChat().then(() => {
       // 文件夹配置完成 rehydrate 后，再判断是否缺少当前文件夹的 API Key。
       if (useChatStore.getState().ready) {
-        ensureApiKey()
+        if (needsReplyGuide()) { setReplyGuide(true) }
+        else { ensureApiKey() }
         void initFavorites()
       }
     })
@@ -285,6 +296,10 @@ export const App = () => {
         {floating ? null : <SearchPanel />}
       </div>
       <SettingsDialog />
+      {replyGuide && !floating && <BackgroundReplyGuide firstLaunch onClose={() => {
+        setReplyGuide(false)
+        ensureApiKey()
+      }} />}
       <FavoritesDialog />
       <CapturePreview />
       <Toast />

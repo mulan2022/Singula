@@ -1,3 +1,4 @@
+import { networkOptions } from './network.js';
 import { spawnSync } from 'node:child_process';
 import { defaultRuntimes } from '@botiverse/oar';
 import { loadConfig } from './config.js';
@@ -59,7 +60,7 @@ async function probeHarness(id) {
     : /^[0-9]/u.test(rawVersion) ? `v${rawVersion}` : rawVersion;
   if (typeof runtime.authStatus === 'function') {
     try {
-      const auth = await withTimeout(runtime.authStatus(installation), PROBE_TIMEOUT_MS);
+      const auth = await withTimeout(runtime.authStatus(installation, networkOptions(id)), PROBE_TIMEOUT_MS);
       if (auth?.kind === 'logged_out') {
         return {
           id,
@@ -77,7 +78,7 @@ async function probeHarness(id) {
   if (typeof runtime.listModels === 'function') {
     try {
       const query = id === 'kimi' && installation.via === 'executable'
-        ? listKimiModels(installation) : runtime.listModels(installation);
+        ? listKimiModels(installation) : runtime.listModels(installation, networkOptions(id));
       const models = await withTimeout(query, PROBE_TIMEOUT_MS);
       if (models?.kind === 'unauthenticated') {
         return {

@@ -1,5 +1,10 @@
 # Singula Gateway
 
+Singula Code 0.1.10 adds api.deepseek.com to the bypass list for Gateway-launched DSH only. Other CLIs, including Codex, keep their proxy environment. On startup and every 15 seconds the launcher checks whether the configured proxy TCP port accepts connections. Codex users see a warning until the port recovers. This does not test authentication or reachability beyond the proxy.
+
+Singula Code 0.1.9 uses stable transcript IDs on negotiated connections. Keep the entire private `.local/` directory across upgrades. The Gateway now also keeps cleaned, visible conversation text from successful turns in `.local/continuity/conversation-text.sqlite`. This local file is unencrypted and has no automatic expiry. Switching harnesses shares unseen text with the selected provider on the next prompt. Native tool state, raw attachments and hidden reasoning are excluded. Older excerpts cannot restore text that was already discarded. Long handoffs may cost more or exceed a provider's input limit.
+
+
 Minimal local Node.js 24 service that exposes OAR-managed **Codex**, **Claude Code**, **Kimi Code**, **Antigravity**, and **DSH** sessions to the Singula Android app over end-to-end encrypted **Singula Relay** (and local WebSocket). It has no accounts or database — a local pairing token is the only credential.
 
 ## One-Command Setup (Recommended)

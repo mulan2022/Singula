@@ -5,9 +5,16 @@ declare const styles: {
   readonly "memorySettings": string;
   readonly "dialog": string;
   readonly "dialogMain": string;
-  readonly "navigation": string;
-  readonly "navItem": string;
-  readonly "navItemActive": string;
+  readonly "pageHeading": string;
+  readonly "pageBack": string;
+  readonly "pageList": string;
+  readonly "replyGuide": string;
+  readonly "replyGuideBody": string;
+  readonly "pageRow": string;
+  readonly "pageIcon": string;
+  readonly "pageText": string;
+  readonly "pageSub": string;
+  readonly "pageValue": string;
   readonly "content": string;
   readonly "cell": string;
   readonly "row": string;
@@ -37,7 +44,6 @@ declare const styles: {
   readonly "importConfirmText": string;
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
-  readonly "navAlertDot": string;
   readonly "sectionStack": string;
   readonly "groupCard": string;
   readonly "groupLabel": string;

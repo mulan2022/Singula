@@ -8,6 +8,7 @@ import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
+import { useAndroidBackLayer } from '../base/androidBack.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import {
   BranchSwitcher,
@@ -41,6 +42,7 @@ export const UserMessage = memo(function UserMessage({
   const t = useTranslate()
   const folderId = useChatStore((state) => state.activeFolderId)
   const [editing, setEditing] = useState(false)
+  useAndroidBackLayer(editing, () => setEditing(false))
   const [draft, setDraft] = useState(message.content)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isMobile = useIsMobile()

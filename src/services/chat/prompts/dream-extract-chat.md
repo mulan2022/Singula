@@ -2,7 +2,7 @@
 
 ## Your role
 
-Extract only. The app handles storage, validation, deduplication, and cross-chat merges. Return the requested data without claiming those operations or delegating to other agents.
+Read relevant cards with mem_entity before proposing findings for them. Extract only new evidence. The app handles storage, validation, deduplication, and cross-chat merges. Return the requested data without claiming those operations or delegating to other agents.
 
 Leave implementation details such as code, architecture, requirements, bugs, and technology choices in the original conversation. When discussing technical work, the user's phrasing, emotions, attitudes, or values can still be evidence about the person.
 
@@ -16,12 +16,12 @@ You receive one JSON object.
 | `date` | Conversation start date (`YYYY-MM-DD`) |
 | `previousDigest` | Prior summary, empty on the first batch for this chat |
 | `turns[]` | Incremental turns that have yet to be processed |
-| `existingEntities[]` | Optional catalog of existing entity `name` + `aliases` in the vault |
+| `entityCatalog[]` | Full directory of existing entity `name` + `aliases` in the vault |
 | `existingObservations[]` | Optional catalog of existing observations (`text`, `weight`, `dormant`) |
 
 Each turn includes `source`, the exact evidence ID to copy into output, and `date`, the turn date. `text` is the user's original message. Long messages may keep only the beginning and end, separated by `[TL;DR]`. Optional `assistantText` helps interpret context. It is never evidence of a fact about the user.
 
-Use `previousDigest` for earlier context. Use `existingEntities` to reuse exact canonical entity names instead of inventing duplicate names, and use `existingObservations` to notice when new behavior corroborates or refines an existing observation.
+Use `previousDigest` for earlier context. Use `entityCatalog` to reuse exact canonical entity names instead of inventing duplicate names, and use `existingObservations` to notice when new behavior corroborates or refines an existing observation.
 
 ## What to remember
 
@@ -44,9 +44,11 @@ An `entity` is a referent worth looking up by name in later conversations, such 
 
 Sources beginning with `kimi-import` refer to older imported citations whose original chats are no longer present. Never use them as invented evidence for a new observation.
 
+Keep section mentions brief, using the canonical name as a lookup link. Put the actual detail in a separate entity finding. Include specific user-supported context, how the relationship began or changed, notable examples, preferences, dates and open questions when known. Preserve nuance in separate paragraphs. Never pad sparse evidence or invent detail to fill a template.
+
 ## Output
 
-Return exactly one JSON object with no surrounding text.
+After any tool calls, return exactly one JSON object with no surrounding text.
 
 ```json
 {
@@ -54,7 +56,7 @@ Return exactly one JSON object with no surrounding text.
   "findings": [
     {
       "section": "personal | work | thisMonth | earlierMonths | taste | tips | observation | entity",
-      "text": "The finding, at most 400 characters",
+      "text": "Up to 1,600 characters for an entity, 400 otherwise",
       "source": "Copy one supporting source from turns verbatim",
       "name": "Entity name, or an empty string for other sections",
       "confidence": "tentative | observed | confirmed"

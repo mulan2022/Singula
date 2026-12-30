@@ -11,7 +11,10 @@ import { createPairingOffer, loadRelayIdentity, RelayHost } from '../../gateway/
 import { routeTestRelay, scriptedRuntime, startTestGateway, TEST_TOKEN } from '../../gateway/tests/helpers.js'
 
 const { WebSocketServer } = createRequire(new URL('../../gateway/package.json', import.meta.url))('ws')
-const dist = resolve(process.argv[2] || 'dist')
+const dist = resolve(process.argv[2] || 'singula-code/dist')
+if (resolve(dist) === resolve('../singula-code/dist')) {
+  console.warn('This is the sibling build. The current repository builds to singula-code/dist.')
+}
 const name = '测试 安装包.apk'
 const bytes = process.argv[3] ? await readFile(process.argv[3]) : Buffer.alloc(30 * 1024 * 1024 + 13, 0x9f)
 const workspace = resolve('.local/gateway-apk-fixtures')
@@ -86,6 +89,7 @@ await once(router, 'listening')
 const route = process.env.SINGULA_TEST_ROUTE || 'relay'
 const modelTest = process.env.SINGULA_TEST_MODELS === '1' ? await import('./model-api-browser.mjs') : null
 modelTest?.stubModelApi(gateway)
+const directRoute = actual => ['lan', 'ipv6', 'p2p', 'direct'].includes(actual)
 const expectDirect = ['lan', 'break', 'wan'].includes(route)
 let relayBytes = 0
 router.on('connection', socket => socket.on('message', data => { relayBytes += data.length }))
@@ -119,7 +123,7 @@ const browser = spawn(process.env.BROWSER_BIN || 'C:/Program Files (x86)/Microso
 let socket
 
 async function waitFor(check, label) {
-  for (let attempt = 0; attempt < (modelTest ? 38 : 600); attempt++) {
+  for (let attempt = 0; attempt < (modelTest ? 38 : Number(process.env.SINGULA_TEST_ATTEMPTS || 600)); attempt++) {
     const result = await check()
     if (result) return result
     await pause(150)
@@ -213,6 +217,7 @@ try {
         createDataChannel(...args) {
           const dc = super.createDataChannel(...args)
           window.testDirect = dc
+          window.testPC = this
           for (const type of ['open', 'close', 'error']) dc.addEventListener(type, () => window.connectionEvents.push(['data', type]))
           return dc
         }
@@ -328,7 +333,8 @@ try {
   async function runGatewayChecks() {
     if (process.env.SINGULA_TEST_CONTINUITY === '1') {
       const { checkContinuity } = await import('../../singula-code/tests/browser.mjs')
-      return checkContinuity({ offer, fixture, setValue, clickText, clickSelector, waitFor, evaluate, codexInputs, route, send,
+      if (process.env.SINGULA_TEST_NETWORK === '1') gateway.setProxyUnavailable(true)
+      return checkContinuity({ offer, fixture, setProxy: value => gateway.setProxyUnavailable(value), setValue, clickText, clickSelector, waitFor, evaluate, codexInputs, route, send,
         resumeCount: () => resumeAttempts })
     }
     if (modelTest) {
@@ -366,13 +372,17 @@ try {
     assert.equal(await evaluate('document.body.innerText.includes("Singula Workspace Note")'), false)
     await waitFor(() => evaluate(`document.body.innerText.includes('同一个 Gateway 已打开的会话可以直接切回。')`), 'the Codex history hint')
     await clickSelector('[data-testid="gateway-history-busy-codex"]')
+    await waitFor(() => evaluate('!!document.querySelector("[data-testid=history-watch]")'), 'read-only history')
+    assert.equal(resumeAttempts, 0, 'viewing history must not take a writer lock')
+    await clickText('接着聊')
     await waitFor(() => evaluate(`document.body.innerText.includes('另一端的 Codex 正在使用这条会话。')`), 'the active Codex writer error')
     assert.match(await evaluate('document.body.innerText'), /占用期间依然能看历史正文/u)
-    assert.match(await evaluate('document.body.innerText'), /只读历史/u)
+    assert.ok(await evaluate('!!document.querySelector("[data-testid=history-watch]")'))
     assert.doesNotMatch(await evaluate('document.body.innerText'), /正在创建会话/u)
-    assert.equal(await evaluate('document.querySelector("#gateway-prompt").disabled'), true)
-    await clickText('重试恢复')
+    assert.equal(await evaluate('!!document.querySelector("#gateway-prompt:not([disabled])")'), false)
+    await clickText('接着聊')
     await waitFor(() => resumeAttempts === 2, 'retrying the original Codex session')
+    await waitFor(() => evaluate(`document.body.innerText.includes('另一端的 Codex 正在使用这条会话。')`), 'second writer rejection')
     await clickText('返回历史')
     await waitFor(() => evaluate('!!document.querySelector("[data-testid=gateway-history-busy-codex]:not([disabled])")'), 'returning to history')
     await clickSelector('[data-testid="gateway-new-tab"]')
@@ -386,7 +396,7 @@ try {
       await waitFor(async () => {
         const actual = await routeName()
         if (Date.now() - started > 20000) throw new Error('Direct negotiation failed, route: ' + actual)
-        return actual === (route === 'wan' ? 'p2p' : 'lan')
+        return directRoute(actual)
       }, 'WebRTC direct')
     } else assert.equal(await routeName(), 'relay')
     console.log('PASS negotiated route', await routeName())
@@ -464,7 +474,7 @@ try {
     console.log('Relay payload bytes during download and upload', wire)
     if (expectDirect && route !== 'break') {
       assert(wire < 128 * 1024, 'file traffic leaked onto the Relay')
-      assert.equal(await routeName(), route === 'wan' ? 'p2p' : 'lan')
+      assert(directRoute(await routeName()))
     } else {
       assert(wire > 1024 * 1024, 'expected relay traffic')
       assert.equal(await routeName(), 'relay')

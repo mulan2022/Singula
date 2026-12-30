@@ -24,6 +24,8 @@ writeFileSync(entry, [
   "import * as api from '../../../src/services/chat/db.js'",
   "import * as settings from '../../../src/services/chat/folderStorage.js'",
   "import * as native from '../../../src/services/chat/historyNative.js'",
+  "import * as transfer from '../../../src/services/chat/phoneTransfer.js'",
+  "window.transfer=transfer",
   "import * as chat from '../../../src/services/chat/store.js'",
   "import * as memory from '../../../src/services/chat/memory.js'",
   "import {setApiKey} from '../../../src/services/settings.js'",
@@ -61,7 +63,7 @@ const server=createServer(async (req,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8')
     return res.end(readFileSync('dist/index.html','utf8').replace('<head>','<head><script>('+connect+')()</script>'))
   }
-  if(req.url.startsWith(nonce+'/static/') && /^static\/[a-z]+\/[\w.-]+$/.test(req.url.slice(nonce.length+1))){
+  if(req.url.startsWith(nonce+'/static/') && /^static\/[a-z]+\/(?:async\/)?[\w.-]+$/.test(req.url.slice(nonce.length+1))){
     res.setHeader('Content-Type',req.url.endsWith('.js')?'text/javascript':'text/css')
     return res.end(readFileSync('dist'+req.url.slice(nonce.length)))
   }
@@ -91,6 +93,7 @@ let ws
 const poll=async fn=>{for(let i=0;i<160;i++){if(await fn())return;await delay(75)}throw Error('Timeout')}
 function connect() {
   window.__singulaHistory='test'
+  window.AndroidChatTransfer={call:()=> '!' }
   window.AndroidHistory={call(token,op,...params){
     if(token!=='test')throw Error('token')
     if(window.diskFull && op==='chunk')return '!test'
@@ -158,7 +161,44 @@ try {
     await poll(()=>ev("if(window.testError)throw Error(window.testError);document.readyState==='complete'&&!!window.api"))
     if(android)await ev(connect)
   }
-  await page(false);await ev(seed)
+  // Public 0.1.8 / 0.1.12 used v11, with unscoped primary keys.
+  await page(false)
+  await ev(() => new Promise((resolve,reject) => {
+    const request = indexedDB.open('chat-demo',11)
+    request.onupgradeneeded = () => {
+      const db = request.result
+      for (const name of ['sessions','files','sessionsStaging','filesStaging','sessionSummaries']) {
+        db.createObjectStore(name,{keyPath:'id'})
+      }
+      const tx = request.transaction
+      const summary = {id:'pre-folder',title:'旧对话',createdAt:1,updatedAt:2,fileIds:['old-photo']}
+      const summaries = tx.objectStore('sessionSummaries')
+      summaries.createIndex('fileIds','fileIds',{multiEntry:true})
+      summaries.put(summary)
+      tx.objectStore('sessions').put({...summary,rootMessageId:'old-user',
+        messages:[{id:'old-user',role:'user',content:'迁移前的原文',files:[{id:'old-photo'}]}]})
+      tx.objectStore('files').put({id:'old-photo',blob:new Blob(['original'],{type:'image/png'})})
+    }
+    request.onsuccess = () => { request.result.close(); resolve(true) }
+    request.onerror = () => reject(request.error)
+  }))
+  for (let attempt=0;attempt<2;attempt++) {
+    await page()
+    assert.deepEqual(await ev(async () => {
+      const state = await api.inspectHistory()
+      const session = await api.loadSession('default','pre-folder')
+      const file = await api.loadFile('default','old-photo')
+      return [state.inconsistent,(await api.loadSessionSummaries('default')).length,
+        session.messages[0].content,file.type,await file.text()]
+    }),[false,1,'迁移前的原文','image/png','original'])
+  }
+  console.log('PASS v11 pre-folder IndexedDB to SQLite, original message and attachment, no duplicate on reopen')
+  await page(false)
+  assert.equal(await send('reopen'),'+')
+  renameSync(files,files+'-v11')
+  renameSync(copies,copies+'-v11')
+  await ev("localStorage.clear();new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase('chat-demo');r.onsuccess=()=>resolve(true);r.onerror=reject})")
+  await ev(seed)
   await page()
   await ev("Object.defineProperty(indexedDB,'databases',{value: async()=>[]});true")
   assert.equal(await ev("window.rejectOp='chunk';api.inspectHistory().then(()=>false,()=>true)"),true)
@@ -173,6 +213,50 @@ try {
   assert.equal(await invoke('backup'),'+')
   assert(!readFileSync(join(files,'history.db')).includes('DUMMY-NEVER-COPY'))
   console.log('PASS SQLite migration, branches, >2MiB original, favorite snapshot, request blob, diary, memory')
+  await ev(async () => {
+    const deep = 'chat-demo:api-key', providers = 'chat-demo:provider-profiles', images = 'chat-demo:image-generation'
+    const read = settings.readFolderValue
+    settings.writeFolderValue('default',deep,'DUMMY-NEVER-COPY')
+    settings.writeFolderValue('extra',providers,'{"custom":{"apiKey":"PROVIDER-TEST"}}')
+    settings.writeFolderValue('extra',images,'{"profiles":{"test":{"apiKey":"IMAGE-TEST"}}}')
+    settings.writeFolderValue('extra','chat-demo:phone-tools','never')
+    settings.writeFolderValue('extra',settings.CHAT_MEMORY_STORAGE_KEY,'{"pinned":"private","recallMode":"rag","semanticPeer":"test"}')
+    const idle=()=>{}
+    const parts=[]
+    await transfer.sendPhoneData(false,async p=>parts.push(p),idle)
+    const before=JSON.stringify(Object.entries(localStorage).sort())
+    let cursor=0
+    if (!await transfer.receivePhoneData(false,async()=>cursor===parts.length-1?'bad':parts[cursor++],idle,'+')
+        .then(()=>false,()=>true)) throw Error('accepted truncation')
+    if ((await api.inspectHistory()).folders.length!==2 || before!==JSON.stringify(Object.entries(localStorage).sort())) throw Error('rollback')
+    cursor=0
+    window.rejectOp='commit'
+    if (!await transfer.receivePhoneData(false,async()=>parts[cursor++],idle,'+').then(()=>false,()=>true)) throw Error('commit')
+    if ((await api.inspectHistory()).folders.length!==2 || before!==JSON.stringify(Object.entries(localStorage).sort())) throw Error('rollback settings')
+    cursor=0
+    const result=await transfer.receivePhoneData(false,async()=>parts[cursor++],idle,'+')
+    const dest=result.folders.find(f=>f.id!==result.active).id
+    const bytes=new Uint8Array(await (await api.loadFile(dest,'img')).arrayBuffer())
+    if(result.sessions!==1 || bytes.length!==2200001 || !bytes.every((b,i)=>b===i%239) ||
+       (await api.loadSession(dest,'a')).messages.length!==3 || (await api.loadDiaries(dest,'a'))[0].text!=='diary' ||
+       read(dest,deep)!=='DUMMY-NEVER-COPY' || read(dest,settings.CHAT_MEMORY_STORAGE_KEY)!=='{"pinned":"remember"}' ||
+       read(result.active,providers)!==read('extra',providers) || read(result.active,images)!==read('extra',images) ||
+       read(result.active,'chat-demo:phone-tools')!==null ||
+       read(result.active,settings.CHAT_MEMORY_STORAGE_KEY)!=='{"pinned":"private","recallMode":"bm25"}' ||
+       (await api.inspectHistory()).inconsistent) throw Error('incomplete transfer')
+    const apiParts=[]
+    await transfer.sendPhoneData(true,async p=>apiParts.push(p),idle)
+    const config=await transfer.receivePhoneData(true,async()=>apiParts.shift(),idle,'+')
+    if(config.sessions || read(config.active,settings.CHAT_MEMORY_STORAGE_KEY)!==null ||
+       read(config.active,providers)!==read('extra',providers)) throw Error('API only')
+    for(const f of [...result.folders,...config.folders]) {
+      await api.deleteFolder(f.id)
+      settings.deleteFolderStorage(f.id)
+    }
+  })
+  assert.deepEqual(await ev(check),expected)
+  assert(!readFileSync(join(files,'history.db')).includes('PROVIDER-TEST'))
+  console.log('PASS phone transfer, rollback on truncation and commit failure, two folders, branches, original, diary, private memory and API-only mode')
   await page(false)
   await ev("localStorage.clear();new Promise((resolve,reject)=>{const r=indexedDB.deleteDatabase('chat-demo');r.onsuccess=()=>resolve(true);r.onerror=reject})")
   assert.equal(await send('reopen'),'+')
@@ -268,13 +352,83 @@ try {
   await page()
   assert.deepEqual(await ev(check),expected)
   console.log('PASS move, append, protected delete, missing primary, corrupt newest backup, verified fallback')
+  await ev("settings.writeFolderValue('default','chat-demo:api-key','FAKE-QR-KEY')")
   await cdp('Emulation.setDeviceMetricsOverride',{width:1512,height:867,deviceScaleFactor:1,mobile:false})
   await cdp('Page.navigate',{url:url+'app'})
   await poll(()=>ev("!!document.body?.textContent.includes('汉字')"))
   assert.equal(await ev("indexedDB.databases().then(rows=>rows.length)"),0)
   console.log('PASS production UI reads restored chat list with no IndexedDB')
-  assert.equal(await send('reopen'),'+')
+  await ev(async () => {
+    const qr = 'sgchat1|192.168.1.50|34918|'+'P'.repeat(43)+'|'+'T'.repeat(32)+'|all'
+    const frames=[]
+    let state='', scanned=false
+    window.AndroidChatTransfer={call(token,op,arg) {
+      if (token!=='test') throw Error('token')
+      if (op==='status') return state
+      if (op==='alternate') return 'yes'
+      if (op==='start') state='qr:'+(arg.endsWith('-wifi') ? qr.replace('192.168.1.50','10.1.32.235') : qr)
+      if (op==='approve') state='sending'
+      if (op==='send') { frames.push(arg); if (arg==='end') state='done' }
+      if (op==='connect') { scanned=arg===qr; state=scanned?'receiving':'failed' }
+      if (op==='pull') return frames.shift()||'!'
+      if (op==='commit') state='done'
+      return 'ok'
+    }}
+    const until=async (test,label)=>{
+      for(let i=0;i<120;i++){
+        const value=test()
+        if(value)return value
+        await new Promise(r=>setTimeout(r,60))
+      }
+      const v=document.querySelector('video')
+      throw Error(label+' '+[v?.videoWidth,v?.readyState,v?.currentTime]+' '+document.body.innerText.slice(-200))
+    }
+    const click=async pattern=>{
+      const b=await until(()=>[...document.querySelectorAll('button')].reverse().find(b=>!b.disabled &&
+        (pattern.test(b.innerText.trim()) || pattern.test(b.getAttribute('aria-label')))),String(pattern))
+      b.click()
+    }
+    await click(/^(设置|Settings)$/)
+    await click(/^(数据管理|Data management|Data)$/i)
+    await until(()=>/立即备份|Back up now/.test(document.body.innerText),'settings')
+    const unlock=[...document.querySelectorAll('button')].find(b=>/本次解除保护|Unlock this time/.test(b.innerText))
+    if (unlock) unlock.click()
+    await click(/^(开始换机|Transfer)$/)
+    await click(/旧手机|Old phone/)
+    await click(/切换到 Wi-Fi|Switch to Wi-Fi/)
+    await until(()=>document.body.innerText.includes('10.1.32.235'),'switch Wi-Fi')
+    await click(/切换到热点|Use hotspot/)
+    await until(()=>document.body.innerText.includes('192.168.1.50'),'switch hotspot')
+    const image=await until(()=>document.querySelector('img[src^="data:image/svg+xml;charset=utf-8,"]'),'QR')
+    await image.decode()
+    const canvas=document.createElement('canvas')
+    canvas.width=canvas.height=640
+    canvas.getContext('2d').drawImage(image,0,0,640,640)
+    state='check:123456'
+    await click(/数字一致|Codes match/)
+    await until(()=>state==='done','send')
+    await until(()=>/确认收到|New phone confirmed/.test(document.body.innerText),'sent')
+    await click(/^(关闭|Close)$/)
+    const repaint=setInterval(()=>canvas.getContext('2d').drawImage(image,0,0,640,640),80)
+    navigator.mediaDevices.getUserMedia=async()=>canvas.captureStream(8)
+    await click(/^(开始换机|Transfer)$/)
+    await click(/新手机|New phone/)
+    await until(()=>scanned,'scan')
+    clearInterval(repaint)
+    await until(()=>/打开迁入的文件夹|Open transferred folder/.test(document.body.innerText),'receive')
+    if (state!=='done'||frames.length) throw Error('receipt')
+    await click(/打开迁入的文件夹|Open transferred folder/)
+    await until(()=>/迁入|transferred/.test(document.querySelector('button[aria-label="对话文件夹"],button[aria-label="Chat folder"]')?.innerText) &&
+      document.body.innerText.includes('汉字'),'open')
+    const id=localStorage.getItem('chat-demo:active-folder')
+    if (!id || id==='default' || localStorage.getItem('chat-demo:folder:'+id+':chat-demo:api-key')!=='FAKE-QR-KEY') {
+      throw Error('transferred folder not active')
+    }
+  })
+  console.log('PASS production QR generation, simulated camera scan, data bridge, import and receipt')
   await page(false)
+  await poll(()=>!pending)
+  assert.equal(await send('reopen'),'+')
   await ev("localStorage.clear()")
   renameSync(files,files+'-lost')
   await page()
@@ -311,6 +465,8 @@ try {
     await chat.initChat()
     setApiKey('synthetic')
     window.requests=0
+    window.transferEvents=[]
+    window.AndroidReplyTransfer={update:(token,id,action)=>window.transferEvents.push([token,id,action])}
     window.fetch=async()=>{
       window.requests++
       const stream=new ReadableStream({start(controller){
@@ -342,6 +498,11 @@ try {
   const streamId=JSON.stringify(sent[5])
   await poll(()=>ev("api.loadSession('default',"+streamId+").then(x=>x?.messages.at(-1).blocks.some(b=>b.text==='partial stream'))"))
   assert.equal(await ev('window.requests'),1)
+  const transfers=await ev('window.transferEvents')
+  assert.deepEqual(transfers.slice(0,4).map(entry=>entry[2]),['begin','finish','begin','progress'])
+  assert.equal(transfers[0][1],transfers[1][1])
+  assert.notEqual(transfers[0][1],transfers[2][1])
+  assert.equal(transfers[2][1],transfers[3][1])
   await page()
   assert.equal(await ev("api.loadSession('default',"+streamId+").then(x=>x?.messages.at(-1).blocks[0].text)"),'partial stream')
   console.log('PASS send waits for local save, retry retains question, empty replace refused, interrupted stream checkpoint survives reload')

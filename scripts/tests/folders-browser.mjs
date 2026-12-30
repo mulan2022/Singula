@@ -637,7 +637,8 @@ try {
       'vault/entities/测试实体.md': '---\nname: 测试实体\naliases:\n- 测试别名\n---\n测试实体内容',
       'vault/raw/private.md': 'Raw logs must not become memory',
     }).map(([path, value]) => [path, strToU8(value)]))))
-    await dialogButton('数据管理')
+    await click('返回上一级')
+    await click('数据管理')
     await chooseFile('[data-testid=kimi-vault-file]', testVault)
     await hasText('已合并 2 个分区、1 条观察和 1 个实体')
     const vaultKey = scopedKey(workId, 'chat-demo:chat-memory')

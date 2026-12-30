@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TranslationMessage } from '../../i18n/index.js'
-import { transcribe } from '../../services/api/speech.js'
-import { readNativeRecording } from '../../services/speech/nativeRecording.js'
+import { acceptNativeSpeech, readNativeAudio, transcribeRecording, voiceCloudKey, type SpeechEvent } from './nativeSpeech.js'
 import { startRecording, type Recording } from '../../services/speech/recorder.js'
-import { getProviderKey, useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
 
 export type VoiceInputStatus = 'idle' | 'starting' | 'recording' | 'transcribing'
@@ -28,7 +26,7 @@ const describeRecordingError = (error: unknown): TranslationMessage => {
 
 /**
  * 语音输入（oneshot）：点击开始录音，再次点击结束并转写，结果交给 onText 填入输入框。
- * 转写中再次点击取消。录满 120 秒自动结束。
+ * 安卓优先用系统识别，系统不可用时和网页端一样录音转写。转写中再次点击取消。
  */
 export const useVoiceInput = (onText: (text: string) => void) => {
   const [status, setStatus] = useState<VoiceInputStatus>('idle')
@@ -72,26 +70,9 @@ export const useVoiceInput = (onText: (text: string) => void) => {
     controllerRef.current = controller
     updateStatus('transcribing')
     try {
-      const audio = await readAudio(controller.signal)
-      if (operationRef.current !== operation) {
-        return
-      }
-      if (!audio) {
-        showToast({ key: 'voiceInputEmpty' })
-        return
-      }
-      const text = await transcribe(key, audio, controller.signal)
-      if (controller.signal.aborted || operationRef.current !== operation) {
-        return
-      }
-      if (text.trim()) {
-        onTextRef.current(text.trim())
-      } else {
-        showToast({ key: 'voiceInputEmpty' })
-      }
-    } catch {
-      if (operationRef.current === operation && !controller.signal.aborted) {
-        showToast({ key: 'voiceInputFailed' })
+      const text = await transcribeRecording(key, readAudio, controller)
+      if (text && operationRef.current === operation && !controller.signal.aborted) {
+        onTextRef.current(text)
       }
     } finally {
       if (operationRef.current === operation) {
@@ -123,16 +104,17 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   const start = useCallback(async () => {
     const native = window.AndroidVoiceRecording
     if ((!native && !AVAILABLE) || statusRef.current !== 'idle') { return false }
-    const key = getProviderKey(useSettings.getState(), 'deepseek')
-    if (!key) { return false }
-    const operation = ++operationRef.current
-    updateStatus('starting')
+    const key = voiceCloudKey()
     if (native) {
       const id = crypto.randomUUID()
       nativeRun.current = { id, key }
-      native.start(id)
+      updateStatus('starting')
+      native.start(id, !!key)
       return true
     }
+    if (!key) { return false }
+    const operation = ++operationRef.current
+    updateStatus('starting')
     try {
       const recording = await startRecording(() => {
         if (operationRef.current === operation) {
@@ -168,33 +150,21 @@ export const useVoiceInput = (onText: (text: string) => void) => {
 
   useEffect(() => {
     const onNativeRecording = (event: Event) => {
-      const detail = (event as CustomEvent<{ id: string; action: string }>).detail
+      const detail = (event as CustomEvent<SpeechEvent>).detail
       const run = nativeRun.current
       if (!run || run.id !== detail?.id) { return }
       const { action } = detail
-      if (action === 'recording') {
-        updateStatus('recording')
-        return
-      }
-      if (action === 'limit') {
-        showToast({ key: 'voiceInputLimitReached' })
+      if (action === 'recording' || action === 'transcribing') {
+        updateStatus(action)
         return
       }
       nativeRun.current = null
       if (action === 'audio') {
-        void submitRecording(run.key, async (signal) => {
-          try {
-            return await readNativeRecording(run.id, signal)
-          } finally {
-            window.AndroidVoiceRecording?.cancel(run.id)
-          }
-        })
-      } else {
-        updateStatus('idle')
-        if (action === 'denied') { showToast({ key: 'voiceInputPermissionDenied' }) }
-        if (action === 'empty') { showToast({ key: 'voiceInputEmpty' }) }
-        if (action === 'failed') { showToast({ key: 'voiceInputRecordingFailed' }) }
+        void submitRecording(run.key, signal => readNativeAudio(detail.text, signal))
+        return
       }
+      updateStatus('idle')
+      acceptNativeSpeech(detail, onTextRef.current)
     }
     window.addEventListener('android-composer-voice', onNativeRecording)
     return () => window.removeEventListener('android-composer-voice', onNativeRecording)

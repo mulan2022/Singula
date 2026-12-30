@@ -10,6 +10,7 @@ const FOLDER_SETTINGS_KEYS = [
   'chat-demo:api-key',
   'chat-demo:image-generation',
   'chat-demo:selected-model',
+  'chat-demo:dream-model',
   'chat-demo:provider-profiles',
   'chat-demo:thinking',
   'chat-demo:search',
@@ -155,8 +156,10 @@ export const writeFolderValue = (folderId: string, legacyKey: string, value: str
     } else {
       localStorage.setItem(scopedStorageKey(folderId, legacyKey), value)
     }
-  } catch {
-    // 存储不可用时只在内存中生效。
+  } catch (error) {
+    // A full browser quota must not turn a failed Dream commit into a success.
+    // Android already committed the canonical copy before this optional mirror.
+    if (legacyKey === CHAT_MEMORY_STORAGE_KEY && !memoryStore) { throw error }
   }
 }
 
@@ -182,6 +185,7 @@ export const copyFolderStorage = (sourceFolderId: string, targetFolderId: string
 }
 
 export const deleteFolderStorage = (folderId: string) => {
+  writeFolderValue(folderId, 'chat-demo:sampling', null)
   for (const key of SCOPED_KEYS) {
     writeFolderValue(folderId, key, null)
   }

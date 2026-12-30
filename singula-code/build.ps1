@@ -1,5 +1,6 @@
-param([string]$Toolchain = "$PSScriptRoot\..\..\deepseek-local-android-toolchain")
+param([string]$Toolchain = "$PSScriptRoot\..\..\deepseek-local-android-toolchain", [string]$SigningKey = "")
 $ErrorActionPreference = 'Stop'
+if ($SigningKey) { $SigningKey = (Resolve-Path -LiteralPath $SigningKey).Path }
 $jdk = (Resolve-Path "$Toolchain\jdk21-full\jdk-21.0.13.1+2").Path
 $tools = (Resolve-Path "$Toolchain\android-15").Path
 $platform = (Resolve-Path "$Toolchain\android-35\android.jar").Path
@@ -39,8 +40,9 @@ try {
         }
     } finally { $archive.Dispose() }
     Invoke-CodeTool .\zipalign.exe @('-f','4','unsigned.apk','aligned.apk')
-    $key = "$build\debug.keystore"
+    $key = if ($SigningKey) { $SigningKey } else { "$build\debug.keystore" }
     if (!(Test-Path -LiteralPath $key)) {
+        if ($SigningKey) { throw "Specified signing key is missing." }
         Invoke-CodeTool "$jdk\bin\keytool.exe" @('-genkeypair','-keystore',$key,'-storepass','android','-keypass','android','-alias','androiddebugkey','-keyalg','RSA','-keysize','2048','-validity','10000','-dname','CN=Android Debug,O=Android,C=US')
     }
     $signer = "$tools\lib\apksigner.jar"

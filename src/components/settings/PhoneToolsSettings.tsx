@@ -9,6 +9,7 @@ import {
 import { useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import { openCapturePreview } from './CapturePreview.js'
+import { BackgroundReplyGuide } from './BackgroundReplyGuide.js'
 import styles from './Settings.module.css'
 
 export const PhoneToolsSettings = () => {
@@ -19,6 +20,7 @@ export const PhoneToolsSettings = () => {
   const [state, setState] = useState(readPhoneTools)
   const [draft, setDraft] = useState<HeartbeatSchedule | null>(null)
   const [feedback, setFeedback] = useState('')
+  const [guide, setGuide] = useState(false)
   const schedule: HeartbeatSchedule = draft ?? {
     mode: state.mode, value: state.value, task: state.task, sessionId: state.sessionId || activeId || '',
   }
@@ -68,7 +70,10 @@ export const PhoneToolsSettings = () => {
           </Button>
         </div>
       ) : null}
-      {bridge ? <Button variant="outlined" size="s" onClick={() => bridge.requestNotifications()}>
+      {bridge?.openBackgroundSettings ? <>
+        <Button variant="outlined" size="s" onClick={() => setGuide(true)}>{t('replyGuideTitle')}</Button>
+        {guide && <BackgroundReplyGuide onClose={() => setGuide(false)} />}
+      </> : bridge ? <Button variant="outlined" size="s" onClick={() => bridge.requestNotifications()}>
         {t('phoneHeartbeatNotifications')}
       </Button> : null}
       {bridge?.requestCameraPermission ? (

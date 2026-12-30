@@ -47,6 +47,10 @@ final class HistoryBridge {
         });
     }
 
+    boolean authorized(String capability) {
+        return !closed && capability != null && capability.equals(token);
+    }
+
     String authorizeMainPage() {
         if (token == null) token = UUID.randomUUID().toString();
         android.util.Log.i("SingulaHistory", "page");

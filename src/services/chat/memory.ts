@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { buildRecentRecall, findRccPatch, loadRecallSessions, tokenize } from './recall.js'
+import { buildRecentRecall, canRankPatch, type createTurnRecall, findRccPatch, loadRecallSessions, tokenize } from './recall.js'
 import { semanticSearch } from './semanticRecall.js'
 import { publicMemoryPayload, splitMemorySources, withoutMemorySources } from './memorySources.js'
 import { chatMemoryInstructions, hasChatRecallInstructions } from './memoryPrompts.js'
@@ -25,7 +25,7 @@ export type Observation = {
   /** Timestamp (ms) of creation or latest reinforcement; used for 30-day dormancy decay. */
   lastSeenAt?: number
 }
-export type MemoryEntity = { name: string; aliases: string[]; text: string; source: string }
+export type MemoryEntity = { name: string; aliases: string[]; text: string; source: string; sources?: string[] }
 export type DreamCheckpoint = { messageId: string; digest: string }
 export type MemoryVault = {
   sections: Record<MemorySection, string>
@@ -49,7 +49,6 @@ export type ChatMemory = MemoryVault & {
   log: { at: number; sessions: number }[]
 }
 
-export const PINNED_LIMIT = 4_000
 export const SECTION_LIMIT = 2_000
 const emptySections: MemoryVault['sections'] = {
   personal: '', work: '', thisMonth: '', earlierMonths: '', taste: '', tips: '',
@@ -128,7 +127,7 @@ export const findSimilarObservationIndex = (
   return bestIndex
 }
 
-export const mergeEntityText = (base: string, addition: string, max = 600): string => {
+export const mergeEntityText = (base: string, addition: string, max = Infinity): string => {
   const a = base.trim()
   const b = addition.trim()
   if (!a) { return b.slice(0, max).trimEnd() }
@@ -147,38 +146,47 @@ export const entityMatchesKey = (entity: Pick<MemoryEntity, 'name' | 'aliases'>,
     return k.length > 0 && keys.has(k)
   })
 
-export const dedupeEntities = (entities: readonly MemoryEntity[], limit = 50): MemoryEntity[] => {
+// Resolve by exact canonical name or alias. Library size is independent of prompt budgets.
+export const dedupeEntities = (entities: readonly MemoryEntity[]): MemoryEntity[] => {
   const merged: MemoryEntity[] = []
+  const locations = new Map<string, number>()
   for (const raw of entities) {
     const name = raw.name.trim().slice(0, 80)
-    const text = splitMemorySources(raw.text).text.trim().slice(0, 600)
+    const text = splitMemorySources(raw.text).text.trim()
     if (!name || !text) { continue }
-    const aliases = [...new Set(raw.aliases.map((alias) => alias.trim().slice(0, 80)).filter(Boolean))]
-      .filter((alias) => normKey(alias) !== normKey(name))
-      .slice(0, 8)
-    const keys = new Set([name, ...aliases].map(normKey).filter(Boolean))
-    const existingIndex = merged.findIndex((item) => entityMatchesKey(item, keys))
-    if (existingIndex < 0) {
-      merged.push({ name, aliases, text, source: raw.source })
-      continue
+    const labels = [name, ...raw.aliases.map(alias => alias.trim().slice(0, 80)).filter(Boolean)]
+    const existingIndex = labels.map(label => locations.get(normKey(label))).find(i => i !== undefined)
+    const i = existingIndex ?? merged.length
+    const prior = merged[i]
+    const canonical = prior?.name ?? name
+    const names = new Map<string, string>()
+    for (const label of [...(prior?.aliases ?? []), ...labels]) {
+      const key = normKey(label)
+      if (key !== normKey(canonical) && !names.has(key)) { names.set(key, label) }
     }
-    const existing = merged[existingIndex]
-    const existingNameKey = normKey(existing.name)
-    const aliasMap = new Map<string, string>()
-    for (const candidate of [...existing.aliases, name, ...aliases]) {
-      const k = normKey(candidate)
-      if (k && k !== existingNameKey && !aliasMap.has(k)) {
-        aliasMap.set(k, candidate)
-      }
+    const aliases = [...names.values()]
+    const sources = [...new Set([
+      raw.source, ...(raw.sources ?? []), prior?.source, ...(prior?.sources ?? []),
+    ].filter((source): source is string => !!source))]
+    merged[i] = {
+      name: canonical, aliases, source: sources[0] ?? '',
+      ...(sources.length > 1 ? { sources } : {}),
+      text: prior ? mergeEntityText(prior.text, text) : text,
     }
-    merged[existingIndex] = {
-      name: existing.name,
-      aliases: [...aliasMap.values()].slice(0, 8),
-      text: mergeEntityText(existing.text, text, 600),
-      source: raw.source || existing.source,
-    }
+    for (const label of [canonical, ...aliases]) { locations.set(normKey(label), i) }
   }
-  return merged.slice(0, limit)
+  return merged
+}
+
+export const mentionedEntities = (entities: readonly MemoryEntity[], text: string) => {
+  const body = normKey(text)
+  if (!body) { return [] }
+  return entities.filter(entity => [entity.name, ...entity.aliases].some(label => {
+    const key = normKey(label)
+    if (!key || !body.includes(key)) { return false }
+    // Support short names like B in Chinese prose without matching the B in USB.
+    return !/^[a-z0-9_]+$/.test(key) || new RegExp('(?:^|[^a-z0-9_])' + key + '(?![a-z0-9_])').test(body)
+  }))
 }
 
 const cleanStoredMemory = (memory: ChatMemory): ChatMemory => {
@@ -233,9 +241,11 @@ const loadMemory = (folderId: string, forUpdate: boolean): ChatMemory => {
 
 export const readMemory = (folderId = getActiveFolderId()) => loadMemory(folderId, false)
 
+let loadedFolderId = getActiveFolderId()
 export const useChatMemory = create<ChatMemory>(() => readMemory())
 
 export const activateChatMemory = (folderId: string) => {
+  loadedFolderId = folderId
   useChatMemory.setState(readMemory(folderId), true)
 }
 
@@ -243,30 +253,38 @@ export const saveChatMemory = (update: Partial<ChatMemory>, folderId = getActive
   const next = cleanStoredMemory({ ...loadMemory(folderId, true), ...update })
   writeFolderValue(folderId, STORAGE_KEY, JSON.stringify(next))
   if (folderId === getActiveFolderId()) {
-    useChatMemory.setState(next)
+    loadedFolderId = folderId
+    useChatMemory.setState(next, true)
   }
 }
 
 export const syncChatMemory = (event: StorageEvent) => {
   if (event.key === scopedStorageKey(getActiveFolderId(), STORAGE_KEY) || event.key === null) {
-    useChatMemory.setState(readMemory(), true)
+    activateChatMemory(getActiveFolderId())
   }
 }
 
-export const captureRcc = async (folderId: string, sessionId: string): Promise<RccSnapshot | null> => {
-  if (!readMemory(folderId).enabled) {
+// Chat reads the active folder's already-normalized state. Background jobs for
+// another folder must still resolve their own vault.
+export const chatVault = (folderId: string) =>
+  folderId === loadedFolderId && folderId === getActiveFolderId() ? useChatMemory.getState() : readMemory(folderId)
+
+type TurnRecall = ReturnType<typeof createTurnRecall>
+
+export const captureRcc = async (folderId: string, recall: TurnRecall): Promise<RccSnapshot | null> => {
+  if (!chatVault(folderId).enabled) {
     return null
   }
   const capturedAt = Date.now()
-  const sessions = await loadRecallSessions(folderId, sessionId).catch(() => [])
+  const sessions = await recall().catch(() => [])
   return { capturedAt, recent: buildRecentRecall(sessions) }
 }
 
 export const buildChatMemoryFrame = async (
   folderId: string, sessionId: string, snapshot: RccSnapshot | null | undefined,
-  previousFrames: ChatMemoryFrame[], question: string, signal?: AbortSignal
+  previousFrames: ChatMemoryFrame[], question: string, signal?: AbortSignal, recall?: TurnRecall
 ): Promise<ChatMemoryFrame | undefined> => {
-  const { enabled, pinned, sections, observations, entities, lastDream } = readMemory(folderId)
+  const { enabled, pinned, sections, observations, entities, lastDream } = chatVault(folderId)
   if (!enabled) {
     return
   }
@@ -280,10 +298,10 @@ export const buildChatMemoryFrame = async (
   const coveredIds = new Set(snapshot?.recent.map(({ id }) => id))
   const seenQuotes = new Set(previousFrames.flatMap(({ relatedQuote }) => relatedQuote ? [relatedQuote] : []))
   const hits = signal ? await semanticSearch(folderId, question, { exclude: sessionId, signal, auto: true }) : undefined
-  if (signal?.aborted || !readMemory(folderId).enabled) { return }
-  const relatedQuote = hits === undefined && snapshot && coveredIds.size && question.trim()
+  if (signal?.aborted || !chatVault(folderId).enabled) { return }
+  const relatedQuote = hits === undefined && snapshot && coveredIds.size && canRankPatch(question)
     ? findRccPatch(
-        await loadRecallSessions(folderId, sessionId, coveredIds.size, coveredIds).catch(() => []),
+        await (recall?.(coveredIds) ?? loadRecallSessions(folderId, sessionId, coveredIds.size, coveredIds)).catch(() => []),
         snapshot, question, seenQuotes
       )
     : undefined
@@ -297,10 +315,12 @@ export const buildChatMemoryFrame = async (
   const vaultSnapshot = JSON.stringify(withoutMemorySources(currentVault))
   const previousVault = [...previousFrames].reverse().find((frame) => frame.vaultSnapshot !== undefined)
   const vaultChanged = vaultSnapshot !== publicMemoryPayload(previousVault?.vaultSnapshot ?? 'null')
-  const query = question.toLowerCase()
-  const relevantEntities = entities.filter((entity) =>
-    [entity.name, ...entity.aliases].some((name) => name.length >= 2 && query.includes(name.toLowerCase()))
-  ).slice(0, 4)
+  const mentions = new Set(mentionedEntities(entities, question))
+  if (vaultChanged && currentVault) {
+    const prose = [pinned, ...Object.values(sections), ...activeObservations.map(obs => obs.text)].join('\n')
+    for (const entity of mentionedEntities(entities, prose)) { mentions.add(entity) }
+  }
+  const relevantEntities = [...mentions].map(({ name }) => ({ name, tool: 'mem_entity' }))
   if (!needsGuide && !needsRecallGuide && !vaultChanged && !relevantEntities.length && !hits?.length) {
     return
   }
@@ -317,7 +337,7 @@ export const buildChatMemoryFrame = async (
           imageReferences: 'Candidate matches only. Use chat_file_read with file_id to inspect an image before describing it. Use mem_search for additional visual matches.',
         } : {}),
       } : {}),
-      entities: relevantEntities.length ? withoutMemorySources(relevantEntities) : undefined,
+      entities: relevantEntities.length ? relevantEntities : undefined,
     }),
     ...(recent ? { hasRcc: true } : {}),
     ...(vaultChanged ? { vaultSnapshot } : {}),

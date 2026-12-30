@@ -70,6 +70,30 @@ const readErrorResponse = async (
   return new ApiError(kind, message, response.status)
 }
 
+const STREAM_IDLE_MS = 180_000
+const STREAM_TRAILER_MS = 3_000
+
+// Each HTTP turn has its own deadline. Do not time out tool execution or change the
+// signal used to associate a serialized request with its journal.
+const openStream = async (url: string, init: RequestInit, transport: (url: string, init: RequestInit) => Promise<Response>) => {
+  const controller = new AbortController()
+  const abort = () => controller.abort(init.signal?.reason)
+  init.signal?.throwIfAborted()
+  init.signal?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => controller.abort(), STREAM_IDLE_MS)
+  try {
+    return await transport(url, { ...init, signal: controller.signal })
+  } catch (error) {
+    if (controller.signal.aborted && !init.signal?.aborted) {
+      throw new ApiError('network', { key: 'replyConnectTimeout' })
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    init.signal?.removeEventListener('abort', abort)
+  }
+}
+
 export const request = async (
   url: string,
   init: RequestInit,
@@ -78,10 +102,11 @@ export const request = async (
   const captured = captureRequest(url, init)
   let response: Response
   try {
-    response = await transport(url, init)
+    response = await (new Headers(init.headers).get('Accept') === 'text/event-stream'
+      ? openStream(url, init, transport) : transport(url, init))
   } catch (error) {
     captured?.()
-    if (init.signal?.aborted) {
+    if (init.signal?.aborted || error instanceof ApiError) {
       throw error
     }
     throw new ApiError('network', error instanceof Error ? error.message : String(error))
@@ -227,6 +252,57 @@ export async function* streamMessage(
   yield* readMessagesStream(response, signal)
 }
 
+// Only model progress renews the deadline. Keep-alive comments and ping events
+// can continue indefinitely after an upstream generation has stalled.
+export async function* readModelEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const controller = new AbortController()
+  const abort = () => controller.abort(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  let deadline = Date.now() + STREAM_IDLE_MS
+  let finishing = false
+  const expire = () => {
+    const remaining = deadline - Date.now()
+    if (remaining > 0) {
+      timer = setTimeout(expire, remaining)
+    } else {
+      controller.abort()
+    }
+  }
+  let timer = setTimeout(expire, STREAM_IDLE_MS)
+  const progress = (final = false) => {
+    if (finishing) { return }
+    if (final) {
+      // Allow trailing usage frames without waiting for an open connection to close.
+      finishing = true
+      clearTimeout(timer)
+      deadline = Date.now() + STREAM_TRAILER_MS
+      timer = setTimeout(expire, STREAM_TRAILER_MS)
+    } else {
+      deadline = Date.now() + STREAM_IDLE_MS
+    }
+  }
+  try {
+    for await (const event of readServerSentEvents(body, controller.signal)) {
+      signal.throwIfAborted()
+      yield { ...event, progress }
+    }
+    signal.throwIfAborted()
+    if (controller.signal.aborted && !finishing) {
+      throw new ApiError('interrupted', { key: 'replyIdleTimeout' })
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof TypeError) {
+      throw new ApiError('interrupted', '')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 export async function* readMessagesStream(
   response: Response,
   signal: AbortSignal
@@ -236,7 +312,7 @@ export async function* readMessagesStream(
     throw await readErrorResponse(response, 'protocol', '')
   }
   let usage: MessageUsage | undefined
-  for await (const { event: eventName, data } of readServerSentEvents(response.body, signal)) {
+  for await (const { event: eventName, data, progress } of readModelEvents(response.body, signal)) {
     let payload: unknown
     try {
       payload = JSON.parse(data)
@@ -255,6 +331,7 @@ export async function* readMessagesStream(
     if (!event) {
       continue
     }
+    progress(event.type === 'message_delta')
     if (event.type === 'message_start') {
       usage = event.message.usage
     } else if (event.type === 'message_delta') {

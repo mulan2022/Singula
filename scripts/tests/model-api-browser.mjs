@@ -102,6 +102,7 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   assert.equal(await evaluate(`!!document.querySelector('#code-panel, #code-tab, #code-relay-offer, [id$="-code-tab"]') ||
     [...document.querySelectorAll('button')].some(button => button.innerText.trim() === 'Code')`), false)
   await clickText('模型与 API')
+  await clickText('聊天模型')
   await setValue('select:has(option[value="custom"])', 'custom')
   await clickText('使用已配对的 Gateway')
   await setValue('#model-gateway-pairing', offer)
@@ -143,6 +144,8 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   await has('已切换')
   if (imageModel) {
     assert.deepEqual(await evaluate('Array.from(document.querySelector("select[name=model-catalog]").options, o => o.value)'), ['', 'gpt-6.3-astra'])
+    await clickText('返回上一级')
+    await clickText('生图模型')
     await setValue('select[name=image-provider]', 'gateway')
     const selector = 'select[name=gateway-image-model]'
     await waitFor(() => evaluate('document.querySelector("select[name=gateway-image-model]")?.options.length === 3'), 'image catalog')
@@ -224,6 +227,7 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   await clickText('打开边栏')
   await clickText('设置')
   await clickText('模型与 API')
+  await clickText('聊天模型')
   await waitFor(() => evaluate('!!document.querySelector("select[name=model-catalog]")'), 'saved catalog')
   await noReasoningSettings()
   if (channels) {
@@ -277,6 +281,7 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
     await clickText('打开边栏')
     await clickText('设置')
     await clickText('模型与 API')
+    await clickText('聊天模型')
     await clickText('改用 HTTPS 地址')
     await noReasoningSettings()
     await setValue('[role=dialog] input[type=url]', 'https://custom.example.invalid/v1')

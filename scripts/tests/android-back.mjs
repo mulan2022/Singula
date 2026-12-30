@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { setTimeout as pause } from 'node:timers/promises'
+
+// Reuse the mobile chat fixture and call the same entry point as MainActivity.
+export async function checkAndroidBack({ evaluate, waitFor, click, waitForButton, type, hasText }) {
+  const back = async (expected = 'handled') => {
+    assert.equal(await evaluate('window.singulaBack()'), expected)
+    await pause(80)
+  }
+  const visible = selector => evaluate(`!!document.querySelector('${selector}')`)
+  const drawer = '[data-testid=sider-brand]'
+  const chat = '[data-chat-message-id]'
+  await type('尚未发送的草稿')
+  await click('打开边栏')
+  await waitForButton('设置')
+  await click('设置')
+  await waitForButton('模型与 API')
+  await click('模型与 API')
+  await waitForButton('聊天模型')
+  await click('聊天模型')
+  await waitFor(() => visible('[data-settings-page=chat]'))
+  for (const page of ['models', 'home']) {
+    await back()
+    assert(await visible(`[data-settings-page=${page}]`))
+  }
+  await back()
+  assert(!await visible('[role=dialog]') && await visible(drawer))
+  await click('收藏')
+  await waitFor(() => visible('[role=dialog]'))
+  await back()
+  assert(!await visible('[role=dialog]') && await visible(drawer))
+  await click('聊天记忆')
+  await waitFor(() => visible('[data-settings-page=memory]'))
+  await back()
+  assert(await visible('[data-settings-page=home]'))
+  await back()
+  assert(!await visible('[role=dialog]') && await visible(drawer))
+  await click('对话文件夹')
+  await waitFor(() => visible('[role=listbox]'))
+  await back()
+  assert(!await visible('[role=listbox]') && await visible(drawer))
+  await click('新建')
+  await hasText('新建文件夹')
+  await back()
+  assert(!await visible('[role=dialog]') && await visible(drawer))
+  await evaluate(`(() => {
+    const search = document.querySelector('input[type=search]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, '测试')
+    search.dispatchEvent(new Event('input', { bubbles:true }))
+  })()`)
+  await back()
+  assert.equal(await evaluate('document.querySelector("input[type=search]").value'), '')
+  await back()
+  assert(!await visible(drawer) && await visible(chat))
+  await back()
+  assert(!await visible(chat))
+  await back()
+  await hasText('再返回一次')
+  await click('打开边栏')
+  await waitForButton('设置')
+  await back()
+  await back()
+  await pause(3100)
+  await back()
+  await back('background')
+  await click('打开边栏')
+  await waitForButton('设置')
+  await evaluate(`[...document.querySelectorAll('div')].find(el => el.innerText === '测试会话' && !el.childElementCount).click()`)
+  await hasText('明白了')
+  assert.equal(await evaluate('document.querySelector("textarea").value'), '尚未发送的草稿')
+  console.log('PASS Android back through settings, picker, dialog, search, drawer, session and guarded home with draft preserved')
+}

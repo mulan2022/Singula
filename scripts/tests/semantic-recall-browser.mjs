@@ -31,10 +31,13 @@ export async function checkRecall({ clickText, clickSelector, setValue, waitFor,
       }
     }
   })`)
-  await clickSelector('[role=tablist] button[role=tab]:nth-child(4)')
+  await clickText('返回上一级')
+  await clickText('返回上一级')
+  await clickSelector('[role=dialog] button[aria-label=聊天记忆]')
   await clickSelector('input[aria-label=启用跨会话记忆]')
   await clickText('原文召回')
   assert.equal(await evaluate('!!document.querySelector("input[name=recall-method]")'), false)
+  await clickText('返回上一级')
   await clickText('语义召回')
   const bm25 = 'input[name=recall-method][value=bm25]'
   const rag = 'input[name=recall-method][value=rag]'
@@ -96,7 +99,7 @@ export async function checkRecall({ clickText, clickSelector, setValue, waitFor,
   assert.ok(JSON.stringify(requests[3].messages).includes(fixtures[1]), 'original JPEG passed to vision model')
   await clickText('打开边栏')
   await clickText('设置')
-  await clickSelector('[role=tablist] button[role=tab]:nth-child(4)')
+  await clickSelector('[role=dialog] button[aria-label=聊天记忆]')
   await clickText('语义召回')
   await clickSelector(bm25)
   await clickText('清除电脑上的记忆库')

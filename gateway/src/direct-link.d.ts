@@ -1,8 +1,11 @@
-export type Route = 'relay' | 'trying-lan' | 'trying-wan' | 'lan' | 'p2p' | 'waiting-lan'
+type DirectRoute = 'lan' | 'p2p' | 'ipv6' | 'direct' | 'turn'
+export type Route = DirectRoute | 'relay' | 'trying-lan' | 'trying-wan' | 'waiting-lan'
 type PeerHooks = {
   wan: boolean
   signal: (value: unknown) => void
-  open: () => void
+  lanOnly: boolean
+  route: (route: DirectRoute) => void
+  open: (route: DirectRoute) => void
   fail: () => void
   packet: (value: string) => void
 }
@@ -18,6 +21,7 @@ export declare class DirectLink {
     changed(route: Route): void
   })
   start(): void
+  useRelay(): void
   receive(data: string): boolean
   send(data: string): boolean
   close(): void

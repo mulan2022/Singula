@@ -227,6 +227,14 @@ export const IconFolderOutline16 = () => (
   </svg>
 )
 
+export const IconPhotoOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} aria-hidden>
+    <rect x={1.2} y={1.6} width={13.6} height={12.8} rx={2.6} />
+    <circle cx={5.3} cy={5.6} r={1.3} fill="currentColor" stroke="none" />
+    <path d="m1.6 12 3.3-3.2 2.3 2.1 4.2-4.4 3.3 3.4" strokeLinejoin="round" />
+  </svg>
+)
+
 export const IconPaperclipOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

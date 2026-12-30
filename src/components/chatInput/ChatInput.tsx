@@ -8,14 +8,15 @@ import {
   IconFolderOutline16,
   IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
+  IconPhotoOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
 import { getProviderKey, setProviderProfile, setSearch, setThinking, useSettings } from '../../services/settings.js'
 import {
-  resolveReasoning, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle,
-  usesDeepSeekWebTools, type ProviderProfile, type ReasoningSettings,
+  chatReasoning, reasoningOptions, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle,
+  usesDeepSeekWebTools, type ModelSelection, type ProviderProfile, type ReasoningSettings,
 } from '../../services/api/providers.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { isChatInputBusy, sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
@@ -44,24 +45,28 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
-const CustomReasoning = ({ profile }: { profile: ProviderProfile }) => {
+const ReasoningMenu = ({ model, profile }: { model: ModelSelection; profile: ProviderProfile }) => {
   const t = useTranslate()
   const [open, setOpen] = useState(false)
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLButtonElement, HTMLDivElement>(
     open, { side: 'top', align: 'center', offset: 8, maxHeight: 360, minSpace: 300 }
   )
   useDismiss(open, [anchorRef, floatingRef], () => setOpen(false), { captureEscape: true })
-  const { effort, showSummary } = resolveReasoning(profile.base, profile.reasoning) ?? {}
-  const options = [
+  const { effort, showSummary } = chatReasoning(model, profile.base, profile.reasoning) ?? {}
+  const available = reasoningOptions(model)
+  const options = ([
     [undefined, t('modelReasoningDefault')],
+    ['enabled', t('modelReasoningEnabled')],
+    ['disabled', t('modelReasoningDisabled')],
     ['low', t('modelReasoningLow')],
     ['medium', t('modelReasoningMedium')],
     ['high', t('modelReasoningHigh')],
     ['xhigh', t('modelReasoningXHigh')],
-  ] as const
+    ['max', t('modelReasoningMax')],
+  ] as const).filter(([value]) => !value || available?.includes(value))
   const label = effort ? options.find(([value]) => value === effort)?.[1] : t('gatewayEffortAuto')
   const save = (reasoning: ReasoningSettings) => {
-    setProviderProfile('custom', { ...profile, reasoning })
+    setProviderProfile(model.provider, { ...profile, reasoning })
   }
   return (
     <>
@@ -89,7 +94,7 @@ const CustomReasoning = ({ profile }: { profile: ProviderProfile }) => {
           ))}
           <button type="button" role="switch" aria-checked={!!showSummary}
             onClick={() => save({ effort, showSummary: !showSummary })}>
-            {t('modelReasoningSummary')}
+            {t(model.provider === 'custom' ? 'modelReasoningSummary' : 'modelReasoningVisible')}
             <span className={styles.summarySwitch} />
           </button>
         </div>, document.body
@@ -116,7 +121,8 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   )
   const thinking = useSettings((state) => state.thinking)
   const model = useSettings((state) => state.selectedModel)
-  const custom = useSettings((state) => state.selectedModel.provider === 'custom' ? state.providerProfiles.custom : undefined)
+  const profile = useSettings((state) => state.providerProfiles[model.provider])
+  const reasoning = reasoningOptions(model) && profile
   const deepseekTools = usesDeepSeekWebTools(model)
   const attachmentsAvailable = deepseekTools || supportsLocalAttachments(model)
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, deepseekTools) !== null)
@@ -124,6 +130,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const photoInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
 
@@ -142,7 +149,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
     const observer = new ResizeObserver(updateLabels)
     observer.observe(toggles)
     return () => observer.disconnect()
-  }, [t, model, compact, custom])
+  }, [t, model, compact, reasoning])
 
   const acceptFiles = (files: File[]) => {
     if (files.length === 0 || useChatStore.getState().importingHistory) {
@@ -168,6 +175,11 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
       return false
     }
     return true
+  }
+  const onFilesPicked = (input: HTMLInputElement) => {
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    acceptFiles(files)
   }
   const retryFile = useCallback(
     (id: string) => {
@@ -325,7 +337,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
       </div>
       <div className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
-        {compact ? null : <div ref={togglesRef} className={clsx(styles.toggles, custom && styles.gateway)}>
+        {compact ? null : <div ref={togglesRef} className={clsx(styles.toggles, reasoning && styles.gateway)}>
           <button
             type="button"
             className={clsx(styles.toggle, styles.model)}
@@ -335,7 +347,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
           >
             {model.model}
           </button>
-          {custom && <CustomReasoning profile={custom} />}
+          {reasoning && <ReasoningMenu key={model.provider} model={model} profile={reasoning} />}
           {supportsThinkingToggle(model.provider) ? <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
@@ -373,7 +385,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             onClick={() => {
               if (voice.status === 'idle') {
                 if (useChatStore.getState().importingHistory) { return }
-                if (!getProviderKey(useSettings.getState(), 'deepseek')) {
+                if (!voice.native && !getProviderKey(useSettings.getState(), 'deepseek')) {
                   showToast({ key: 'voiceInputMissingKey', type: 'error' })
                   openSettings('data')
                   return
@@ -381,6 +393,14 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
               }
               void voice.toggle()
             }}
+          /> : null}
+          {attachmentsAvailable && !compact ? <IconButton
+            size="m"
+            tone="primary"
+            icon={<IconPhotoOutline16 />}
+            tooltip={t('pickPhotos')}
+            disabled={importingHistory}
+            onClick={() => ensureApiKey() && photoInputRef.current?.click()}
           /> : null}
           {attachmentsAvailable && !compact ? <IconButton
             size="m"
@@ -411,10 +431,15 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             multiple
             hidden
             accept={deepseekTools ? ACCEPT : localAttachmentAccept(model)}
-            onChange={(event) => {
-              acceptFiles(Array.from(event.target.files ?? []))
-              event.target.value = ''
-            }}
+            onChange={(event) => onFilesPicked(event.currentTarget)}
+          />
+          <input
+            ref={photoInputRef}
+            type="file"
+            multiple
+            hidden
+            accept="image/*"
+            onChange={(event) => onFilesPicked(event.currentTarget)}
           />
           {streaming && sessionId ? (
             <button

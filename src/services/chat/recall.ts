@@ -1,7 +1,7 @@
 import { getVisibleMessages } from './branches.js'
 import { loadSession, loadSessionSummaries } from './db.js'
 import { getReplyText } from './reply.js'
-import type { RccSnapshot } from './types.js'
+import type { RccSnapshot, SessionSummary } from './types.js'
 
 // Chat recall and BM25 adapted from dsh-mem (MIT, Copyright 2026 mulan2022).
 export const RECALL_SESSION_LIMIT = 40
@@ -20,14 +20,29 @@ type RecallSession = {
   assistantReplies?: string[]
 }
 
+// A chat turn already has its folder's summaries. Reuse the projected turns from
+// its initial snapshot only until the first patch, never across sends or folders.
+export const createTurnRecall = (
+  folderId: string, sessionId: string, summaries: readonly SessionSummary[],
+) => {
+  let recent: RecallSession[] | undefined
+  return async (selected?: ReadonlySet<string>) => {
+    if (recent && selected) { return recent.filter(row => selected.has(row.id)) }
+    const rows = await loadRecallSessions(folderId, sessionId, selected?.size, selected, false, summaries)
+    if (!selected) { recent = rows }
+    return rows
+  }
+}
+
 export const loadRecallSessions = async (
   folderId: string,
   currentSessionId?: string,
   limit = RECALL_SESSION_LIMIT,
   selectedIds?: ReadonlySet<string>,
-  includeAssistantReplies = false
+  includeAssistantReplies = false,
+  knownSummaries?: readonly SessionSummary[],
 ): Promise<RecallSession[]> => {
-  const summaries = await loadSessionSummaries(folderId)
+  const summaries = knownSummaries?.filter(row => row.folderId === folderId) ?? await loadSessionSummaries(folderId)
   const recent = summaries
     .filter(({ id }) => id !== currentSessionId && (!selectedIds || selectedIds.has(id)))
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -75,8 +90,11 @@ export const tokenize = (text: string): string[] =>
       ? [word]
       : Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2)))
 
+const patchTerms = (query: string) => new Set(tokenize(query.slice(0, MAX_PATCH_LENGTH)))
+export const canRankPatch = (query: string) => patchTerms(query).size >= 2
+
 export const rankPatch = (query: string, turns: string[]): string | undefined => {
-  const terms = new Set(tokenize(query.slice(0, MAX_PATCH_LENGTH)))
+  const terms = patchTerms(query)
   if (terms.size < 2 || !turns.length) {
     return undefined
   }

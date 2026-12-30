@@ -240,7 +240,11 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       if (mergedThinking) {
         mergedThinking.blocks.push(block)
       } else if (block.thinking.trim()) {
-        flushPreamble()
+        // A relay may deliver a final reasoning summary after streaming the answer.
+        // Only intermediate text belongs in the collapsible steps.
+        if (pendingText.length && reply.blocks.slice(index + 1).some(next =>
+          next.type === 'server_tool_use' || (next.type === 'text' && !next.isTemplate && next.text.trim())
+        )) { flushPreamble() }
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
       }

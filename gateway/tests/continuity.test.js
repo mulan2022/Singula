@@ -244,3 +244,70 @@ test('folder notes and updates survive restart without sharing other user prompt
   same.bind('claude', 'c', '', false);
   assert.match(same.prepare('claude', 'back').wire, /only this thread/);
 });
+
+test('timeline retains two identical prompts and their identities after a switch and a late retry', async t => {
+  const { client, send, calls } = await setup(t);
+  send('gateway/config', { protocol: 2, timeline: 1 });
+  await client.next('gateway/config/result');
+  const inputs = [randomUUID(), randomUUID()];
+  for (const inputId of inputs) {
+    send('session/prompt', { inputId, agent: 'codex', text: 'continue' });
+    assert.ok((await client.next('session/prompt/result')).accepted);
+    await client.next('session/event', e => e.event.kind === 'turn_ended');
+  }
+  send('session/sync');
+  const before = await client.next('session/sync/result');
+  assert.equal(before.entries.length, 4);
+  assert.deepEqual(before.entries.filter(e => e.role === 'user').map(e => e.id), inputs);
+  assert.equal(new Set(before.entries.map(e => e.id)).size, 4);
+  send('session/prompt', { inputId: inputs[0], agent: 'codex', text: 'continue' });
+  assert.ok((await client.next('session/prompt/result')).accepted);
+  assert.equal(calls.length, 2);
+  send('session/switch', { from: 'codex', agent: 'claude' });
+  assert.deepEqual((await client.next('session/sync/result')).entries, before.entries);
+});
+
+test('the phone preview window does not truncate a long handoff, even after restart', t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'long-handoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  const chat = new Continuity(dir).open('.', 'codex');
+  chat.bind('codex', 'first', '', false);
+  const text = 'opening-marker ' + '文'.repeat(10000) + ' end-marker';
+  for (let i = 0; i < 50; i++) {
+    chat.prepare('codex', 'q' + i).commit([
+      { role: 'user', text: 'q' + i }, { role: 'assistant', text: i ? 'x'.repeat(1500) : text },
+    ]);
+  }
+  assert.equal(chat.thread.entries.length, 80);
+  const restored = new Continuity(dir).open('.', 'codex', 'first');
+  restored.bind('claude', 'second', '', false);
+  const handoff = restored.prepare('claude', 'continue');
+  const history = JSON.parse(handoff.wire.slice(handoff.wire.indexOf('{'))).conversation;
+  assert.equal(history.length, 100);
+  assert.equal(history[0].text, 'q0');
+  assert.equal(history[1].text, text);
+  assert.equal(history[98].text, 'q49');
+  assert.equal(restored.prepare('claude', 'continue').wire, handoff.wire);
+  handoff.commit([{ role: 'user', text: 'continue' }, { role: 'assistant', text: 'Claude response' }]);
+  assert.equal(restored.prepare('claude', 'next').wire, 'next');
+  const again = new Continuity(dir).open('.', 'claude', 'second');
+  again.bind('codex', 'first', '', true);
+  const delta = again.prepare('codex', 'finish').wire;
+  assert.match(delta, /Claude response/);
+  assert.doesNotMatch(delta, /opening-marker|q49/);
+});
+
+test('actual adapter input receives the beginning of a long answer once and no internal row ids', async t => {
+  const longAnswer = 'beginning-of-result ' + 'q'.repeat(40000) + ' end-of-result';
+  const runtime = scriptedRuntime({ id: 'codex', turn({ say }) { say(longAnswer); } });
+  const { send, ask, client, calls } = await setup(t, { session: runtime.session.bind(runtime) });
+  await ask('codex', 'first task');
+  send('session/switch', { from: 'codex', agent: 'claude' });
+  await client.next('session/sync/result');
+  await ask('claude', 'second task');
+  assert.ok(calls[0][1].includes(longAnswer));
+  const wire = JSON.parse(calls[0][1].slice(calls[0][1].indexOf('{')));
+  assert.deepEqual(Object.keys(wire.conversation[0]).sort(), ['agent', 'role', 'text']);
+  await ask('claude', 'third task');
+  assert.equal(calls[1][1], 'third task');
+});

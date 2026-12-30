@@ -4,7 +4,9 @@ import { DREAM_SELECTION_LIMIT, loadDreamCandidates, useDreamState } from '../..
 import { runDreamForCurrentHistory } from '../../services/chat/dreamScheduler.js'
 import { saveChatMemory, useChatMemory } from '../../services/chat/memory.js'
 import { useChatStore } from '../../services/chat/store.js'
-import { useSettings } from '../../services/settings.js'
+import { gatewayModelBase, providers } from '../../services/api/providers.js'
+import { dreamChoices, matchesDreamModel } from '../../services/chat/dreamModel.js'
+import { setDreamModel, useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import styles from './Settings.module.css'
 
@@ -15,7 +17,11 @@ export const DreamSessionPicker = () => {
   const t = useTranslate()
   const memory = useChatMemory()
   const dream = useDreamState()
-  const apiKey = useSettings((state) => state.apiKey)
+  const settings = useSettings()
+  const options = dreamChoices(settings)
+  const current = options.findIndex(option => matchesDreamModel(option, settings.dreamModel))
+  const choice = options[current]
+  const [modelError, setModelError] = useState(false)
   const sessions = useChatStore((state) => state.sessions)
   const activeFolderId = useChatStore((state) => state.activeFolderId)
   const [candidates, setCandidates] = useState<Candidate[]>()
@@ -70,6 +76,29 @@ export const DreamSessionPicker = () => {
 
   return (
     <>
+      <label className={styles.compactField} style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+        <strong>{t('memoryDreamModel')}</strong>
+        <select aria-label={t('memoryDreamModel')} style={{ width: '100%', minWidth: 0, height: 40 }}
+          value={current} disabled={dream.running || !options.length}
+          onChange={event => {
+            const option = options[Number(event.target.value)]
+            if (option) {
+              setModelError(!setDreamModel(option))
+              if (dream.result === 'unconfigured') { useDreamState.setState({ result: null }) }
+            }
+          }}>
+          {!choice && <option value={-1} disabled>{t('memoryDreamPick')}</option>}
+          {options.map(({ provider, model, base }, index) => (
+            <option value={index} key={provider + '/' + model}>
+              {base === gatewayModelBase ? 'Gateway' : providers[provider].name} · {model}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p>{choice
+        ? t('memoryDreamEndpoint', { host: choice.base === gatewayModelBase ? 'Gateway' : new URL(choice.base).host })
+        : t(options.length ? 'memoryDreamPickHint' : 'memoryDreamMissing')}</p>
+      {modelError && <p role="alert">{t('memorySaveFailed')}</p>}
       <strong>{t('memoryDreamChoose')}</strong>
       {firstRun ? <p>{t('memoryDreamFirstLimit', { limit: DREAM_SELECTION_LIMIT })}</p> : null}
       <label>
@@ -118,15 +147,15 @@ export const DreamSessionPicker = () => {
         </Button>
       ) : null}
       <div className={styles.memoryActions}>
-        <Button variant="outlined" size="m" disabled={!apiKey || dream.running || !selected.size}
+        <Button variant="outlined" size="m" disabled={!choice || dream.running || !selected.size}
           onClick={() => {
-            if (apiKey) {
-              void runDreamForCurrentHistory(apiKey, undefined, { sessionIds: [...selected] })
+            if (choice) {
+              void runDreamForCurrentHistory(undefined, { sessionIds: [...selected] })
             }
           }}>
           {t(dream.running ? 'memoryConsolidating' : 'memoryConsolidate')}
         </Button>
-        <Button variant="outlined" size="m" disabled={dream.running || !automaticIds.length}
+        <Button variant="outlined" size="m" disabled={dream.running || !choice || !automaticIds.length}
           onClick={() => saveSelection(automaticIds)}>{t('memoryDreamScheduleSelected')}</Button>
         {saved ? (
           <Button variant="outlined" size="m" disabled={dream.running}

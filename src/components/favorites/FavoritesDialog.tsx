@@ -9,6 +9,7 @@ import { Modal } from '../base/Modal.js'
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import { Markdown } from '../markdown/Markdown.js'
+import { closeMobileSider } from '../sider/mobileSiderState.js'
 import styles from './FavoritesDialog.module.css'
 import { RequestCaptureView } from './RequestCaptureView.js'
 import { jumpToSavedReply, useChatStore } from '../../services/chat/store.js'
@@ -48,13 +49,14 @@ const FavoritesContent = () => {
     setJumping(true)
     try {
       const result = await jumpToSavedReply(item.sourceFolderId, item.sessionId, item.messageId)
-      if (result === 'done') { closeFavorites() }
+      if (result === 'done') { closeFavorites(); closeMobileSider() }
       else { showToast({ key: result === 'missing' ? 'favoriteOriginalMissing' : result === 'busy' ? 'favoriteJumpBusy' : 'favoritesLoadFailed', type: 'error' }) }
     } catch { showToast({ key: 'favoritesLoadFailed', type: 'error' }) }
     finally { setJumping(false) }
   }
   return (
     <Modal title={t('favorites')} closable onClose={closeFavorites}
+      onBack={selected ? () => setSelected(null) : closeFavorites}
       className={styles.dialog} mainClassName={styles.body}>
       <p className={styles.help}>{t('favoritesHelp')}</p>
       {selected ? (

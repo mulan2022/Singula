@@ -359,13 +359,26 @@
     display: none;
   }
 
-  .functionRow:has(.gateway) {
+  .functionRow:has(.toggles) {
     gap: 4px;
     padding-inline: 8px;
     flex-wrap: wrap;
 
     .right {
       gap: 1px;
+    }
+
+    .toggles:not(.gateway) {
+      gap: 4px;
+      flex-basis: 88px;
+
+      &:has(> :nth-child(3)) {
+        flex-basis: 126px;
+      }
+
+      .toggle {
+        padding-inline: 8px;
+      }
     }
 
     .gateway {

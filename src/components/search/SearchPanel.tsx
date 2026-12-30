@@ -1,6 +1,7 @@
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from '../base/icons.js'
 import { IconButton } from '../base/IconButton.js'
+import { useAndroidBackLayer } from '../base/androidBack.js'
 import { closeSearchPanel, useSearchPanel } from './searchPanelState.js'
 import { SourceCard } from './SourceCard.js'
 import styles from './SearchPanel.module.css'
@@ -9,6 +10,7 @@ import styles from './SearchPanel.module.css'
 export const SearchPanel = () => {
   const t = useTranslate()
   const entry = useSearchPanel((state) => state.entry)
+  useAndroidBackLayer(!!entry, closeSearchPanel)
   const sources = useSearchPanel((state) => state.sources)
   if (!entry) {
     return null

@@ -67,27 +67,33 @@ Android 聊天记录使用应用私有 SQLite，浏览器使用 IndexedDB。设�
 
 ## 3. 任务路由表（核心）
 
-Singula Code 手动线路与会话恢复 → gateway/src/{relay,direct-link,direct-host,gateway}.js、gateway/src/direct-link.d.ts、src/services/code/gatewayClient.ts、src/components/code/GatewayPanel.tsx、src/i18n/{zh,en}.ts、../singula-code/src/{main.tsx,code.css}。测试见 gateway/tests/{direct-link,continuity}.test.js、scripts/tests/gateway-apk-download-browser.mjs 与 ../singula-code/tests/browser.mjs。
+独立 Singula Code 状态栏、挖孔和键盘避让 → `singula-code/android/{MainActivity,CodeViewport}.java`。版本见 `singula-code/{android/AndroidManifest.xml,package.json}`，打包用 `singula-code/build.ps1`，回归见 `singula-code/tests/{browser.mjs,ViewportTest.java}`。
 
-Code 对话点图加载和直连稳定性 → gateway/src/{gateway,workspace,tool-images,direct-link}.js、gateway/tests/{tool-images,direct-link}.test.js、src/services/code/{gatewayClient,toolActivity}.ts、src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx、src/i18n/{zh,en}.ts、../singula-code/src/activity.css、../singula-code/tests/activity.mjs。
+Gateway 代理检测、DSH 直连和线路识别 → `gateway/src/{network,setup,index,gateway,direct-link,ice-route,direct-worker,direct-host}.js`、`gateway/tests/{network,direct-link}.test.js`、`src/services/code/gatewayClient.ts`、`src/components/code/GatewayPanel.tsx`、`src/i18n/{zh,en}.ts`。
 
-Codex 本机 App Server 可选续聊 → gateway/src/codex-bridge.js、gateway/tests/external-sessions.test.js。手机任务动态和官方远程入口 → ../singula-code/src/main.tsx、../singula-code/android/MainActivity.java、src/services/code/codeWorkspaceStore.ts，浏览器回归 scripts/tests/gateway-apk-download-browser.mjs。
+Code 断线恢复、重复消息和切换线路 → `gateway/src/{gateway,sessionLedger,continuity,conversationText,direct-link}.js`、`src/services/code/{sessionTimeline,sessionRecovery,gatewayClient}.ts`、`src/components/code/GatewayPanel.tsx`。回归见 `scripts/tests/code-session-recovery.mjs`、`gateway/tests/{continuity,direct-link}.test.js`。独立安装包版本见 `singula-code/package.json` 和 `singula-code/android/AndroidManifest.xml`。
+
+Singula Code 手动线路与会话恢复 → gateway/src/{relay,direct-link,direct-host,gateway}.js、gateway/src/direct-link.d.ts、src/services/code/gatewayClient.ts、src/components/code/GatewayPanel.tsx、src/i18n/{zh,en}.ts、singula-code/src/{main.tsx,code.css}。测试见 gateway/tests/{direct-link,continuity}.test.js、scripts/tests/gateway-apk-download-browser.mjs 与 singula-code/tests/browser.mjs。
+
+Code 对话点图加载和直连稳定性 → gateway/src/{gateway,workspace,tool-images,direct-link}.js、gateway/tests/{tool-images,direct-link}.test.js、src/services/code/{gatewayClient,toolActivity}.ts、src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx、src/i18n/{zh,en}.ts、singula-code/src/activity.css、singula-code/tests/activity.mjs。
+
+Codex 本机 App Server 可选续聊 → gateway/src/codex-bridge.js、gateway/tests/external-sessions.test.js。手机任务动态和官方远程入口 → singula-code/src/main.tsx、singula-code/android/MainActivity.java、src/services/code/codeWorkspaceStore.ts，浏览器回归 scripts/tests/gateway-apk-download-browser.mjs。
 
 Singula Code 外部会话跟踪、登录检测和接续 → gateway/src/gateway.js、gateway/src/external-sessions.js、gateway/src/codex-history.js、gateway/src/kimi-history.js、gateway/src/kimi-transcript.js、src/services/code/gatewayClient.ts、src/components/code/GatewayPanel.tsx、src/i18n/{zh,en}.ts，回归见 gateway/tests/external-sessions.test.js。
 
 Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在 `gateway/src/{gateway,tool-activity}.js`，回归与隔离实测在 `gateway/tests/tool-activity.test.js`、`gateway/scripts/live-tools.mjs`，手机展示在 `src/services/code/{toolActivity,gatewayClient}.ts`、`src/components/code/ToolActivity.tsx`。仅对配对端传输显示数据，不改变模型历史和记忆。
 
-独立 Code 对话中的工具详情、图片与补丁见 `src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx`、`src/services/code/{gatewayClient,toolActivity}.ts`、`../singula-code/src/activity.css`、`../singula-code/tests/activity.mjs`。OAR 事件经 `gateway/src/gateway.js` 转发。
+独立 Code 对话中的工具详情、图片与补丁见 `src/components/code/{GatewayPanel,ToolActivity,WorkspaceImage}.tsx`、`src/services/code/{gatewayClient,toolActivity}.ts`、`singula-code/src/activity.css`、`singula-code/tests/activity.mjs`。OAR 事件经 `gateway/src/gateway.js` 转发。
 
-独立 Code 的文件与改动查看（横向滚动、全屏、图片缩放）从 `src/components/code/GatewayPanel.tsx`、`WorkspaceImage.tsx` 进入，独立样式与返回键在 `../singula-code/src/code.css`、`../singula-code/android/MainActivity.java`，触屏回归见 `../singula-code/tests/viewer.mjs`。
+独立 Code 的文件与改动查看（横向滚动、全屏、图片缩放）从 `src/components/code/GatewayPanel.tsx`、`WorkspaceImage.tsx` 进入，独立样式与返回键在 `singula-code/src/code.css`、`singula-code/android/MainActivity.java`，触屏回归见 `singula-code/tests/viewer.mjs`。
 
-独立 Code 主题见 `../singula-code/src/{main.tsx,code.css}`、`src/app/{theme,cosmos,global}.css`。在 `scripts/tests/gateway-apk-download-browser.mjs` 的独立版测试中设置 `SINGULA_TEST_THEME=light` 或 `dark`，检查实际按钮、表单和弹层对比度，见 `../singula-code/tests/contrast.mjs`。
+独立 Code 主题见 `singula-code/src/{main.tsx,code.css}`、`src/app/{theme,cosmos,global}.css`。在 `scripts/tests/gateway-apk-download-browser.mjs` 的独立版测试中设置 `SINGULA_TEST_THEME=light` 或 `dark`，检查实际按钮、表单和弹层对比度，见 `singula-code/tests/contrast.mjs`。
 
 跨项目按需查询见 `gateway/src/{project-memory-mcp,ai-memory,gateway}.js`、`gateway/tests/{project-memory-mcp.test,continuity.test}.js`。OAR 的会话级 stdio MCP 单独返回只读结果，自动接续不搜索外部项目。
 
-独立 Code 的 ai-memory 只读检索见 `gateway/src/ai-memory.js`、`gateway/src/{gateway,continuity,index}.js`、`gateway/tests/{ai-memory.test,continuity.test,helpers}.js`、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`、`../singula-code/README.md`。配对和记忆配置只放在 Gateway 本机的 .local 下。
+独立 Code 的 ai-memory 只读检索见 `gateway/src/ai-memory.js`、`gateway/src/{gateway,continuity,index}.js`、`gateway/tests/{ai-memory.test,continuity.test,helpers}.js`、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`、`singula-code/README.md`。配对和记忆配置只放在 Gateway 本机的 .local 下。
 
-跨 harness 接续和同目录记忆见 `gateway/src/continuity.js`、`gateway/src/gateway.js`（会话 620–950）、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`（消息 732–1250、切换 1484、工具栏 2305）、`gateway/tests/continuity.test.js`。独立 Code 应用见 `../singula-code/`，共用本仓的 CodeView、CodeSiderBody 和 Gateway。
+跨 harness 接续和同目录记忆见 `gateway/src/continuity.js`、`gateway/src/gateway.js`（会话 620–950）、`services/code/gatewayClient.ts`、`components/code/GatewayPanel.tsx`（消息 732–1250、切换 1484、工具栏 2305）、`gateway/tests/continuity.test.js`。独立 Code 应用见 `singula-code/`，共用本仓的 CodeView、CodeSiderBody 和 Gateway。
 
 ### 3.1 视觉 / 布局 —— 「UI 层」
 
@@ -95,7 +101,7 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | --- | --- | --- |
 | 整体骨架（侧栏 + 主区 + 浮层挂载） | `src/app/App.tsx` | 里面的 store 逻辑 |
 | 主应用聊天界面 | `app/App.tsx`、`components/session/MobileHeader.tsx`、`components/sider/Sider.tsx` | 主应用只挂载聊天，`scripts/tests/code-tab-browser.mjs` 检查桌面、手机和悬浮窗 |
-| 独立 Code 应用 | `../singula-code/src/main.tsx`、`components/code/CodeView.tsx`、`components/sider/CodeSiderBody.tsx` | 共享源码，主应用不再加载这些组件 |
+| 独立 Code 应用 | `singula-code/src/main.tsx`、`components/code/CodeView.tsx`、`components/sider/CodeSiderBody.tsx` | 共享源码，主应用不再加载这些组件 |
 | OAR Gateway / harness 会话 / Relay | `gateway/`（Node 服务）、`services/code/gatewayClient.ts`、`relayPairing.ts`、`components/code/GatewayPanel.tsx`、`GatewayWsClient.java` | SSH 或 `wss://relay.paseo.sh` 受保护 E2EE；配对码只进 Keystore；无账号系统 |
 | Code 标题、断线恢复和大文件 | `components/sider/CodeSiderBody.tsx`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,relay,workspace,setup}.js` | [协议与复现方法](docs/code-gateway-reliability.md) · `scripts/tests/gateway-apk-download-browser.mjs` |
 | Code 跨会话草稿、附件和发送确认 | `services/code/sessionComposers.ts`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/gateway.js` | `scripts/tests/gateway-switching.mjs` 由 `gateway-apk-download-browser.mjs` 在 `SINGULA_TEST_SWITCH=1` 下运行 |
@@ -112,10 +118,11 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | 回复详情（思考 / 工具步骤 / 引用来源 / 正文折叠） | `messages/ReplyArea.tsx`（`StepItem:112` `ContentItem:167` `SearchRow:185` `ToolRow:264` `PageLink:279` `OpenRow:299` `FindRow:346` `ReadLinkRow:381`）+ `useReplyView.ts` | 数据结构在 `chat/view.ts`，纯函数，别在组件里重算 |
 | 输入栏 / 草稿附件 / 语音 / 拖拽 | `chatInput/ChatInput.tsx:38`（外壳）/`:44`（内层 `Input`）、`DraftAttachments.tsx:14`、`VoiceButton.tsx:14`、`Spectrum.tsx`、`useVoiceInput.ts`、`DragMask.tsx:12` | |
 | 弹层基座（菜单 / 选择器 / 模态 / 提示 / Tooltip 定位） | `base/Modal.tsx:13`、`Menu.tsx:16`、`Select.tsx:14`、`Toast.tsx:7`、`Tooltip.tsx:15`、`anchored.ts:85 useAnchoredPosition` / `:203 useDismiss` | |
-| 设置面板 | `settings/SettingsDialog.tsx:48` → `SettingsContent:66`；分节组件：`CompactSetting:151` `DeleteAllConfirm:197` `LocationSetting:269` `LocaleSetting:333` `TtsVoiceSetting:356` `ImportConfirm:379` `ThemeSetting:428` `SettingCell:469` `ImportHistory:539` `ExportHistory:586` | |
-| 模型 / 服务商表单 | `settings/ModelSettings.tsx:20`（`ProviderSettings:45`）、`ApiKeyField.tsx:21`、`useApiKeyForm.ts` | |
+| 设置面板 | `settings/SettingsDialog.tsx:54` → `SettingsContent:222`（页面栈）、`SettingsHome:112`（首页）、`SettingsList.tsx`（共用列表和条目）、`SettingCell:701`、`HistoryBackup:675` | |
+| 模型 / 服务商表单 | `settings/ModelSettings.tsx:36`（聊天 `:62`、采样 `:86`、生图 `:247`、Gateway `:382`、服务商 `:445`）、`ApiKeyField.tsx`、`useApiKeyForm.ts` | |
 | 手机工具设置（捕获 / OCR / 心跳） | `settings/PhoneToolsSettings.tsx:14`（`OcrSettingsPanel:178`）、`CapturePreview.tsx:9` | |
-| 聊天记忆面板 | `settings/ChatMemorySettings.tsx:105`（`MemorySource:29` `EditMemory:44` `RecallPreview:72`）、`DreamSessionPicker.tsx:14` | |
+| 后台接收回复引导 | `settings/BackgroundReplyGuide.tsx` 在 `App.tsx` 首次启动时显示，之后从 `PhoneToolsSettings.tsx` 打开。通知状态和应用信息通过 `phoneBridge.ts` → `PhoneToolsBridge.java` 获取。测试见 `scripts/tests/code-tab-browser.mjs dist`。 | |
+| 聊天记忆面板 | `settings/ChatMemorySettings.tsx:316`（`MemorySource:38`、`EditMemory:71`、`SemanticRecall:146`、`RecallPreview:270`）、`DreamSessionPicker.tsx` | |
 | 收藏界面 | `favorites/FavoritesDialog.tsx:16`、`RequestCaptureView.tsx:8` | |
 | 搜索结果 / 来源卡片 | `search/SearchPanel.tsx:9`、`SourceCard.tsx:14`、`SiteLogo.tsx:9/31`、`HoverCard.tsx:16`、`CitationLink.tsx:10` | |
 | Markdown / 代码 / 公式 / 图表 / 图标 | `markdown/Markdown.tsx:14`、`MarkdownAstRenderer.tsx:215`、`CodeBlock.tsx:73`、`MathFormula.tsx:49/61`、`MermaidDiagram.tsx:7`、`base/icons.tsx`、`markdown/markdown.css` | |
@@ -145,8 +152,10 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | 想改什么 | 打开 |
 | --- | --- |
 | 加一家服务商 | `api/providers.ts:1`（表）+ `api/providerClient.ts:387 streamProviderMessage`（协议适配）+ `rspack.config.ts:10`（dev 代理）；能力判定在 `providers.ts:48-59` |
+| 聊天推理强度和摘要 | `api/providers.ts` 的 `reasoningOptions` 和 `chatReasoning` 决定模型档位与默认值。`components/chatInput/ChatInput.tsx` 写入文件夹的服务商配置，`chat/store.ts` 传给 `api/providerClient.ts` 的 `reasoningFields` 和 `readCompatibleStream`。末帧摘要与正文顺序见 `chat/view.ts`。模拟请求和浏览器回归见 `scripts/tests/request-capture-providers.mjs`、`provider-reasoning.mjs`。 |
 | DeepSeek 原生接口（chats / files） | `api/client.ts`（`request:72`、`uploadFile:115`、`streamMessage:191`） |
 | SSE 解析 | `api/sse.ts`、`api/parseEvent.ts:195` |
+| 等待首包、生成中断、空回复 | `api/client.ts` 的 `openStream` 和 `readModelEvents`、`api/providerClient.ts`、`chat/store.ts` 的 `finishReply`、`chat/describe.ts`、`components/messages/AssistantMessage.tsx`。回归见 `scripts/tests/reply-streams.mjs`，由 `request-capture-providers.mjs` 调用。 |
 | 客户端工具往返（跑工具再续请求） | `api/toolStep.ts:58 streamClientTools` |
 | 请求发送通道（浏览器 fetch vs APK 原生转发） | `api/providerTransport.ts` |
 | 聊天生图服务商与配置 | `api/{imageProviders,imageGeneration,gatewayModelRequest}.ts`、`gateway/src/model-api.js`、`settings.ts` 的 `readImageProfile`、`components/settings/ModelSettings.tsx` 的 `ImageModelSettings` |
@@ -154,10 +163,16 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | 请求留档（收藏用的原始 JSON） | `api/requestCapture.ts` + `chat/requestJournal.ts` + `db.ts` 的 `requestJournals`/`requestPayloads` |
 | 内置联网搜索 / 读链接 | `api/webSearch.ts`、`store.ts:71 serverTools`、类型在 `api/types.ts` |
 | 手机工具（截图 / 观察 / 心跳 / 打开系统界面） | `chat/phoneTools.ts`（提示词 `PHONE_PROMPT:61`、工具定义 `createPhoneTools:165`；工具名 `screen_get_images:10`、`phone_capture:30`、`phone_heartbeat:33`、`phone_screen_observe:39`、`phone_open_url/map/dial/sms/email/alarm/calendar/share:47-58`） |
-| 语音识别 / 朗读 | `api/speech.ts`（`transcribe`/`synthesize`）、`speech/recorder.ts`、`speech/readAloud.ts` |
+| 语音识别 / 朗读 | Android `VoiceSession.java` → `ChatWebView.java` → `components/chatInput/{useVoiceInput,useFloatingVoice,nativeSpeech}.ts`。DeepSeek 转写及朗读见 `api/speech.ts`、`speech/recorder.ts`、`speech/readAloud.ts` |
 | 附件上传 / 校验 / 配额 | `attachments.ts`（`MAX_SIZE_MB` 等常量在顶部）、`chat/localAttachments.ts`、`chat/pdfAttachments.ts`、`uploadExts.ts`（986 行白名单） |
 
 ### 3.4 记忆 / Dream / 召回
+
+Dream 独立 API 选择与文件夹配置见 `src/services/{settings,chat/dreamModel,chat/dreamScheduler,chat/folderStorage,chat/phoneTransfer}.ts`、`src/components/settings/DreamSessionPicker.tsx`。模型复用已配置的服务商地址、鉴权和工具协议。
+
+Dream 多轮只读工具、分段查阅、查后更新与限额见 `src/services/chat/dreamAgent.ts`、`src/services/api/toolStep.ts`、`scripts/tests/dream-library.mjs` 和 `scripts/tests/dream-agent-browser.mjs`。提取与合并均先给当前文件夹的实体名和别名目录，按需通过 mem_entity 查卡，整批校验通过后才写入。
+
+Dream 增量合并、实体按需查询及观察衰退见 `src/services/chat/{dream,memory,memoryPrompts,memoryTools,importKimiVault,folderStorage}.ts` 和 `scripts/tests/dream-library.mjs`。聊天只带实体名称与 mem_entity 查询入口。实体正文由模型主动读取。
 
 语义召回（BM25 / RAG）见 `gateway/src/{recall,embedding,gateway}.js`、`gateway/src/embedding.py`、`src/services/code/gatewayClient.ts`、`chat/{semanticRecall,embeddingClient,memory,memoryTools,chatFileTools,store}.ts` 和 `settings/ChatMemorySettings.tsx`。Gateway 在 .local 中保存向量索引，聊天原件由 db.ts 管理。配置与验证见 `docs/semantic-recall.md`、`gateway/tests/recall.test.js`、`scripts/tests/semantic-recall*.mjs`。
 
@@ -169,11 +184,15 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | Dream 执行 / 调度 | `chat/dream.ts`（`isDreamDue:23`、`runDream:265`）、`chat/dreamScheduler.ts` |
 | 夜间日记、亲密度热力图 | `chat/diary.ts`、`settings/DiaryCalendar.tsx`、`messages/DiaryCard.tsx`，由 `chat/heartbeat.ts` 分派夜间唤醒 |
 | 聊天模型按需查日记 | `chat/diaryTools.ts`，由 `chat/store.ts` 注册只读的 `diary_search` 工具 |
-| 关键词召回 / RCC 补丁 | `chat/recall.ts`（`tokenize:72`、`rankPatch:78`、`buildRecentRecall:121`、`findRccPatch:142`） |
+| 关键词召回 / RCC 补丁 | `chat/recall.ts`（`createTurnRecall`、`tokenize`、`rankPatch`、`buildRecentRecall`、`findRccPatch`）。每轮只复用本次读取，测试见 `scripts/tests/turn-recall.mjs`。 |
 | 给模型用的记忆工具、原文搜索与上下文读取 | `chat/memoryTools.ts`（工具定义与执行）、`chat/memoryTranscript.ts`（原文与消息窗口） |
 | 记忆来源标注清洗 | `chat/memorySources.ts` |
 
 ### 3.5 设置 / 持久化
+
+旧手机开热点同时连接 Wi-Fi → Android `TransferRoute.java` 识别热点地址，`PhoneTransfer.java` 选择监听地址和接收端局域网路由，`PhoneTransfer.tsx` 可切换网络。
+
+Chat 扫码换机 → `components/settings/PhoneTransfer.tsx`、`services/chat/phoneTransfer.ts`、`store.ts` 的 `withPhoneTransfer`、`db.ts` 的 `transferHistory`、Android `PhoneTransfer.java`、`TransferLink.java`、`ChatWebView.java`、`MainActivity.java` 和 `HistoryBridge.java`。测试见 `scripts/tests/history-sqlite.mjs`、`scripts/tests/TransferLinkTest.java`。
 
 | 想改什么 | 打开 |
 | --- | --- |
@@ -190,7 +209,11 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | --- | --- |
 | WebView 宿主、CSP、本地资源拦截、JS 接口注册 | `android/src/local/deepseek/chat/ChatWebView.java`（接口注册 `:66-70`，CSP `:29-31`，本地内容 `LocalContent`） |
 | Activity、权限、insets、悬浮/观察入口、返回键 | `MainActivity.java` |
+| 后台生成 / 锁屏时接收 | `chat/store.ts` 的 `streamReply` → `ChatWebView.ReplyTransfer` → `ReplyTransferService.java`。仅保护用户发起的流，最后一条回复保存后停止服务。心跳和观察任务单独管理。测试见 `scripts/tests/history-sqlite.mjs` 和 `request-capture-providers.mjs`。 |
+| Android 系统返回手势 / 返回键 | `MainActivity.navigateBack` → `window.singulaBack`（`src/components/base/androidBack.ts`），浮层用 `useAndroidBackLayer`，`src/app/App.tsx` 处理会话返回首页。用 `SINGULA_TEST_BACK=1` 跑 `scripts/tests/dream-agent-browser.mjs dist`，另见 `favorites-browser.mjs`。 |
+| 聊天选图与文件多选 | `src/components/chatInput/ChatInput.tsx` 的相册和回形针 → `MainActivity.java` 的 `openFileChooser` / `fileChooserResult`。仅 `image/*` 优先打开系统照片选择器或图库，混合附件走文档选择器。 |
 | 悬浮聊天窗 / 悬浮球 / 观察按钮 | `FloatingChatWindow.java`、`FloatingOrbView.java`、`ObservationButtonView.java` |
+| Android 语音输入 | `VoiceSession.java` 优先调用 `SystemSpeech.java`，服务不可用且当前文件夹有 DeepSeek 密钥时用 `VoiceRecording.java` 录音转写。`FloatingChatWindow.java` 等待松手，`MainActivity.java` 处理输入框。测试见 `scripts/tests/code-tab-browser.mjs dist` 调用的 `android-voice.mjs`。 |
 | 手机工具开关与系统 Intent | `PhoneToolsBridge.java`（`state():188`、`setEnabled:217`、`startCapture:241`、`runIntent:404`、`buildIntent:344`） |
 | 屏幕共享取帧 | `ScreenCaptureService.java`（`keepLatestFrame:248`、`frameStatus:333`） |
 | OCR 采样循环 / 文字门槛 / 差分 | `ScreenObserver.java`（`tick:117`）、`OcrTextGate.java`（`cleanLine:36`、`key:69`、`misread:146`）、`OcrFrameBuffer.java`（`changedLine:105`） |
@@ -240,12 +263,12 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | `:879` | **`sendMessage`**（入口） |
 | `:961-1070` | `regenerateReply` / `editMessage` / `selectMessageVersion` / `continueReply` / `retryUpload` |
 | `:1105-1315` | 文件与请求装配：`saveServerIds`、`ensureServerId`、`refreshRequest`、`prepareFiles`、`collectServerFileIds`、`reuploadInvalidatedFiles`、`waitForRetry` |
-| `:1315-1632` | **`streamReply`**（真正的流式主循环：组请求 → 记忆注入 → 工具往返 → 落盘） |
+| `:1531` / `:1549` | **`streamReply`** 管理 Android 后台服务，**`runReply`** 组装请求、注入记忆、执行工具往返和保存回复 |
 | `:1632` | `notifyFloatingReply`（推给悬浮窗） |
 | `:1654` | `runScheduledHeartbeat`（心跳 / OCR 唤醒共用的执行入口） |
 
-### `src/components/settings/SettingsDialog.tsx`（598 行）
-`:48` 弹窗外壳 → `:66 SettingsContent`（分节路由）→ 各 Setting 子组件（见 §3.1 表）。新增一节：加 `SettingsSection` 类型（`settingsDialogState.ts:4`）+ 左侧导航 + 右侧内容两处。
+### `src/components/settings/SettingsDialog.tsx`
+`openSettings()` 打开列表，传入 `models` 可直达聊天模型。新增分类时同步更新 `settingsDialogState.ts` 的 `SettingsSection`、`sections`、`SettingsHome` 和 `SettingsContent`。返回时恢复上级滚动位置，Android 系统返回与 Esc 共用 `Modal.onBack`。回归测试见 `scripts/tests/dream-agent-browser.mjs` 和 `model-api-browser.mjs`。
 
 ### `src/components/messages/ReplyArea.tsx`（379 行）
 思考/工具时间线按 `Step` 类型分派渲染：`StepItem:112` 是分派器，其余 `*Row` 各管一种步骤（搜索/打开/查找/读链接），`ContentItem:167` 管正文与引用角标。数据形状来自 `chat/view.ts`。

@@ -1,8 +1,8 @@
 import type { ClientTool, ToolUseBlock } from '../api/types.js'
 import { dreamPendingCount, runDream, useDreamState } from './dream.js'
 import {
-  dedupeEntities, findSimilarObservationIndex, higherConfidence, mergeEntityText,
-  observationWeight, PINNED_LIMIT, readMemory, saveChatMemory, SECTION_KEYS, SECTION_LIMIT,
+  findSimilarObservationIndex, higherConfidence, mergeEntityText,
+  observationWeight, readMemory, saveChatMemory, SECTION_KEYS, SECTION_LIMIT,
   type MemorySection, type Observation,
 } from './memory.js'
 import { withoutMemorySources } from './memorySources.js'
@@ -66,7 +66,7 @@ export const memoryTools = [
   }),
 ]
 
-type ToolContext = MemoryTranscriptContext & { question: UserMessage; apiKey: string }
+type ToolContext = MemoryTranscriptContext & { question: UserMessage }
 type ToolResponse = { ok: boolean; message: string; data?: unknown }
 
 const ok = (message: string, data?: unknown): ToolResponse => ({ ok: true, message, data })
@@ -139,7 +139,7 @@ const searchMemory = async (folderId: string, query: string, scope: string, cont
     })),
     ...memory.observations.map(({ text, source, weight }) => ({ kind: 'observation', text, source, weight: observationWeight({ weight }) })),
     ...memory.entities.map(({ name, aliases, text, source }) =>
-      ({ kind: 'entity', text: [name, ...aliases, text].join(' · '), source })
+      ({ kind: 'entity', name, text: [name, ...aliases, text].join(' · '), source })
     ),
   ] : []
   context.signal.throwIfAborted()
@@ -152,16 +152,18 @@ const searchMemory = async (folderId: string, query: string, scope: string, cont
     if (exact < 0 && !matched.length) {
       return []
     }
+    const score = (exact >= 0 ? terms.length + 3 : 0) + matched.length
+    const cardName = entry.kind === 'entity' && 'name' in entry && typeof entry.name === 'string' ? entry.name : ''
     const position = exact >= 0 ? exact : body.indexOf(matched[0])
-    const start = Math.max(0, originalPosition(entry.text, body, position) - 125)
+    const start = cardName ? 0 : Math.max(0, originalPosition(entry.text, body, position) - 125)
     const isTranscript = 'message_id' in entry
     return [{
       entry: {
         ...entry,
-        text: entry.text.slice(start, start + (isTranscript ? 240 : 600)),
+        text: cardName || entry.text.slice(start, start + (isTranscript ? 240 : 600)),
         ...(isTranscript && entry.text.length > 4_000 && start > 0 ? { text_offset: start } : {}),
       },
-      score: (exact >= 0 ? terms.length + 3 : 0) + matched.length,
+      score,
     }]
   })
     .sort((a, b) => b.score - a.score)
@@ -180,7 +182,7 @@ const searchMemory = async (folderId: string, query: string, scope: string, cont
 
 export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, context: ToolContext): Promise<ToolResponse> => {
   const { input, name } = call
-  const { question, sessionId, signal, apiKey, compactedHistory } = context
+  const { question, sessionId, signal, compactedHistory } = context
   const memory = readMemory(folderId)
   if (signal.aborted) {
     return fail('This turn has stopped.')
@@ -194,7 +196,7 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
     if (!query) { return fail('Provide a search query.') }
     const hits = await searchMemory(folderId, query, scope, context)
     const images = hits.some(hit => 'file_id' in hit && hit.file_id)
-    return ok('Search complete. Use mem_fetch with the session_id and message_id of a conversation hit to read its original context.' +
+    return ok('Search complete. Use mem_entity with an entity name to read its card. Use mem_fetch with the session_id and message_id of a conversation hit to read its original context.' +
       (images ? ' Image candidates are approximate. Call chat_file_read with file_id to see the image.' : ''), hits)
   }
   if (name === 'mem_fetch') {
@@ -246,20 +248,17 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
   const sourceId = `${sessionId}:${question.id}`
 
   if (name === 'mem_remember' && (allowRemember.test(request) || canEditMemory(request))) {
-    const text = argument(input, 'text', 500).replace(/\s+/g, ' ')
-    const replaceNeedle = normalized(argument(input, 'replace', 300))
+    const text = argument(input, 'text', Infinity).replace(/\s+/g, ' ')
+    const replaceNeedle = normalized(argument(input, 'replace', Infinity))
     if (!text) {
       return fail('Provide a valid memory entry.')
     }
-    const lines = memory.pinned.split('\n').filter((line) => line.trim())
+    const lines = memory.pinned ? memory.pinned.split('\n') : []
     if (replaceNeedle) {
       const idx = lines.findIndex((line) => normalized(line).includes(replaceNeedle))
       if (idx >= 0) {
         const updated = lines.map((line, i) => i === idx ? text : line)
         const pinned = updated.join('\n')
-        if (pinned.length > PINNED_LIMIT) {
-          return fail('Pinned memory is full.')
-        }
         saveChatMemory({ pinned }, folderId)
         return ok('Updated pinned memory.', { previous: lines[idx], text })
       }
@@ -268,9 +267,6 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
       return ok('This entry is already in pinned memory.', { text })
     }
     const pinned = [...lines, text].join('\n')
-    if (lines.length >= 50 || pinned.length > PINNED_LIMIT) {
-      return fail('Pinned memory is full.')
-    }
     saveChatMemory({ pinned }, folderId)
     return ok('Saved to pinned memory.', { text })
   }
@@ -312,7 +308,7 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
 
   if (name === 'mem_entity_upsert' && canEditMemory(request)) {
     const entityName = argument(input, 'name', 80)
-    const text = argument(input, 'text', 600)
+    const text = argument(input, 'text', 4000)
     const aliases = stringList(input, 'aliases', 8, 80)
     const mode = argument(input, 'mode', 12) || 'append'
     if (!entityName || !text) {
@@ -329,18 +325,16 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
         ...existing.aliases,
         ...(normalized(entityName) !== normalized(existing.name) ? [entityName] : []),
         ...aliases,
-      ])].filter((alias) => normalized(alias) !== normalized(existing.name)).slice(0, 8)
+      ])].filter((alias) => normalized(alias) !== normalized(existing.name))
       nextEntities[existingIdx] = {
         name: existing.name,
         aliases: mergedAliases,
-        text: mode === 'replace' ? text : mergeEntityText(existing.text, text, 600),
+        text: mode === 'replace' ? text : mergeEntityText(existing.text, text),
+        ...(mode === 'replace' ? {} : { sources: [sourceId, ...(existing.sources ?? [existing.source])] }),
         source: sourceId,
       }
-      saveChatMemory({ entities: dedupeEntities(nextEntities, 50) }, folderId)
-      return ok('Updated existing entity.', withoutMemorySources(nextEntities[existingIdx]))
-    }
-    if (nextEntities.length >= 50) {
-      return fail('The entity list is full.')
+      saveChatMemory({ entities: nextEntities }, folderId)
+      return ok('Updated existing entity.', { name: existing.name })
     }
     const created = {
       name: entityName,
@@ -348,8 +342,8 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
       text,
       source: sourceId,
     }
-    saveChatMemory({ entities: dedupeEntities([created, ...nextEntities], 50) }, folderId)
-    return ok('Created entity.', withoutMemorySources(created))
+    saveChatMemory({ entities: [created, ...nextEntities] }, folderId)
+    return ok('Created entity.', { name: created.name })
   }
 
   if (name === 'mem_observe' && (allowObserve.test(request) || canEditMemory(request))) {
@@ -380,9 +374,6 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
       const rest = memory.observations.filter((_, idx) => idx !== existingIdx)
       saveChatMemory({ observations: [updated, ...rest] }, folderId)
       return ok('Reinforced and updated existing observation.', { text: updated.text, confidence: updated.confidence, weight: nextWeight })
-    }
-    if (memory.observations.length >= 50) {
-      return fail('The observation list is full.')
     }
     const created: Observation = { text, confidence, source: sourceId, weight: 1, lastSeenAt: now }
     saveChatMemory({ observations: [created, ...memory.observations] }, folderId)
@@ -478,13 +469,15 @@ export const executeMemoryTool = async (folderId: string, call: ToolUseBlock, co
 
   if (name === 'mem_dream') {
     if (action === 'run' && /(?:运行|启动|跑|整理|run|start).{0,12}(?:dream|记忆)|dream.{0,12}(?:一次|整理|现在)/i.test(request)) {
-      const result = await runDream(folderId, apiKey, () => !signal.aborted && readMemory(folderId).enabled)
+      const result = await runDream(folderId, () => !signal.aborted && readMemory(folderId).enabled)
+      if (result === 'unconfigured') { return fail('Choose a configured model in Chat memory → Dream before running Dream.') }
       if (result === 'failed' || result === 'busy') {
         return fail(result === 'busy' ? 'Dream is already running.' : 'Dream consolidation failed. Its prior progress was retained.')
       }
       if (result === 'selectionRequired') {
         return fail('For the first Dream run, select up to 10 conversations in the Dream section of chat memory settings.')
       }
+      if (result === 'unchanged') { return ok('Dream processed the new turns. Memory content was unchanged.') }
       return ok(result === 'empty' ? 'There are no new turns to consolidate.' : 'Dream updated chat memory.')
     }
     if ((action === 'skip' || action === 'unskip') && /(?:跳过|排除|skip|恢复|重新纳入).{0,16}(?:dream|整理|记忆)|(?:dream|整理).{0,16}(?:跳过|skip|恢复)/i.test(request)) {

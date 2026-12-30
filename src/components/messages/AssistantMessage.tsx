@@ -1,13 +1,13 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { IconEditOutline16, IconRefreshOutline16, IconWarningOutline16, IconStar16 } from '../base/icons.js'
 import { favoriteId } from '../../services/chat/favoriteTypes.js'
 import { toggleFavorite, useFavorites } from '../../services/chat/favorites.js'
 import { showToast } from '../base/toastState.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply, getEditableReplyText } from '../../services/chat/reply.js'
-import { continueReply, editAssistantReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
+import { continueReply, editAssistantReply, regenerateReply, useChatStore, useReplyStages } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -31,6 +31,22 @@ import {
 import styles from './AssistantMessage.module.css'
 
 const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
+
+const SlowReply = ({ message }: { message: AssistantMessageType }) => {
+  const t = useTranslate()
+  const stage = useReplyStages(state => state[message.id])
+  const [delayed, setDelayed] = useState<AssistantMessageType>()
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(message), message.blocks.length ? 15_000 : 3_000)
+    return () => window.clearTimeout(timer)
+  }, [message])
+  if (delayed !== message || message.toolActivities?.some(tool => tool.status === 'running')) {
+    return null
+  }
+  return <div className={styles.slowReply} role="status">
+    {t(stage === 'replyWaiting' && message.blocks.length ? 'replyPaused' : stage ?? 'replyWaiting')}
+  </div>
+}
 
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
@@ -113,6 +129,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           ))}
         </div>
       ) : null}
+      {streaming ? <SlowReply message={message} /> : null}
       {notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"

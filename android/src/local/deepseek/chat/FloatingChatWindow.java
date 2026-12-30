@@ -50,9 +50,8 @@ final class FloatingChatWindow {
     private boolean inputFocused, expanded, unread;
     private boolean voiceReady, voiceGesture, voiceHeld;
     private String voiceRun;
-    private VoiceRecording recording;
-    private byte[] recordedAudio;
-    private boolean recordingFinished;
+    private VoiceSession recognition;
+    private String voiceResult, voiceText;
     private String latestText = "", latestSession = "", latestRun = "";
     private final Runnable dismissPreview = this::hidePreview;
     private final Runnable voiceUnavailable = this::showVoiceUnavailable;
@@ -226,7 +225,7 @@ final class FloatingChatWindow {
         chat.requestFloatingVoice("start", voiceRun);
     }
 
-    void voiceState(String runId, String status) {
+    void voiceState(String runId, String status, boolean cloudConfigured) {
         if (voiceRun == null || !voiceRun.equals(runId) || status == null) return;
         switch (status) {
             case "rejected":
@@ -234,60 +233,64 @@ final class FloatingChatWindow {
                 status = "idle";
                 // Fall through to free the rejected hold.
             case "idle":
-                if (recording != null) recording.cancel();
-                recording = null;
-                recordedAudio = null;
-                recordingFinished = false;
-                chat.clearVoiceAudio(runId);
+                if (recognition != null) recognition.cancel();
+                recognition = null;
+                voiceResult = voiceText = null;
                 voiceRun = null;
                 voiceHeld = false;
                 break;
             case "starting":
-                if (voiceHeld && recording == null) startRecording(runId);
-                break;
-            case "transcribing": break;
+                if (!voiceHeld || recognition != null) return;
+                main.removeCallbacks(voiceUnavailable);
+                startRecognition(runId, cloudConfigured);
+                return;
             default: return;
         }
         main.removeCallbacks(voiceUnavailable);
         icon.setVoiceState(status);
     }
 
-    private void startRecording(String runId) {
-        recording = new VoiceRecording();
-        recording.start(
-            () -> main.post(() -> {
-                if (runId.equals(voiceRun) && voiceHeld) icon.setVoiceState("recording");
-            }),
-            wav -> main.post(() -> {
+    private void startRecognition(String runId, boolean cloudConfigured) {
+        recognition = new VoiceSession(activity, cloudConfigured, new SystemSpeech.Listener() {
+            @Override public void state(String state) {
+                if (runId.equals(voiceRun)) icon.setVoiceState(state);
+            }
+
+            @Override public void complete(String status, String text) {
                 if (!runId.equals(voiceRun)) return;
-                recordedAudio = wav;
-                recordingFinished = true;
-                if (!voiceHeld) publishVoice(runId);
-                else icon.setVoiceState("ready");
-            }),
-            () -> main.post(() -> { if (runId.equals(voiceRun)) showVoiceUnavailable(); }));
+                // Android may end an utterance at a pause. Never send before ACTION_UP.
+                voiceResult = status;
+                voiceText = text;
+                if (voiceHeld) icon.setVoiceState("ready");
+                else publishVoice(runId);
+            }
+        });
+        recognition.start();
     }
 
     private void finishVoiceHold() {
-        if (recording == null) {
-            cancelVoice();
-            return;
+        if (recognition == null) {
+            voiceResult = "short";
+            voiceText = "";
+            publishVoice(voiceRun);
+        } else if (voiceResult != null) {
+            publishVoice(voiceRun);
+        } else {
+            recognition.finish();
         }
-        recording.finish();
-        if (recordingFinished) publishVoice(voiceRun);
     }
 
     private void publishVoice(String runId) {
-        byte[] wav = recordedAudio;
-        recordedAudio = null;
-        showPanel();
-        if (wav == null) {
-            chat.requestFloatingVoice("empty", runId);
-        } else {
-            chat.setVoiceAudio(runId, wav);
+        String result = voiceResult, text = voiceText;
+        if ("audio".equals(result)) {
+            text = chat.offerVoiceAudio(recognition.takeAudio());
+            recognition = null;
             icon.setVoiceState("transcribing");
-            chat.requestFloatingVoice("audio", runId);
+        } else {
+            voiceState(runId, "idle", false);
         }
+        showPanel();
+        chat.sendVoiceEvent("android-floating-voice", runId, result, text);
     }
 
     private void showVoiceUnavailable() {
@@ -298,7 +301,7 @@ final class FloatingChatWindow {
     private void cancelVoice() {
         if (voiceRun == null) return;
         String runId = voiceRun;
-        voiceState(runId, "idle");
+        voiceState(runId, "idle", false);
         chat.requestFloatingVoice("cancel", runId);
     }
 

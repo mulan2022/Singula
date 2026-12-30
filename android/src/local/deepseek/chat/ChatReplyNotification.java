@@ -15,6 +15,11 @@ final class ChatReplyNotification {
     static final String OPEN = "local.deepseek.chat.OPEN_REPLY";
     private static final String CHANNEL = "chat_replies";
 
+    static boolean channelEnabled(NotificationManager manager) {
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
     static void show(Context context, String folder, String session, String text) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled() || (Build.VERSION.SDK_INT >= 33

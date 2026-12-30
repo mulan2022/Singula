@@ -67,9 +67,9 @@ export const lastSnapshot = () => {
 
 // Row format v1. A short JSON header references binary data by offset, including nested
 // request captures and favorite snapshots. Never pass a multi-megabyte row through the bridge.
-const partSize = 96 * 1024
+export const partSize = 96 * 1024
 const marker = '$singulaBlobV1'
-const encode = (value: unknown) => {
+export const encode = (value: unknown) => {
   const blobs: Blob[] = []
   let size = 0
   const text = JSON.stringify(value, (_, v: unknown) => {
@@ -89,7 +89,7 @@ const encode = (value: unknown) => {
   return new Blob([header, json, ...blobs])
 }
 
-const decode = async (row: Blob) => {
+export const decode = async (row: Blob) => {
   const length = new DataView(await row.slice(0, 4).arrayBuffer()).getUint32(0)
   const start = 4 + length
   if (start > row.size) { throw new Error('Incomplete record') }
@@ -109,7 +109,7 @@ const decode = async (row: Blob) => {
   return result
 }
 
-const base64 = (bytes: Uint8Array) => {
+export const base64 = (bytes: Uint8Array) => {
   let text = ''
   for (let i = 0; i < bytes.length; i += 8192) {
     text += String.fromCharCode(...bytes.subarray(i, i + 8192))

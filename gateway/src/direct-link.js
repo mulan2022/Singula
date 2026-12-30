@@ -1,3 +1,5 @@
+import { selectedRoute, lanCandidate } from './ice-route.js';
+
 // Shared by the phone and Gateway. SDP, ICE and switch markers travel only
 // inside the authenticated protected channel. WebRTC pins the fingerprints
 // exchanged there and uses an ordered, reliable DTLS data channel.
@@ -40,15 +42,24 @@ export class DirectLink {
     a.deadline = setTimeout(fail, wan ? 12_000 : 5_000);
     try {
       a.peer = this.create({
-        wan,
+        wan, lanOnly: this.mode === 'fixed',
         fail,
         signal: value => { if (valid()) this.control(id, 'signal', value); },
-        open: () => {
+        route: route => {
+          if (!valid()) return;
+          if (this.mode === 'fixed' && route !== 'lan') return fail();
+          a.route = route;
+          if (a.phase === 'active') this.changed(route);
+        },
+        open: (route = 'direct') => {
           if (!valid() || a.phase !== 'connecting') return;
+          if (this.mode === 'fixed' && route !== 'lan') return fail();
+          a.route = route;
           // Everything sent before this marker is already in the same
           // ordered relay queue. Hold new sends until it reaches the peer.
           a.phase = 'switching';
           this.control(id, 'mark');
+          if (a.pendingMark) this.control(id, 'go');
         },
         packet: data => {
           if (!valid()) return;
@@ -106,7 +117,11 @@ export class DirectLink {
       else this.begin(id, value === true);
     } else if (a && id === a.id) {
       if (kind === 'signal') a.peer.signal(value);
-      if (kind === 'mark') this.control(id, 'go');
+      if (kind === 'mark') {
+        // In fixed mode both peers must verify the endpoint before either sends.
+        if (this.mode === 'fixed' && a.phase === 'connecting') a.pendingMark = true;
+        else this.control(id, 'go');
+      }
       if (kind === 'go' && a.phase === 'switching') {
         clearTimeout(a.deadline);
         a.phase = 'active';
@@ -114,7 +129,7 @@ export class DirectLink {
         a.stable = setTimeout(() => { if (this.attempt === a) this.failures = 0; }, 60_000);
         for (const [n, payload] of a.queue) a.peer.send(n + ':' + payload);
         this.watch(a);
-        this.changed(a.wan ? 'p2p' : 'lan');
+        this.changed(a.route);
       }
       if (kind === 'stop') this.fallback();
     }
@@ -136,6 +151,16 @@ export class DirectLink {
       a.peer.send(n + ':' + payload);
     }
     return true;
+  }
+
+  // Drain the current attempt over its authenticated relay. Keep the receive
+  // sequence until the peer has replayed any outstanding replies.
+  useRelay() {
+    if (this.mode === 'fixed' || !this.initiator) return;
+    this.fallback();
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.failures = 0;
   }
 
   fallback() {
@@ -211,13 +236,38 @@ function decodePacket(data, decoder) {
 // Keep SCTP records small across Android WebView versions. A single ordered
 // channel makes the last-fragment flag sufficient for lossless UTF-8 framing.
 export function createRtcPeer(PeerConnection, initiator, callbacks) {
-  const { wan, signal, open, fail, packet } = callbacks;
+  const { wan, lanOnly, signal, open, fail, packet } = callbacks;
   const pc = new PeerConnection({
     iceServers: wan ? [{ urls: 'stun:stun.cloudflare.com:3478' }] : [],
   });
   let channel;
   let closed = false;
   let stalled;
+  let routeTimer;
+  let opened = false;
+  let inspecting = false;
+  async function inspect() {
+    if (closed || inspecting) return;
+    inspecting = true;
+    const route = await selectedRoute(pc, initiator);
+    inspecting = false;
+    if (closed) return;
+    clearTimeout(routeTimer);
+    if (lanOnly && route === 'direct' && !opened) {
+      routeTimer = setTimeout(inspect, 250);
+      return;
+    }
+    if (!opened) {
+      opened = true;
+      open(route);
+    } else callbacks.route?.(route);
+    if (!closed) routeTimer = setTimeout(inspect, route === 'direct' ? 3000 : 10000);
+  }
+  function connected() {
+    if (closed || opened || inspecting) return;
+    pc.sctp?.transport?.iceTransport?.addEventListener?.('selectedcandidatepairchange', inspect);
+    void inspect();
+  }
   let chain = Promise.resolve();
   let writes = Promise.resolve();
   let candidates = 0;
@@ -229,6 +279,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
   };
   pc.onicecandidate = ({ candidate }) => {
     if (closed || !candidate || !candidate.candidate) return;
+    if (lanOnly && !lanCandidate(candidate.candidate)) return;
     const item = { candidate: candidate.candidate, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex };
     if (described) signal(item);
     else outbound.push(item);
@@ -261,7 +312,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
     dc.binaryType = 'arraybuffer';
     const parts = [];
     let bytes = 0;
-    dc.onopen = open;
+    dc.onopen = connected;
     dc.onclose = dc.onerror = () => { if (!closed) fail(); };
     dc.onmessage = event => {
       if (closed) return;
@@ -283,7 +334,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
         }
       } catch { fail(); }
     };
-    if (dc.readyState === 'open') open();
+    if (dc.readyState === 'open') connected();
   }
   if (initiator) {
     attach(pc.createDataChannel('singula-v1', { ordered: true }));
@@ -295,6 +346,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
     signal(value) {
       enqueue(async () => {
         if (typeof value?.candidate === 'string' && value.candidate.length <= 2048 && ++candidates <= 128) {
+          if (lanOnly && !lanCandidate(value.candidate)) return;
           if (pc.remoteDescription) await pc.addIceCandidate(value);
           else inbound.push(value);
         } else if (value?.type === (initiator ? 'answer' : 'offer') && !pc.remoteDescription &&
@@ -325,6 +377,7 @@ export function createRtcPeer(PeerConnection, initiator, callbacks) {
     },
     close() {
       closed = true;
+      clearTimeout(routeTimer);
       clearTimeout(stalled);
       channel?.close();
       pc.close();

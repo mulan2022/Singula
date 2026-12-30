@@ -3,9 +3,9 @@ import { DirectLink } from './direct-link.js';
 
 let workers = 0;
 
-function createWorker({ wan, signal, open, packet, fail }) {
+function createWorker({ wan, lanOnly, signal, open, route, packet, fail }) {
   if (workers >= 8) throw new Error('Direct channel limit reached');
-  const child = fork(new URL('./direct-worker.js', import.meta.url), [wan ? 'wan' : 'lan'], {
+  const child = fork(new URL('./direct-worker.js', import.meta.url), [lanOnly ? 'fixed' : wan ? 'wan' : 'lan'], {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced',
     windowsHide: true, execArgv: [],
     // The RTC process needs no provider credentials, pairing secrets or
@@ -34,7 +34,8 @@ function createWorker({ wan, signal, open, packet, fail }) {
       for (const msg of waiting.splice(0)) post(msg.kind, msg.value);
     }
     if (kind === 'signal') signal(value);
-    if (kind === 'open') open();
+    if (kind === 'open') open(value);
+    if (kind === 'route') route(value);
     if (kind === 'packet') packet(value);
   });
   child.on('error', failed);

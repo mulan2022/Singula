@@ -55,6 +55,8 @@ declare global {
       canScheduleExactHeartbeat?(): boolean
       requestExactHeartbeat?(): void
       requestNotifications(): void
+      replyNotificationsEnabled?(): boolean
+      openBackgroundSettings?(): void
       runIntent(action: string, args: string, requestId: string): string
     }
     AndroidHeartbeat?: {

@@ -26,7 +26,6 @@ import java.util.Map;
 
 public final class ChatWebView {
     private static final String ORIGIN = "https://localhost";
-    private static final String VOICE_AUDIO = "/_voice_audio/";
     private static final String CONTENT_SECURITY_POLICY =
         "script-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; "
         + "connect-src 'self' https://api.deepseek.com wss://relay.paseo.sh";
@@ -38,12 +37,15 @@ public final class ChatWebView {
     private final MutableContextWrapper viewContext;
     private final ProviderApi providerApi = new ProviderApi();
     private final HistoryBridge history;
+    final PhoneTransfer transfer;
     private final String cameraCapability = java.util.UUID.randomUUID().toString();
     private volatile MainActivity activity;
     private volatile boolean floating;
     private String replyDestination;
     private boolean runningHeartbeat;
     private boolean observing;
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.Map<String, Runnable> replies = new java.util.HashMap<>();
 
     static void observationChanged(Context context, boolean enabled) {
         ChatWebView page = enabled ? get(context) : current;
@@ -58,6 +60,7 @@ public final class ChatWebView {
         context = source.getApplicationContext();
         viewContext = new MutableContextWrapper(context);
         view = new WebView(viewContext);
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -68,7 +71,10 @@ public final class ChatWebView {
         phoneTools = new PhoneToolsBridge(context, this::notifyIntentResult, this::notifyCameraResult, cameraCapability);
         view.setWebViewClient(new LocalContent());
         history = new HistoryBridge(context, view);
+        transfer = new PhoneTransfer(this, history);
+        view.addJavascriptInterface(transfer, "AndroidChatTransfer");
         view.addJavascriptInterface(history, "AndroidHistory");
+        view.addJavascriptInterface(new ReplyTransfer(), "AndroidReplyTransfer");
         view.addJavascriptInterface(providerApi, "AndroidProviderApi");
         view.addJavascriptInterface(phoneTools, "AndroidPhoneTools");
         view.addJavascriptInterface(new HeartbeatJob.Bridge(context), "AndroidHeartbeat");
@@ -118,7 +124,7 @@ public final class ChatWebView {
 
     void detach(Activity owner) {
         if (activity != owner) return;
-        setVoiceAudio(null, null);
+        transfer.stop();
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
         activity = null;
         viewContext.setBaseContext(context);
@@ -170,39 +176,45 @@ public final class ChatWebView {
     }
 
     void requestFloatingVoice(String action, String runId) {
-        view.evaluateJavascript("window.dispatchEvent(new CustomEvent('android-floating-voice',{detail:{action:"
-            + JSONObject.quote(action) + ",id:" + JSONObject.quote(runId) + "}}))", null);
+        sendVoiceEvent("android-floating-voice", runId, action, "");
     }
 
     void notifyComposerVoice(String runId, String status) {
-        view.evaluateJavascript("window.dispatchEvent(new CustomEvent('android-composer-voice',{detail:{action:"
-            + JSONObject.quote(status) + ",id:" + JSONObject.quote(runId) + "}}))", null);
+        sendVoiceEvent("android-composer-voice", runId, status, "");
     }
 
-    private String voiceAudioId;
+    void sendVoiceEvent(String event, String runId, String action, String text) {
+        view.evaluateJavascript("window.dispatchEvent(new CustomEvent(" + JSONObject.quote(event)
+            + ",{detail:{action:" + JSONObject.quote(action) + ",id:" + JSONObject.quote(runId)
+            + ",text:" + JSONObject.quote(text) + "}}))", null);
+    }
+
+    private static final String VOICE_AUDIO = "/_voice_audio/";
+    private String voiceToken;
     private byte[] voiceAudio;
 
-    synchronized void setVoiceAudio(String runId, byte[] wav) {
-        voiceAudioId = runId;
+    // One read from the local origin. Drop unclaimed audio if the page was closed.
+    synchronized String offerVoiceAudio(byte[] wav) {
+        String token = java.util.UUID.randomUUID().toString();
+        voiceToken = token;
         voiceAudio = wav;
+        main.postDelayed(() -> takeVoiceAudio(token), 60000L);
+        return token;
     }
 
-    synchronized void clearVoiceAudio(String runId) {
-        if (runId.equals(voiceAudioId)) setVoiceAudio(null, null);
-    }
-
-    private synchronized byte[] takeVoiceAudio(String runId) {
-        if (!runId.equals(voiceAudioId)) return null;
-        byte[] wav = voiceAudio;
-        setVoiceAudio(null, null);
-        return wav;
+    private synchronized byte[] takeVoiceAudio(String token) {
+        if (!token.equals(voiceToken)) return null;
+        byte[] data = voiceAudio;
+        voiceToken = null;
+        voiceAudio = null;
+        return data;
     }
 
     public final class ComposerVoice {
-        @JavascriptInterface public void start(String runId) {
+        @JavascriptInterface public void start(String runId, boolean cloudConfigured) {
             MainActivity owner = activity;
             if (owner != null && runId != null && runId.length() <= 64)
-                owner.runOnUiThread(() -> owner.startComposerVoice(runId));
+                owner.runOnUiThread(() -> owner.startComposerVoice(runId, cloudConfigured));
         }
 
         @JavascriptInterface public void finish(String runId) {
@@ -213,7 +225,6 @@ public final class ChatWebView {
 
         @JavascriptInterface public void cancel(String runId) {
             if (runId != null) {
-                clearVoiceAudio(runId);
                 MainActivity owner = activity;
                 if (owner != null) owner.runOnUiThread(() -> owner.cancelComposerVoice(runId));
             }
@@ -260,9 +271,9 @@ public final class ChatWebView {
             if (owner != null && floating) owner.runOnUiThread(() -> owner.focusFloatingInput(focused));
         }
 
-        @JavascriptInterface public void voiceState(String runId, String status) {
+        @JavascriptInterface public void voiceState(String runId, String status, boolean cloudConfigured) {
             MainActivity owner = activity;
-            if (owner != null && floating) owner.runOnUiThread(() -> owner.floatingVoiceState(runId, status));
+            if (owner != null && floating) owner.runOnUiThread(() -> owner.floatingVoiceState(runId, status, cloudConfigured));
         }
     }
 
@@ -284,8 +295,45 @@ public final class ChatWebView {
             + JSONObject.quote(id) + ",error:" + JSONObject.quote(error) + "}}))", null);
     }
 
+    static boolean hasPendingReplies() {
+        return current != null && !current.replies.isEmpty();
+    }
+
+    private void endReply(String id) {
+        Runnable timeout = replies.remove(id);
+        if (timeout == null) return;
+        main.removeCallbacks(timeout);
+        if (replies.isEmpty()) {
+            ReplyTransferService.finishIfIdle();
+            releaseIfIdle();
+        }
+    }
+
+    public final class ReplyTransfer {
+        @JavascriptInterface public void update(String token, String id, String action) {
+            if (id == null || id.isEmpty() || id.length() > 128 || !history.authorized(token)) return;
+            main.post(() -> {
+                if (current != ChatWebView.this || !history.authorized(token)) return;
+                if ("finish".equals(action)) {
+                    endReply(id);
+                    return;
+                }
+                Runnable timeout = replies.get(id);
+                if (timeout == null) {
+                    if (!"begin".equals(action)) return;
+                    timeout = () -> endReply(id);
+                    replies.put(id, timeout);
+                    if (replies.size() == 1) ReplyTransferService.start(context);
+                }
+                // A stalled or lost renderer must not leave a permanent foreground service.
+                main.removeCallbacks(timeout);
+                main.postDelayed(timeout, 15 * 60_000L);
+            });
+        }
+    }
+
     private void releaseIfIdle() {
-        if (activity != null || runningHeartbeat || observing) return;
+        if (current != this || activity != null || runningHeartbeat || observing || !replies.isEmpty()) return;
         current = null;
         history.close();
         providerApi.close();
@@ -325,6 +373,10 @@ public final class ChatWebView {
 
     private final class LocalContent extends WebViewClient {
         @Override public void onPageStarted(WebView page, String url, android.graphics.Bitmap icon) {
+            for (Runnable timeout : replies.values()) main.removeCallbacks(timeout);
+            replies.clear();
+            ReplyTransferService.finishIfIdle();
+            transfer.stop();
             history.resetPage();
         }
 
@@ -358,13 +410,13 @@ public final class ChatWebView {
             if (!isLocal(uri)) return null;
             String path = uri.getPath();
             if (!request.isForMainFrame() && "GET".equals(request.getMethod()) && path != null) {
-                if (path.startsWith(ProviderApi.PREFIX)) {
-                    return providerApi.serve(path.substring(ProviderApi.PREFIX.length()));
-                }
                 if (path.startsWith(VOICE_AUDIO)) {
                     byte[] wav = takeVoiceAudio(path.substring(VOICE_AUDIO.length()));
-                    return wav == null ? missingAsset() : new WebResourceResponse("audio/wav", null, 200, "OK",
-                        Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(wav));
+                    return wav == null ? missingAsset() : new WebResourceResponse("audio/wav", null,
+                        200, "OK", Collections.singletonMap("Cache-Control", "no-store"), new ByteArrayInputStream(wav));
+                }
+                if (path.startsWith(ProviderApi.PREFIX)) {
+                    return providerApi.serve(path.substring(ProviderApi.PREFIX.length()));
                 }
             }
             if ("/".equals(path)) path = "/index.html";

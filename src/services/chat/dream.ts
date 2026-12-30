@@ -1,13 +1,12 @@
 import { create } from 'zustand'
-import { ApiError, streamMessage } from '../api/client.js'
-import { isRetryableApiError } from '../api/errors.js'
-import { useSettings } from '../settings.js'
+import { runDreamAgent, type DreamProgress } from './dreamAgent.js'
+import { dreamTarget, dreamTargetCurrent, type DreamTarget } from './dreamModel.js'
 import {
-  dedupeEntities, findSimilarObservationIndex, higherConfidence, isObservationActive,
-  mergeEntityText, monthKey, observationWeight, readMemory, saveChatMemory, SECTION_KEYS, SECTION_LIMIT,
-  type DreamCheckpoint, type MemoryEntity, type MemorySection, type MemoryVault, type Observation,
+  mergeEntityText, findSimilarObservationIndex, higherConfidence, isObservationActive,
+  monthKey, observationWeight, readMemory, saveChatMemory, SECTION_KEYS, SECTION_LIMIT,
+  type DreamCheckpoint, type MemorySection, type MemoryVault, type Observation,
 } from './memory.js'
-import { loadRecallSessions } from './recall.js'
+import { loadRecallSessions, tokenize } from './recall.js'
 import { splitMemorySources } from './memorySources.js'
 import { DREAM_EXTRACT_PROMPT, DREAM_MERGE_PROMPT } from './memoryPrompts.js'
 
@@ -16,9 +15,9 @@ const BATCH_SIZE = 6
 export const DREAM_SELECTION_LIMIT = 10
 const TURNS_PER_EXTRACTION = 24
 const LOCK_NAME = 'chat-demo:memory-dream'
-type DreamResult = 'saved' | 'empty' | 'busy' | 'failed' | 'selectionRequired'
+type DreamResult = 'saved' | 'unchanged' | 'empty' | 'busy' | 'failed' | 'unconfigured' | 'selectionRequired'
 
-export const useDreamState = create<{ running: boolean; result: DreamResult | null; detail: string }>(() => ({
+export const useDreamState = create<{ running: boolean; progress?: DreamProgress; result: DreamResult | null; detail: string }>(() => ({
   running: false, result: null, detail: '',
 }))
 
@@ -48,67 +47,7 @@ const clipText = (value: unknown, max: number): string => {
   return trimmed.length > max ? trimmed.slice(0, max).trimEnd() : trimmed
 }
 
-const extractJsonObject = (raw: string): Record<string, unknown> => {
-  const trimmed = raw.trim()
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const candidate = (fenced ? fenced[1] : trimmed).trim()
-  try {
-    return object(JSON.parse(candidate))
-  } catch {
-    const start = candidate.indexOf('{')
-    const end = candidate.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-      return object(JSON.parse(candidate.slice(start, end + 1)))
-    }
-    throw new Error('Dream response was not valid JSON')
-  }
-}
-
-const requestJsonOnce = async (apiKey: string, system: string, input: unknown) => {
-  let output = ''
-  let stopReason: string | null = null
-  const stream = streamMessage(apiKey, {
-    model: 'deepseek-flash', system, max_tokens: 8_192,
-    messages: [{ role: 'user', content: JSON.stringify(input) }],
-    thinking: { type: 'disabled' }, tools: [],
-  }, AbortSignal.timeout(120_000))
-  for await (const event of stream) {
-    if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-      output += event.delta.text
-      if (output.length > 64_000) {
-        throw new Error('Dream response too long')
-      }
-    }
-    if (event.type === 'message_delta') {
-      stopReason = event.delta.stop_reason
-    }
-  }
-  if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') {
-    throw new Error(`Dream response interrupted (${stopReason ?? 'incomplete'})`)
-  }
-  return extractJsonObject(output)
-}
-
-const requestJson = async (apiKey: string, system: string, input: unknown, canCommit: () => boolean) => {
-  try {
-    return await requestJsonOnce(apiKey, system, input)
-  } catch (error) {
-    if (!canCommit()) {
-      throw new Error('Dream paused')
-    }
-    const retryable = error instanceof ApiError
-      ? error.kind === 'interrupted' || isRetryableApiError(error)
-      : error instanceof Error && (error.name === 'TimeoutError' || /interrupted|valid JSON/i.test(error.message))
-    if (!retryable) {
-      throw error
-    }
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 2_000))
-    if (!canCommit()) {
-      throw new Error('Dream paused')
-    }
-    return await requestJsonOnce(apiKey, system, input)
-  }
-}
+const reportProgress = (progress: DreamProgress) => useDreamState.setState({ progress })
 
 const parseConfidence = (value: unknown): Observation['confidence'] => {
   if (value === 'confirmed' || value === 'observed' || value === 'tentative') {
@@ -117,13 +56,25 @@ const parseConfidence = (value: unknown): Observation['confidence'] => {
   return 'observed'
 }
 
+// Retrieve only related observations for Dream. Dormant records can be reinforced.
+const relevantObservations = (observations: Observation[], text: string) => {
+  const terms = new Set(tokenize(text))
+  return observations.map((item, index) => {
+    const keys = [...new Set(tokenize(item.text))]
+    const hits = keys.filter(key => terms.has(key)).length
+    return { item, index, score: hits / Math.sqrt(keys.length || 1) }
+  }).filter(candidate => candidate.score > 0)
+    .sort((a, b) => b.score - a.score).slice(0, 16)
+}
+
 const mergeVault = (
   old: MemoryVault,
   result: Record<string, unknown>,
   sources: Set<string>,
   sectionFallbackSources: ReadonlyMap<MemorySection, string[]>,
   nowMs: number,
-  fallbackSeenAt: number
+  candidates: ReturnType<typeof relevantObservations>,
+  evidence: Set<string>
 ): MemoryVault => {
   const sections = { ...old.sections }
   const sectionSources = { ...old.sectionSources }
@@ -152,97 +103,70 @@ const mergeVault = (
       }
     }
   }
-  const observations: Observation[] = []
+  // Omitted records, including dormant observations, remain intact.
+  const observations = [...old.observations]
   if (Array.isArray(result.observations)) {
-    const matchedOld = new Set<number>()
-    for (const value of result.observations.slice(0, 50)) {
-      if (!isRecord(value)) { continue }
+    for (const value of result.observations) {
+      if (!isRecord(value)) { throw new Error('Invalid observation') }
       const source = clipText(value.source, 160)
-      const content = splitMemorySources(clipText(value.text, 600)).text
-      if (!content || !sources.has(source)) { continue }
-      const conf = parseConfidence(value.confidence)
-      const modelWeight = typeof value.weight === 'number' && Number.isFinite(value.weight) && value.weight >= 1
-        ? Math.min(99, Math.round(value.weight))
-        : 0
-      const reinforcedFlag = value.reinforced === true
-
-      // Match against existing observations to preserve 30-day decay clock or increment weight on reinforcement
-      let oldIdx = old.observations.findIndex((item, idx) =>
-        !matchedOld.has(idx) && item.source === source && item.text.trim() === content
-      )
-      if (oldIdx < 0) {
-        oldIdx = old.observations.findIndex((item, idx) =>
-          !matchedOld.has(idx) && item.source === source
-        )
+      const text = splitMemorySources(clipText(value.text, 600)).text
+      if (!text || !evidence.has(source)) { throw new Error('Invalid observation evidence') }
+      const target = candidates.find(({ index }) => value.ref === 'o' + index)
+      if (value.ref && !target) { throw new Error('Unknown observation reference') }
+      const index = target?.index ?? findSimilarObservationIndex(observations, text)
+      const prior = observations[index]
+      const confidence = parseConfidence(value.confidence)
+      if (!prior) {
+        observations.push({ text, confidence, source, weight: 1, lastSeenAt: nowMs })
+        continue
       }
-      if (oldIdx < 0) {
-        const candidateIdx = findSimilarObservationIndex(old.observations, content, 0.55)
-        if (candidateIdx >= 0 && !matchedOld.has(candidateIdx)) {
-          oldIdx = candidateIdx
-        }
-      }
-
-      let nextWeight: number
-      let nextLastSeenAt: number
-      let nextConf: Observation['confidence'] = conf
-      if (oldIdx >= 0) {
-        matchedOld.add(oldIdx)
-        const prev = old.observations[oldIdx]
-        const prevWeight = observationWeight(prev)
-        const prevSeen = prev.lastSeenAt ?? fallbackSeenAt
-        const changed = prev.text.trim() !== content || prev.source !== source
-        const reinforced = reinforcedFlag || changed || modelWeight > prevWeight
-        nextWeight = reinforced ? Math.min(99, Math.max(prevWeight + 1, modelWeight)) : prevWeight
-        nextLastSeenAt = reinforced ? nowMs : prevSeen
-        if (reinforced && nextWeight >= 3) {
-          nextConf = higherConfidence(conf, 'confirmed')
-        }
-      } else {
-        nextWeight = Math.max(1, modelWeight || 1)
-        nextLastSeenAt = nowMs
-      }
-
-      // Deduplicate against already accepted observations in this batch
-      const dupIdx = findSimilarObservationIndex(observations, content, 0.62)
-      if (dupIdx >= 0) {
-        const existing = observations[dupIdx]
-        const combinedWeight = Math.min(99, observationWeight(existing) + nextWeight)
-        observations[dupIdx] = {
-          text: mergeEntityText(existing.text, content, 600),
-          confidence: higherConfidence(existing.confidence, nextConf),
-          source,
-          weight: combinedWeight,
-          lastSeenAt: Math.max(existing.lastSeenAt ?? nowMs, nextLastSeenAt),
-        }
-      } else {
-        observations.push({
-          text: content,
-          confidence: nextConf,
-          source,
-          weight: nextWeight,
-          lastSeenAt: nextLastSeenAt,
-        })
+      if (prior.text === text && prior.source === source) { continue }
+      const weight = Math.min(99, observationWeight(prior) + Number(prior.source !== source))
+      observations[index] = {
+        text, source, weight, lastSeenAt: nowMs,
+        confidence: higherConfidence(confidence, weight >= 3 ? 'confirmed' : prior.confidence),
       }
     }
-  } else {
-    observations.push(...old.observations)
   }
 
-  const rawEntities = Array.isArray(result.entities)
-    ? result.entities.slice(0, 50).flatMap((value): MemoryEntity[] => {
-        if (!isRecord(value)) { return [] }
-        const source = clipText(value.source, 160)
-        const name = clipText(value.name, 80)
-        const content = splitMemorySources(clipText(value.text, 600)).text
-        if (!name || !content || !sources.has(source)) { return [] }
-        const aliases = Array.isArray(value.aliases)
-          ? value.aliases.slice(0, 8).map((alias) => clipText(alias, 80)).filter(Boolean)
-          : []
-        return [{ name, aliases, text: content, source }]
-      })
-    : old.entities
-  const entities = dedupeEntities(rawEntities, 50)
-  return { sections, sectionSources, observations: observations.slice(0, 50), entities }
+  const entities = [...old.entities]
+  const labels = new Map<string, number>()
+  const normalize = (label: string) => label.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
+  entities.forEach((item, index) => {
+    for (const label of [item.name, ...item.aliases]) { labels.set(normalize(label), index) }
+  })
+  const edited = new Set<number>()
+  for (const value of Array.isArray(result.entities) ? result.entities : []) {
+    const entry = object(value)
+    const source = clipText(entry.source, 160)
+    const name = clipText(entry.name, 80)
+    const text = typeof entry.text === 'string' ? splitMemorySources(entry.text).text.trim() : ''
+    if (!name || !text || text.length > 4000 || !evidence.has(source)) { throw new Error('Invalid entity evidence') }
+    const aliases = Array.isArray(entry.aliases)
+      ? entry.aliases.map(alias => clipText(alias, 80)).filter(Boolean) : []
+    const targets = new Set([name, ...aliases].map(label => labels.get(normalize(label))).filter(i => i !== undefined))
+    if (targets.size > 1) { throw new Error('Dream entity aliases match different cards') }
+    const index = [...targets][0] ?? entities.length
+    if (edited.has(index)) { throw new Error('Duplicate Dream card update') }
+    edited.add(index)
+    const prior = entities[index]
+    const replacement = entry.replace
+    let content = prior ? mergeEntityText(prior.text, text, Infinity) : text
+    if (replacement !== undefined && replacement !== '') {
+      if (!prior || typeof replacement !== 'string' || !replacement.trim() ||
+        !prior.text.includes(replacement) || prior.text.indexOf(replacement) !== prior.text.lastIndexOf(replacement)) {
+        throw new Error('Dream correction needs a unique exact passage')
+      }
+      content = prior.text.replace(replacement, () => text)
+    }
+    const sources = [...new Set([source, ...(prior?.sources ?? (prior ? [prior.source] : []))])]
+    const canonical = prior?.name ?? name
+    const names = [...new Set([...(prior?.aliases ?? []), name, ...aliases])]
+      .filter(alias => normalize(alias) !== normalize(canonical))
+    entities[index] = { name: canonical, aliases: names, text: content, source, ...(sources.length > 1 ? { sources } : {}) }
+    for (const label of [canonical, ...names]) { labels.set(normalize(label), index) }
+  }
+  return { sections, sectionSources, observations, entities }
 }
 
 const prepareBatch = async (
@@ -294,7 +218,7 @@ export const loadDreamCandidates = async (folderId: string) => {
 
 export type DreamOptions = { automatic?: boolean; sessionIds?: readonly string[] }
 
-const processBatch = async (folderId: string, apiKey: string, canCommit: () => boolean, options: DreamOptions) => {
+const processBatch = async (folderId: string, target: DreamTarget, canCommit: () => boolean, options: DreamOptions) => {
   const previous = readMemory(folderId)
   const firstRun = previous.dreamNeedsSelection || previous.log.length === 0
   const selected = options.sessionIds ?? previous.nextDreamSessionIds
@@ -325,35 +249,31 @@ const processBatch = async (folderId: string, apiKey: string, canCommit: () => b
     ])].slice(0, 50)
     delete oldVault.sectionSources.thisMonth
   }
-  const sources = new Set([
-    ...[...oldVault.observations, ...oldVault.entities].map((item) => item.source),
-    ...Object.values(oldVault.sectionSources).flat(),
-  ])
   const nowMs = now.getTime()
   const fallbackSeenAt = previous.lastDream || nowMs
-  const existingEntities = oldVault.entities.map(({ name, aliases }) => ({ name, aliases }))
-  const existingObservations = oldVault.observations.map((obs) => ({
-    text: obs.text,
-    weight: observationWeight(obs),
-    dormant: !isObservationActive(obs, nowMs, fallbackSeenAt),
-  }))
   const extracts = []
-  const sectionFallbackSources = new Map<MemorySection, string[]>()
-  for (const session of batch) {
+  for (const [index, session] of batch.entries()) {
     if (!canCommit()) {
       throw new Error('Dream paused')
     }
     const known = new Set(session.turns.map((turn) => turn.source))
-    const result = await requestJson(apiKey, DREAM_EXTRACT_PROMPT, {
+    const prose = session.turns.map(turn => turn.text).join('\n')
+    const existingObservations = relevantObservations(oldVault.observations, prose)
+      .map(({ item }) => ({
+        text: item.text.slice(0, 600), weight: observationWeight(item),
+        dormant: !isObservationActive(item, nowMs, fallbackSeenAt),
+      }))
+    const result = await runDreamAgent(target, DREAM_EXTRACT_PROMPT, {
       title: session.title, date: session.date, previousDigest: session.previousDigest, turns: session.turns,
-      existingEntities, existingObservations,
-    }, canCommit)
-    const rawFindings = Array.isArray(result.findings) ? result.findings.slice(0, 12) : []
+      existingObservations,
+    }, oldVault.entities, canCommit, { stage: 'extract', batch: index + 1, total: batch.length }, reportProgress)
+    if (!Array.isArray(result.findings)) { throw new Error('Missing Dream findings') }
+    const rawFindings = result.findings
     const findings = rawFindings.flatMap((value) => {
       if (!isRecord(value)) { return [] }
       const source = clipText(value.source, 160)
-      const content = clipText(value.text, 400)
       const section = clipText(value.section, 32)
+      const content = clipText(value.text, section === 'entity' ? 1600 : 400)
       if (!source || !known.has(source) || !content || !section) { return [] }
       return [{
         section, text: content, source,
@@ -361,39 +281,43 @@ const processBatch = async (folderId: string, apiKey: string, canCommit: () => b
         confidence: parseConfidence(value.confidence),
       }]
     })
-    for (const item of findings) {
-      sources.add(item.source)
-      if (SECTION_KEYS.includes(item.section as MemorySection)) {
-        const key = item.section as MemorySection
-        const existing = sectionFallbackSources.get(key) ?? []
-        existing.push(item.source)
-        sectionFallbackSources.set(key, existing)
-      }
-    }
+    if (findings.length !== rawFindings.length) { throw new Error('Invalid Dream finding or source') }
     extracts.push(...findings)
     checkpoints[session.id] = { messageId: session.messageId, digest: clipText(result.digest, 1_200) }
   }
-  const mergeInputVault = {
-    sections: oldVault.sections,
-    sectionSources: oldVault.sectionSources,
-    observations: oldVault.observations.map((obs) => ({
-      text: obs.text,
-      confidence: obs.confidence,
-      source: obs.source,
-      weight: observationWeight(obs),
-      lastSeen: new Date(obs.lastSeenAt ?? fallbackSeenAt).toLocaleDateString('sv-SE'),
-      dormant: !isObservationActive(obs, nowMs, fallbackSeenAt),
-    })),
-    entities: oldVault.entities,
+  let vault = oldVault
+  // Bound each merge independently of both the library size and the selected chat count.
+  for (let offset = 0; offset < extracts.length; offset += 12) {
+    if (!canCommit()) { throw new Error('Dream paused') }
+    const findings = extracts.slice(offset, offset + 12)
+    const evidence = new Set(findings.map(item => item.source))
+    const sources = new Set([...evidence, ...Object.values(vault.sectionSources).flat()])
+    const sectionFallbackSources = new Map<MemorySection, string[]>()
+    for (const key of SECTION_KEYS) {
+      sectionFallbackSources.set(key, findings.filter(item => item.section === key).map(item => item.source))
+    }
+    const prose = findings.map(item => item.name + '\n' + item.text).join('\n')
+    const candidates = relevantObservations(vault.observations, prose)
+    const mergeInputVault = {
+      sections: vault.sections, sectionSources: vault.sectionSources,
+      observations: candidates.map(({ item, index }) => ({
+        ref: 'o' + index, text: item.text.slice(0, 600), confidence: item.confidence, source: item.source,
+        weight: observationWeight(item),
+        lastSeen: new Date(item.lastSeenAt ?? fallbackSeenAt).toLocaleDateString('sv-SE'),
+        dormant: !isObservationActive(item, nowMs, fallbackSeenAt),
+      })),
+    }
+    const patch = await runDreamAgent(target, DREAM_MERGE_PROMPT, {
+      today: now.toLocaleDateString('sv-SE'), month, oldVault: mergeInputVault, findings,
+    }, vault.entities, canCommit, {
+      stage: 'merge', batch: offset / 12 + 1, total: Math.ceil(extracts.length / 12),
+    }, reportProgress)
+    if (!isRecord(patch.sections) || !Array.isArray(patch.observations) || !Array.isArray(patch.entities)) {
+      throw new Error('Invalid Dream merge')
+    }
+    vault = mergeVault(vault, patch, sources, sectionFallbackSources, nowMs, candidates, evidence)
   }
-  const vault = extracts.length
-    ? mergeVault(oldVault, await requestJson(apiKey, DREAM_MERGE_PROMPT, {
-      today: now.toLocaleDateString('sv-SE'), month, oldVault: mergeInputVault, findings: extracts,
-    }, canCommit), sources, sectionFallbackSources, nowMs, fallbackSeenAt)
-    : oldVault
-  if (!canCommit()) {
-    throw new Error('Dream paused')
-  }
+  if (!canCommit()) { throw new Error('Dream paused') }
   const current = readMemory(folderId)
   if (JSON.stringify(current.sections) !== JSON.stringify(previous.sections) ||
     JSON.stringify(current.sectionSources) !== JSON.stringify(previous.sectionSources) ||
@@ -413,24 +337,32 @@ const processBatch = async (folderId: string, apiKey: string, canCommit: () => b
     ...(firstRun || selectedIds || !more ? { lastDream: at } : {}),
     log: [{ at, sessions: batch.length }, ...current.log].slice(0, 25),
   }, folderId)
-  return 'saved'
+  const changed = JSON.stringify(vault.sections) !== JSON.stringify(previous.sections) ||
+    JSON.stringify(vault.observations) !== JSON.stringify(previous.observations) ||
+    JSON.stringify(vault.entities) !== JSON.stringify(previous.entities)
+  return changed ? 'saved' : 'unchanged'
 }
 
 export const runDream = async (
-  folderId: string, apiKey: string, canCommit: () => boolean = () => true, options: DreamOptions = {}
+  folderId: string, canCommit: () => boolean = () => true, options: DreamOptions = {}
 ): Promise<DreamResult> => {
   if (useDreamState.getState().running) {
     return 'busy'
   }
-  const canSave = () => useSettings.getState().apiKey === apiKey && canCommit()
-  useDreamState.setState({ running: true, result: null, detail: '' })
+  const target = dreamTarget(folderId)
+  if (!target) {
+    useDreamState.setState({ result: 'unconfigured', detail: '' })
+    return 'unconfigured'
+  }
+  const canSave = () => dreamTargetCurrent(folderId, target) && canCommit()
+  useDreamState.setState({ running: true, progress: undefined, result: null, detail: '' })
   let result: DreamResult = 'failed'
   let detail = ''
   const run = async (): Promise<DreamResult> => {
     if (!canSave()) {
       return 'busy'
     }
-    return await processBatch(folderId, apiKey, canSave, options)
+    return await processBatch(folderId, target, canSave, options)
   }
   try {
     result = navigator.locks
@@ -440,7 +372,7 @@ export const runDream = async (
     result = 'failed'
     detail = error instanceof Error ? error.message : String(error)
   } finally {
-    useDreamState.setState({ running: false, result, detail })
+    useDreamState.setState({ running: false, progress: undefined, result, detail })
   }
   return result
 }

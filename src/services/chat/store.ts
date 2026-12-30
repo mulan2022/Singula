@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { activateChatMemory, buildChatMemoryFrame, captureRcc, readMemory, saveChatMemory, useChatMemory } from './memory.js'
+import { activateChatMemory, buildChatMemoryFrame, captureRcc, chatVault, readMemory, saveChatMemory, useChatMemory } from './memory.js'
+import { createTurnRecall } from './recall.js'
 import { configureIndex, invalidateIndex, scheduleIndex, watchIndex } from './semanticRecall.js'
 import { executeMemoryTool, memoryTools } from './memoryTools.js'
 import { createChatFileToolRunner } from './chatFileTools.js'
@@ -21,7 +22,7 @@ import { addUsage, totalTokens } from './tokenUsage.js'
 import { streamProviderMessage } from '../api/providerClient.js'
 import { createWebToolRunner, webTools as clientWebTools } from '../api/webSearch.js'
 import { streamClientTools } from '../api/toolStep.js'
-import { defaultModel, gatewayModelBase, preservesChatReasoning, providers, resolveReasoning, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
+import { chatReasoning, defaultModel, preservesChatReasoning, providers, samplingRequestFields, supportsLocalAttachments, supportsProviderTools, supportsThinkingToggle, usesAnthropicMessages, usesDeepSeekWebTools, type ModelSelection } from '../api/providers.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import { acceptsChatAttachment, cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
 import { activateSettingsFolder, getProviderKey, useSettings } from '../settings.js'
@@ -137,6 +138,10 @@ export const useChatStore = create<ChatState>(() => ({
 }))
 
 const { getState: get, setState: set } = useChatStore
+
+// Transient progress only. Never include it in saved messages or model history.
+type ReplyStage = 'replySaving' | 'replyPreparing' | 'replyRecalling' | 'replyWaiting' | 'replyFinishing'
+export const useReplyStages = create<Record<string, ReplyStage>>(() => ({}))
 
 const sortSessions = (sessions: SessionSummary[]) =>
   [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -337,6 +342,8 @@ export const bindChatPersistence = () => {
   const onVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
       save()
+    } else {
+      for (const flush of streamFlushes.values()) { flush() }
     }
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -579,6 +586,23 @@ const switchFolderData = async (folderId: string): Promise<boolean> => {
 
 export const switchFolder = (folderId: string): Promise<boolean> =>
   enqueueLifecycle(() => switchFolderData(folderId))
+
+export const withPhoneTransfer = <T,>(work: () => Promise<T>): Promise<T> =>
+  enqueueLifecycle(async () => {
+    if (!get().ready || get().importingHistory || get().historyWarning ||
+        Object.keys(get().streaming).length || Object.keys(get().compacting).length) {
+      throw new Error('History busy')
+    }
+    set({ importingHistory: true })
+    try {
+      await Promise.all(deletionTasks)
+      await flushBeforeReset()
+      return await work()
+    } finally {
+      set({ importingHistory: false })
+      retrySaveSessions()
+    }
+  })
 
 export const createFolder = (name: string): Promise<boolean> =>
   enqueueLifecycle(async () => {
@@ -1505,12 +1529,34 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  // Scheduled observation and heartbeat jobs already have their own Android lifetime.
+  const transfer = request.wakeSignal ? undefined : window.AndroidReplyTransfer
+  const token = window.__singulaHistory
+  if (!transfer || !token) { return runReply(sessionId, initial, request) }
+  const id = createId()
+  const update = (action: 'begin' | 'progress' | 'finish') => {
+    try { transfer.update(token, id, action) }
+    catch { /* A restricted background service must not prevent sending in the foreground. */ }
+  }
+  update('begin')
+  try {
+    return await runReply(sessionId, initial, request, () => update('progress'))
+  } finally {
+    update('finish')
+  }
+}
+
+const runReply = async (sessionId: string, initial: AssistantMessage, request: Request, progress?: () => void) => {
   const folderId = getSession(sessionId)?.folderId ?? get().activeFolderId
   const controller = new AbortController()
   const saved = request.wakeSignal ? true : persist(sessionId)
   const requestJournal = beginRequestJournal(folderId, sessionId, initial.id, controller.signal, !!request.prefix)
   const wake = request.question.heartbeat
   const scheduled = !!request.wakeSignal
+  const stage = (value: ReplyStage) => {
+    if (!scheduled) { useReplyStages.setState({ [initial.id]: value }) }
+  }
+  stage('replySaving')
   if (scheduled && wake?.schedule?.mode === 'screen_ocr') {
     ocrStreams.set(controller, 'running')
   }
@@ -1537,13 +1583,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     titleRequests.add(controller)
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
-  const reasoning = resolveReasoning(apiBase, profile?.reasoning)
+  const reasoning = chatReasoning(selection, apiBase, profile?.reasoning)
   let reply: AssistantMessage = {
     ...initial,
-    ...(selection.provider === 'custom' && apiBase === gatewayModelBase ? { thinking: reasoning?.showSummary } : {}),
+    ...(reasoning ? { thinking: reasoning.effort !== 'disabled' && reasoning.showSummary } : {}),
     requestCapture: { runId: requestJournal.runId, state: 'recording' },
   }
   let requestUsage: MessageUsage | undefined
+  const finishReply = () => {
+    // A terminal frame alone is not an answer. A generated attachment or a refusal can stand on its own.
+    if (!scheduled && reply.stopReason !== 'refusal' && !reply.files?.length &&
+        !reply.blocks.some(block => block.type === 'text' && block.text.trim())) {
+      return settleReply(reply, 'error', Date.now(), {
+        kind: 'protocol', message: '', localMessage: { key: 'replyNoContent' },
+      })
+    }
+    return settleReply(reply, 'done', Date.now())
+  }
   let lastUsage = initial.usage
   let totalUsage = initial.totalUsage ?? initial.usage
   const recordUsage = () => {
@@ -1627,6 +1683,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     checkpointing = true
     const current = reply
     try {
+      progress?.()
       flush()
       if (await persist(sessionId)) { checkpointed = current }
     } finally { checkpointing = false }
@@ -1648,12 +1705,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let preparing = true
       let receivedContent = false
       try {
+        const recall = createTurnRecall(folderId, sessionId, get().sessions)
         if (request.seedRcc && getSession(sessionId)?.rccSnapshot === undefined) {
-          const rccSnapshot = await captureRcc(folderId, sessionId)
+          stage('replyRecalling')
+          const rccSnapshot = await captureRcc(folderId, recall)
           controller.signal.throwIfAborted()
           updateSession(sessionId, (session) => ({ ...session, rccSnapshot }))
           persist(sessionId)
         }
+        stage('replyPreparing')
         const prepared = extended ? await prepareFiles(folderId, sessionId, request, controller.signal) : request
         preparing = false
         if (!apiKey) {throw new ApiError('http', { key: 'modelMissingKey' }, 401)}
@@ -1675,7 +1735,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           let memoryFrame = anchor ? undefined : prepared.prefix?.memoryFrame
           let webSearchHint = prepared.prefix?.webSearchHint
           const previousPhone = prepared.prefix ?? request.reusePhoneContext
-          if (!anchor && !prepared.prefix && readMemory(folderId).enabled) {
+          if (!anchor && !prepared.prefix && chatVault(folderId).enabled) {
+            stage('replyRecalling')
             if (extended && initial.search) {
               webSearchHint = WEB_SEARCH_HINT
             }
@@ -1683,7 +1744,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               .flatMap(([, answer]) => answer.memoryFrame ? [answer.memoryFrame] : [])
             memoryFrame = await buildChatMemoryFrame(
               folderId, sessionId, getSession(sessionId)?.rccSnapshot, previousFrames,
-              wake?.task || prepared.question.content, wake ? undefined : controller.signal
+              wake?.task || prepared.question.content, wake ? undefined : controller.signal, recall
             )
           }
           reply = { ...reply, memoryFrame, webSearchHint,
@@ -1698,7 +1759,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           allowCamera: !wake,
           observationId: wake?.schedule?.mode === 'screen_ocr' ? prepared.question.id : undefined,
         })
-        const memoryEnabled = readMemory(folderId).enabled
+        const memoryEnabled = chatVault(folderId).enabled
         const directMemory = prepared.prefix ? [] : memoryTools.filter(({ name }) =>
           memoryEnabled || (anchor && (name === 'mem_search' || name === 'mem_fetch')))
         const diarySearchEnabled = !wake && !prepared.prefix && supportsProviderTools(selection)
@@ -1822,7 +1883,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             return { ...previous, tool_use_id: call.id }
           }
           const result = await executeMemoryTool(folderId, call, {
-            sessionId, question: prepared.question, apiKey: getProviderKey(settings, 'deepseek'),
+            sessionId, question: prepared.question,
             title: getSession(sessionId)?.title ?? '', history: prepared.history,
             signal: controller.signal, compactedHistory,
           }).catch(() => {
@@ -1921,6 +1982,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             yield* streamMessage(apiKey, payload(), controller.signal)
           }
         }
+        stage('replyWaiting')
         const events = deepseek
           ? tools.length ? streamClientTools(messages, streamDeepSeek, execute) : streamDeepSeek(messages, true)
           : streamProviderMessage(selection, apiKey, apiBase, messages, controller.signal, {
@@ -1952,16 +2014,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           } else if (event.type === 'message_stop') {
             recordUsage()
           }
-          if (document.visibilityState === 'hidden') {
-            flush()
-          } else {
+          // Hidden WebViews need only the checkpoint, visibility and final flushes.
+          if (!scheduled && document.visibilityState !== 'hidden') {
             frame ||= requestAnimationFrame(flush)
           }
         }
         if (reply.stopReason === 'tool_use') {
           throw new ApiError('protocol', { key: 'providerInvalidStream' })
         }
-        reply = settleReply(reply, 'done', Date.now())
+        reply = finishReply()
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1992,7 +2053,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason && reply.stopReason !== 'tool_use') {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settleReply(reply, 'done', Date.now())
+          reply = finishReply()
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,
@@ -2012,7 +2073,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   } finally {
     window.clearInterval(checkpoint)
     recordUsage()
+    stage('replyFinishing')
     const captureState = await requestJournal.finish(reply.status)
+    if (!scheduled) {
+      useReplyStages.setState(stages =>
+        Object.fromEntries(Object.entries(stages).filter(([id]) => id !== initial.id)), true)
+    }
     reply = { ...reply, requestCapture: { runId: requestJournal.runId, state: captureState } }
     request.wakeSignal?.removeEventListener('abort', cancelWake)
     titleRequests.delete(controller)
@@ -2029,7 +2095,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ),
     }))
     if (!scheduled) {
-      persist(sessionId)
+      await persist(sessionId)
     }
   }
   if (scheduled && controller.signal.aborted && reply.status === 'done') {

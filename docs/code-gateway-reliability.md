@@ -1,5 +1,36 @@
 # Code 会话恢复与文件传输
 
+## Singula Code 0.1.10 代理与线路显示
+
+Gateway 仅给 DSH 进程的代理例外列表追加 `api.deepseek.com`，覆盖启动探测、授权查询、模型列表和会话。Codex 原有代理环境不变。启动后每 15 秒检测代理 TCP 端口，向已配对的新客户端同步可用性，不传输代理地址或凭据。
+
+界面读取当前选中的 ICE 地址对。第一轮也可能走公网 IPv6，启用 STUN 后也可能使用私有地址。浏览器会隐藏手机侧地址，判断内网线路需要能识别电脑端为私有地址且无相反证据。私网地址也可能来自虚拟网络。固定模式双方都确认后才允许传送应用数据，未知线路保持等待。自动模式无法判断时仍允许直连。地址变化事件和定时复查会刷新标签。
+
+## Singula Code 0.1.9 会话恢复
+
+独立 Code 在协议 2 的配置中请求 `timeline: 1`。只有请求此能力的连接才收到含 ID 的快照和工具状态。旧协议仍返回角色和正文。Gateway 按会话记录最近 512 个确认输入 ID，重建会话时从最近 200 条记录重新建立去重集合。回执遗失后先核对输入 ID，手机不会自动重发。不能据此保证跨重启的所有命令只执行一次。
+
+- `gateway/src/sessionLedger.js` 维护消息和工具标识。快照最多 200 条正文、200 张工具状态卡，工具原始输出和图片不会复制进同步帧。丢失详情时只能恢复名称和状态。
+- `src/services/code/sessionRecovery.ts` 逐会话记录版本和缺口。旧快照不能倒退版本，已读事件不会再追加。断线不推断电脑任务结束。自动与仅中转切换沿用原有的加密连接，仅局域网仍使用独立握手。
+- `src/services/code/sessionTimeline.ts` 按 ID 合并快照和本地记录。旧端退回连续尾部匹配，对完全相同又缺少标识的历史无法保证消歧。
+- `gateway/src/conversationText.js` 在 `.local/continuity/conversation-text.sqlite` 按目录哈希、逻辑会话和顺序号保存清理后的可见文字。每次只追加成功轮次。项目 JSON 保留绑定和预览，原有数据在再次打开时沿用。跨助手只补对方未见过的消息，不改工具定义或系统提示。助手首次接续时请求可能增大，正常下一轮不重复注入。实际服务商缓存命中和超长输入是否接受需分别核验。
+- 新增的库未加密且不自动过期，升级和备份应同时保留 JSON 和 SQLite。旧版已经丢失的内容、外部程序未提供的部分、隐含状态、附件原件及完整工具输出不在交接中。
+
+在仓库根目录使用 Node 24 验证。
+
+```powershell
+node --test scripts/tests/code-session-recovery.mjs
+Push-Location gateway
+node --test --test-concurrency=2
+Pop-Location
+node singula-code/build-web.mjs
+$env:SINGULA_TEST_CONTINUITY='1'
+$env:SINGULA_TEST_TIMELINE='1'
+node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist
+```
+
+浏览器场景连续发送两次“继续”，拦住第二轮事件，模拟连接断开和恢复，在同步快照之后重新投递旧事件。测试检查任务状态、两轮正文和助手响应数。连接与厂商使用本机模拟，真实手机网络和厂商配额不参与。
+
 ## 0.2.5 多会话切换
 
 2026-12-16。Code 以当前 Gateway 连接中的会话 ID 隔离输入文字、待发附件、上传进度和发送确认。同一目录、同一编程代理下开的两条会话也各有自己的草稿。
@@ -13,12 +44,12 @@
 pnpm build
 $env:SINGULA_TEST_SWITCH='1'
 $env:SINGULA_TEST_ROUTE='relay'
-node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist
 $env:SINGULA_TEST_LEGACY='1'
-node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist
 Remove-Item Env:SINGULA_TEST_LEGACY
 $env:SINGULA_TEST_ROUTE='lan'
-node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist
+node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist
 Remove-Item Env:SINGULA_TEST_ROUTE,Env:SINGULA_TEST_SWITCH
 ```
 
@@ -80,7 +111,7 @@ Remove-Item Env:SINGULA_TEST_ROUTE,Env:SINGULA_TEST_SWITCH
 
 ## 回归方法
 
-项目根目录执行 `pnpm type`、`pnpm lint`、`pnpm build`，在 `gateway/` 执行 `node --test`。回到项目根目录执行 `node scripts/tests/gateway-apk-download-browser.mjs ../singula-code/dist`。默认生成 30 MiB 加 13 字节的文件，可在 dist 后追加真实 APK 路径作为下载样本。
+项目根目录执行 `pnpm type`、`pnpm lint`、`pnpm build`，在 `gateway/` 执行 `node --test`。回到项目根目录执行 `node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist`。默认生成 30 MiB 加 13 字节的文件，可在 dist 后追加真实 APK 路径作为下载样本。
 
 浏览器测试用本机 Edge、加密中继、真实 Gateway、模拟的编程后端和 Android 文件接口。覆盖会话写锁、别名、上传确认丢失、下载中断续传、结束事件丢失和心跳无响应。真机验收仍需切换无线网和移动网络，检查任务只执行一次，双向传输后比对原始文件。
 

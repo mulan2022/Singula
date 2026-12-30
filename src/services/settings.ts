@@ -5,7 +5,7 @@ import {
 } from './api/imageProviders.js'
 import type { TtsVoice } from './api/speech.js'
 import {
-  defaultModel, gatewayModelBase, isProvider, normalizeSampling, reasoningEfforts, validProviderBase,
+  defaultModel, gatewayModelBase, isProvider, providers, normalizeSampling, reasoningEfforts, validProviderBase,
   type ModelSelection, type ProviderId, type ProviderProfile, type SamplingSettings,
 } from './api/providers.js'
 import { normalizeLocation, type UserLocation } from './location.js'
@@ -24,7 +24,10 @@ export type CompactSettings = { enabled: boolean; preset: '200000' | '967000' | 
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
 type ImageProfiles = Partial<Record<ImageProvider, ImageGenerationSettings>>
 
+export type DreamModel = ModelSelection & { base: string }
+
 type Settings = {
+  dreamModel: DreamModel | null
   apiKey: string | null
   imageGeneration: ImageGenerationSettings | null
   imageProfiles: ImageProfiles
@@ -45,6 +48,7 @@ const KEYS = {
   apiKey: 'chat-demo:api-key',
   imageGeneration: 'chat-demo:image-generation',
   selectedModel: 'chat-demo:selected-model',
+  dreamModel: 'chat-demo:dream-model',
   providerProfiles: 'chat-demo:provider-profiles',
   sampling: 'chat-demo:sampling',
   locale: 'chat-demo:locale',
@@ -126,6 +130,18 @@ const readModel = (folderId: string): ModelSelection => {
   return defaultModel
 }
 
+const readDreamModel = (folderId: string): DreamModel | null => {
+  const saved = readFolderValue(folderId, KEYS.dreamModel)
+  if (saved === null) { return { ...defaultModel, base: providers.deepseek.base } }
+  try {
+    const value = JSON.parse(saved)
+    if (isProvider(value?.provider) && typeof value.model === 'string' && typeof value.base === 'string') {
+      return { provider: value.provider, model: value.model, base: value.base }
+    }
+  } catch { /* A broken choice needs explicit reselection. */ }
+  return null
+}
+
 const readProfiles = (folderId: string): Settings['providerProfiles'] => {
   try {
     const saved = JSON.parse(readFolderValue(folderId, KEYS.providerProfiles) ?? '{}')
@@ -138,7 +154,7 @@ const readProfiles = (folderId: string): Settings['providerProfiles'] => {
         model: typeof profile.model === 'string' ? profile.model : undefined,
         ...(provider === 'custom-anthropic' && profile.anthropicAuth === 'bearer'
           ? { anthropicAuth: 'bearer' as const } : {}),
-        ...(provider === 'custom' && profile.reasoning ? { reasoning: {
+        ...(profile.reasoning ? { reasoning: {
           showSummary: typeof profile.reasoning.showSummary === 'boolean' ? profile.reasoning.showSummary : undefined,
           effort: reasoningEfforts.find((value) => value === profile.reasoning?.effort),
         } } : {}),
@@ -232,7 +248,7 @@ export const setImageGeneration = (settings: ImageGenerationSettings | null) => 
 }
 
 type FolderSettings = Pick<Settings,
-  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'providerProfiles' | 'sampling' | 'thinking' | 'search' | 'compact'>
+  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'dreamModel' | 'providerProfiles' | 'sampling' | 'thinking' | 'search' | 'compact'>
 
 export const readFolderSettings = (folderId: string): FolderSettings => {
   const selectedModel = readModel(folderId)
@@ -245,6 +261,7 @@ export const readFolderSettings = (folderId: string): FolderSettings => {
     imageProfiles,
     imageGeneration: bindImageKey(imageGeneration, providerProfiles.custom),
     selectedModel,
+    dreamModel: readDreamModel(folderId),
     providerProfiles,
     sampling: readSampling(folderId),
     thinking: readFolderValue(folderId, KEYS.thinking) === 'true',
@@ -295,6 +312,16 @@ export const setApiKey = (apiKey: string | null) => {
 
 export const getProviderKey = (settings: Pick<Settings, 'apiKey' | 'providerProfiles'>, provider: ProviderId): string =>
   provider === 'deepseek' ? settings.apiKey ?? '' : settings.providerProfiles[provider]?.apiKey ?? ''
+
+export const setDreamModel = ({ provider, model, base }: DreamModel) => {
+  const dreamModel = { provider, model, base }
+  const id = getActiveFolderId()
+  const saved = JSON.stringify(dreamModel)
+  writeFolderValue(id, KEYS.dreamModel, saved)
+  if (readFolderValue(id, KEYS.dreamModel) !== saved) { return false }
+  useSettings.setState({ dreamModel })
+  return true
+}
 
 export const setSelectedModel = (selectedModel: ModelSelection) => {
   writeFolderValue(getActiveFolderId(), KEYS.selectedModel, JSON.stringify(selectedModel))

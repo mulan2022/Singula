@@ -11,9 +11,12 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ext.SdkExtensions;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
@@ -34,19 +37,21 @@ public final class MainActivity extends Activity {
     private static final int SAVE_FILE = 3;
     private static final int OVERLAY_PERMISSION = 4;
     private static final int FLOATING_MICROPHONE = 5;
+    private static final int TRANSFER_CAMERA = 6;
+    private PermissionRequest scanRequest;
 
     final LocalFiles localFiles = new LocalFiles();
     private ChatWebView chat;
-    private boolean chatActivityVisible;
+    private volatile boolean chatActivityVisible;
     private FrameLayout chatContent;
     private FloatingChatWindow floatingChat;
     private boolean openAfterPermission;
     private boolean requestFloatingMicrophoneOnResume;
     private ValueCallback<Uri[]> fileChooser;
-    private VoiceRecording composerRecording;
+    private VoiceSession composerRecording;
+    private boolean composerCloudConfigured;
     private String composerVoiceRun;
     private boolean requestingComposerMicrophone;
-    private boolean finishingComposerVoice;
 
     @Override
     public void onCreate(Bundle state) {
@@ -69,7 +74,27 @@ public final class MainActivity extends Activity {
             () -> fitChatContent(chatContent.getRootWindowInsets()));
         setContentView(chatContent);
         attachFullChat();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
+        }
         openReply(getIntent());
+    }
+
+    @Override public void onBackPressed() {
+        navigateBack();
+    }
+
+    private void navigateBack() {
+        if (chat.view.getParent() != chatContent) {
+            moveTaskToBack(true);
+            return;
+        }
+        // An unready WebView must never be mistaken for a request to leave the app.
+        chat.view.evaluateJavascript("window.singulaBack?.() === 'background'", background -> {
+            if ("true".equals(background) && !isFinishing() && !isDestroyed()
+                    && chat.view.getParent() == chatContent) moveTaskToBack(true);
+        });
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -132,6 +157,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         chatActivityVisible = true;
+        ReplyTransferService.visibilityChanged(true);
     }
 
     @Override
@@ -161,6 +187,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         chatActivityVisible = false;
+        ReplyTransferService.visibilityChanged(false);
+        chat.transfer.stop();
         super.onStop();
     }
 
@@ -198,15 +226,18 @@ public final class MainActivity extends Activity {
 
     void floatingReply(String session, String run, String text, boolean currentChat) { floatingChat.receive(session, run, text, currentChat); }
     void refreshFloatingObservation() { floatingChat.refreshObservation(); }
-    void floatingVoiceState(String runId, String status) { floatingChat.voiceState(runId, status); }
+    void floatingVoiceState(String runId, String status, boolean cloudConfigured) {
+        floatingChat.voiceState(runId, status, cloudConfigured);
+    }
 
-    void startComposerVoice(String runId) {
+    void startComposerVoice(String runId, boolean cloudConfigured) {
         if (!ChatWebView.isFullChatVisible() || composerVoiceRun != null ||
                 requestingComposerMicrophone || isFinishing() || isDestroyed()) {
             chat.notifyComposerVoice(runId, "cancel");
             return;
         }
         composerVoiceRun = runId;
+        composerCloudConfigured = cloudConfigured;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestingComposerMicrophone = true;
             requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, REQUEST_MICROPHONE);
@@ -219,49 +250,37 @@ public final class MainActivity extends Activity {
         String runId = composerVoiceRun;
         if (runId == null || composerRecording != null || requestingComposerMicrophone ||
                 !ChatWebView.isFullChatVisible()) return;
-        composerRecording = new VoiceRecording();
-        composerRecording.start(
-            () -> runOnUiThread(() -> {
-                if (runId.equals(composerVoiceRun)) chat.notifyComposerVoice(runId, "recording");
-            }),
-            wav -> runOnUiThread(() -> {
-                if (!runId.equals(composerVoiceRun)) return;
-                if (wav == null) {
-                    completeComposerVoice(runId, "empty");
-                    return;
-                }
-                if (!finishingComposerVoice) chat.notifyComposerVoice(runId, "limit");
-                chat.setVoiceAudio(runId, wav);
-                completeComposerVoice(runId, "audio");
-            }),
-            () -> runOnUiThread(() -> {
-                if (runId.equals(composerVoiceRun)) completeComposerVoice(runId, "failed");
-            }));
+        composerRecording = new VoiceSession(this, composerCloudConfigured, new SystemSpeech.Listener() {
+            @Override public void state(String state) {
+                if (runId.equals(composerVoiceRun)) chat.notifyComposerVoice(runId, state);
+            }
+
+            @Override public void complete(String status, String text) {
+                if (runId.equals(composerVoiceRun)) completeComposerVoice(runId, status, text);
+            }
+        });
+        composerRecording.start();
     }
 
-    private void completeComposerVoice(String runId, String status) {
+    private void completeComposerVoice(String runId, String status, String text) {
+        if ("audio".equals(status)) text = chat.offerVoiceAudio(composerRecording.takeAudio());
         composerVoiceRun = null;
         composerRecording = null;
-        finishingComposerVoice = false;
-        chat.notifyComposerVoice(runId, status);
+        chat.sendVoiceEvent("android-composer-voice", runId, status, text);
     }
 
     void finishComposerVoice(String runId) {
-        if (runId.equals(composerVoiceRun) && composerRecording != null) {
-            finishingComposerVoice = true;
-            composerRecording.finish();
-        }
+        if (runId.equals(composerVoiceRun) && composerRecording != null) composerRecording.finish();
     }
 
     void cancelComposerVoice(String runId) {
-        chat.clearVoiceAudio(runId);
         if (runId.equals(composerVoiceRun)) cancelComposerVoice();
     }
 
     private void cancelComposerVoice() {
         if (composerVoiceRun == null) return;
         if (composerRecording != null) composerRecording.cancel();
-        completeComposerVoice(composerVoiceRun, "cancel");
+        completeComposerVoice(composerVoiceRun, "cancel", "");
     }
 
     void requestFloatingMicrophone() {
@@ -287,7 +306,28 @@ public final class MainActivity extends Activity {
         floatingChat.resize();
     }
 
+    private boolean canScan(PermissionRequest request) {
+        return chatActivityVisible && chat.transfer.scanning()
+                && "https://localhost".equals(request.getOrigin().toString().replaceFirst("/$", ""))
+                && request.getResources().length == 1
+                && PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(request.getResources()[0]);
+    }
+
     private final class AndroidDialogs extends WebChromeClient {
+        @Override public void onPermissionRequest(PermissionRequest request) {
+            if (scanRequest != null || !canScan(request)) { request.deny(); return; }
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else {
+                scanRequest = request;
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, TRANSFER_CAMERA);
+            }
+        }
+
+        @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (request == scanRequest) scanRequest = null;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                 FileChooserParams params) {
@@ -295,7 +335,7 @@ public final class MainActivity extends Activity {
             fileChooser = callback;
             try {
                 openFileChooser(params);
-            } catch (ActivityNotFoundException error) {
+            } catch (ActivityNotFoundException | SecurityException error) {
                 fileChooser = null;
                 callback.onReceiveValue(null);
             }
@@ -303,22 +343,43 @@ public final class MainActivity extends Activity {
         }
 
         private void openFileChooser(FileChooserParams params) {
+            String[] types = params.getAcceptTypes();
+            boolean multiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            if ((multiple || params.getMode() == FileChooserParams.MODE_OPEN) && !params.isCaptureEnabled()
+                    && types.length == 1 && "image/*".equalsIgnoreCase(types[0])) {
+                if (Build.VERSION.SDK_INT >= 33 || (Build.VERSION.SDK_INT >= 30
+                        && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)) {
+                    Intent photos = new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*");
+                    if (multiple) {
+                        // Match MAX_COUNT in attachments.ts, within the system picker's limit.
+                        photos.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(50, MediaStore.getPickImagesMaxLimit()));
+                    }
+                    if (tryPicker(photos)) return;
+                }
+                Intent gallery = new Intent(Intent.ACTION_PICK).setType("image/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+                if (tryPicker(gallery)) return;
+            }
+
             Intent intent = params.createIntent();
-            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+            if (multiple) {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 if (Intent.ACTION_GET_CONTENT.equals(intent.getAction())) {
-                    // Prefer the system document picker over a gallery that may handle only one item.
                     Intent documents = new Intent(intent).setAction(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE);
-                    try {
-                        startActivityForResult(documents, PICK_FILE);
-                        return;
-                    } catch (ActivityNotFoundException unavailable) {
-                        // Fall back to the WebView's picker on devices without a document picker.
-                    }
+                    if (tryPicker(documents)) return;
                 }
             }
             startActivityForResult(intent, PICK_FILE);
+        }
+
+        private boolean tryPicker(Intent intent) {
+            try {
+                startActivityForResult(intent, PICK_FILE);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                return false;
+            }
         }
 
     }
@@ -326,6 +387,15 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == TRANSFER_CAMERA) {
+            PermissionRequest request = scanRequest;
+            scanRequest = null;
+            if (request == null) return;
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && canScan(request)) {
+                request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else request.deny();
+            return;
+        }
         if (code == FLOATING_MICROPHONE) {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, R.string.floating_voice_hold_hint, Toast.LENGTH_SHORT).show();
@@ -340,7 +410,7 @@ public final class MainActivity extends Activity {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
                 startComposerRecordingIfReady();
             } else {
-                completeComposerVoice(composerVoiceRun, "denied");
+                completeComposerVoice(composerVoiceRun, "denied", "");
             }
         }
     }

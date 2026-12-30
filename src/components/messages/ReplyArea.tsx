@@ -68,7 +68,8 @@ export const ReplyArea = memo(function ReplyArea({
   const [open, setOpen] = useState(true)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
-  const awaitingSummary = message.provider === 'custom' && message.thinking === true &&
+  const awaitingSummary = (message.provider === 'custom' || message.provider === 'openai' ||
+    message.provider === 'gemini' || message.provider === 'grok') && message.thinking === true &&
     !view.steps.some((step) => step.type === 'thinking')
   if (awaitingSummary && !view.steps.length && (titleActive || (message.status === 'done' && hasResponse))) {
     const tokens = (message.totalUsage ?? message.usage)?.reasoning_tokens

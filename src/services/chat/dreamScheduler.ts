@@ -1,11 +1,11 @@
-import { useSettings } from '../settings.js'
+import { dreamTarget } from './dreamModel.js'
 import { isDreamDue, runDream, type DreamOptions } from './dream.js'
 import { readMemory } from './memory.js'
 import { useChatStore } from './store.js'
 
-export const runDreamForCurrentHistory = (apiKey: string, allow = () => true, options: DreamOptions = {}) => {
+export const runDreamForCurrentHistory = (allow = () => true, options: DreamOptions = {}) => {
   const { activeFolderId } = useChatStore.getState()
-  return runDream(activeFolderId, apiKey, () => {
+  return runDream(activeFolderId, () => {
     const current = useChatStore.getState()
     return current.activeFolderId === activeFolderId && !current.importingHistory && allow()
   }, options)
@@ -19,13 +19,12 @@ export const bindDreamScheduler = () => {
     }
     const state = useChatStore.getState()
     const memory = readMemory(state.activeFolderId)
-    const { apiKey } = useSettings.getState()
     const idleSince = Math.max(lastActivity, state.sessions[0]?.updatedAt ?? 0)
     if (state.ready && !state.importingHistory && !Object.keys(state.streaming).length &&
-      memory.enabled && memory.autoDream && apiKey && navigator.onLine &&
+      memory.enabled && memory.autoDream && navigator.onLine &&
       ((!memory.dreamNeedsSelection && memory.log.length > 0) || memory.nextDreamSessionIds?.length) &&
-      isDreamDue(Date.now(), memory.lastDream, idleSince)) {
-      void runDreamForCurrentHistory(apiKey, () => {
+      isDreamDue(Date.now(), memory.lastDream, idleSince) && dreamTarget(state.activeFolderId)) {
+      void runDreamForCurrentHistory(() => {
         const current = readMemory(state.activeFolderId)
         return current.enabled && current.autoDream &&
           isDreamDue(Date.now(), current.lastDream, idleSince) &&

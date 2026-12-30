@@ -168,9 +168,11 @@ try {
     const testCase = localStorage.getItem('test-provider') || 'kimi'
     const provider = ({
       'custom-legacy': 'custom', 'custom-summary': 'custom', 'claude-tool-toggles': 'claude',
+      'openai-summary': 'openai', 'openai-reject': 'openai', 'openai-hidden': 'openai',
+      'openai-legacy': 'openai',
       'claude-relay-image': 'custom-anthropic', 'claude-relay-diary': 'custom-anthropic',
     })[testCase] || testCase
-    const model = {
+    const model = testCase === 'openai-legacy' ? 'gpt-4o' : {
       kimi: 'kimi-k3', glm: 'glm-5', qwen: 'qwen-plus', gemini: 'gemini-3-flash',
       claude: 'claude-opus-5-5', openai: 'gpt-5', custom: 'custom-test', hunyuan: 'hy4-flash',
       grok: 'grok-4.7', 'custom-anthropic': 'claude-opus-5-5',
@@ -200,6 +202,8 @@ try {
       [provider]: {
         apiKey: 'mock-key', models: [model],
         ...(testCase.startsWith('custom-') ? { reasoning: { showSummary: true, effort: 'high' } } : {}),
+        ...(testCase === 'openai-hidden' ? { reasoning: { showSummary: false, effort: 'low' } } : {}),
+        ...(testCase === 'openai-reject' ? { reasoning: { showSummary: true, effort: 'medium' } } : {}),
         ...(['custom', 'custom-anthropic'].includes(provider) ? { base: 'https://example.test/v1' } : {}),
       },
     }))
@@ -231,6 +235,23 @@ try {
       }
       window.rawBodies.push(options.body)
       window.mockBodies.push({ url, ...body })
+      if (testCase === 'openai-reject' && body.reasoning?.summary) {
+        return Response.json({error:{message:"Unsupported parameter: 'reasoning.summary'"}},{status:400})
+      }
+      if (testCase === 'openai-summary' && window.mockBodies.length === 1) {
+        const item = {type:'reasoning',id:'rs_1',encrypted_content:'opaque-data',
+          summary:[{type:'summary_text',text:'首轮摘要'}]}
+        const frames = [
+          {type:'response.reasoning_summary_text.delta',output_index:0,summary_index:0,delta:'首轮'},
+          {type:'response.reasoning_summary_text.done',output_index:0,summary_index:0,text:'首轮摘要'},
+          {type:'response.output_item.done',output_index:0,item},
+          {type:'response.completed',response:{output:[item,
+            {type:'function_call',name:'chat_files_list',arguments:'{}',call_id:'call_1'}]}},
+        ]
+        return new Response(frames.map(frame=>'data: '+JSON.stringify(frame)+'\n\n').join(''),{
+          headers:{'content-type':'text/event-stream'},
+        })
+      }
       if (testCase === 'claude-relay-diary' && window.mockBodies.length === 1) {
         return Response.json({ error: { message: 'Service temporarily unavailable' } }, { status: 503 })
       }
@@ -300,14 +321,29 @@ try {
       } : { ...request, prompt_tokens_details: { cached_tokens: 350 } }
       const frames = provider === 'claude' || provider === 'custom-anthropic' ? [
         { type: 'message_start', message: { usage: { input_tokens: 450, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 200, output_tokens: 1 } } },
-        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: answer } },
-        { type: 'content_block_stop', index: 0 },
+        ...(body.thinking ? [
+          { type:'content_block_start',index:0,content_block:{type:'thinking',thinking:'',signature:''} },
+          { type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:'Claude 思考摘要'} },
+          { type:'content_block_delta',index:0,delta:{type:'signature_delta',signature:'mock-signature'} },
+          { type:'content_block_stop',index:0 },
+        ] : []),
+        { type: 'content_block_start', index: body.thinking ? 1 : 0, content_block: { type: 'text', text: answer } },
+        { type: 'content_block_stop', index: body.thinking ? 1 : 0 },
         { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 30 } },
         { type: 'message_stop' },
       ] : provider === 'openai' || provider === 'grok' ? [
+        ...(provider === 'grok' ? [{type:'response.reasoning_text.delta',delta:'Grok 摘要'}] : []),
         { type: 'response.output_text.delta', delta: answer },
-        { type: 'response.completed', response: { usage: { input_tokens: 1000, output_tokens: 30, input_tokens_details: { cached_tokens: 350 } } } },
+        { type: 'response.completed', response: {
+          ...(['openai-summary','openai-hidden'].includes(testCase) ? {output:[
+            {type:'reasoning',encrypted_content:'opaque-data',summary:[{type:'summary_text',text:'末帧摘要'}]},
+            {type:'message',role:'assistant',content:[{type:'output_text',text:answer}]},
+          ]} : {}),
+          usage: { input_tokens: 1000, output_tokens: 30, input_tokens_details: { cached_tokens: 350 } } } },
       ] : [
+        ...(['kimi','glm','qwen','gemini','hunyuan'].includes(provider) ? [
+          { choices: [{delta:{[provider === 'gemini' ? 'reasoning' : 'reasoning_content']:provider+' 流式摘要'}}] },
+        ] : []),
         { choices: [{ delta: { content: answer }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: 'stop' }] },
         ...(testCase === 'custom-legacy' ? [] : [{ choices: [], usage }]),
@@ -321,6 +357,37 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${installProviderFixture.toString()})()` })
   await send('Page.navigate', { url: origin })
   try {
+    await waitForButton('从相册选图')
+    const pickers = await evaluate(`(() => {
+      const inputs = []
+      const intercept = event => {
+        if (event.target.matches('input[type=file]')) {
+          event.preventDefault()
+          inputs.push(event.target)
+        }
+      }
+      document.addEventListener('click', intercept, true)
+      for (const label of ['从相册选图', '上传文件']) {
+        document.querySelector('button[aria-label="' + label + '"]').click()
+      }
+      document.removeEventListener('click', intercept, true)
+      const [photos, files] = inputs
+      const transfer = new DataTransfer()
+      const bytes = atob(document.createElement('canvas').toDataURL().split(',')[1])
+      const png = Uint8Array.from(bytes, c => c.charCodeAt(0))
+      for (const name of ['album-a.png', 'album-b.png']) {
+        transfer.items.add(new File([png], name, { type: 'image/png' }))
+      }
+      photos.files = transfer.files
+      photos.dispatchEvent(new Event('change', { bubbles: true }))
+      photos.dispatchEvent(new Event('cancel', { bubbles: true }))
+      return [photos.accept, photos.multiple, photos.files.length, files.accept.includes('.pdf'), files.multiple]
+    })()`)
+    assert.deepEqual(pickers, ['image/*', true, 0, true, true])
+    await waitFor(() => evaluate(`['album-a.png','album-b.png'].every(name =>
+      document.querySelector('img[alt="' + name + '"]')?.naturalWidth > 0)`))
+    assert.equal(await evaluate('window.mockBodies.length'), 0)
+    console.log('PASS separate album and document pickers, image multi-select, reset and cancel')
 
     for (const provider of ['kimi', 'glm', 'qwen', 'gemini', 'claude', 'custom-anthropic', 'openai', 'custom', 'hunyuan', 'grok']) {
       await evaluate('localStorage.setItem("test-provider",' + JSON.stringify(provider) + ')')
@@ -334,6 +401,15 @@ try {
       const [body] = await evaluate('window.mockBodies')
       assert.equal(body.include_reasoning, undefined, provider)
       assert.equal(body.reasoning_effort, undefined, provider)
+      if (provider === 'openai') {
+        assert.deepEqual(body.reasoning,{summary:'auto'})
+        assert.equal(body.url,'https://api.openai.com/v1/responses')
+      }
+      if (provider === 'gemini') {
+        assert.deepEqual(body.extra_body,{google:{thinking_config:{include_thoughts:true}}})
+      }
+      if (['kimi','glm','qwen','gemini','hunyuan'].includes(provider)) await hasText(provider+' 流式摘要')
+      if (provider === 'grok') await hasText('Grok 摘要')
       if (['kimi', 'glm', 'qwen', 'gemini', 'hunyuan', 'custom'].includes(provider)) {
         assert.equal(body.stream_options.include_usage, true, provider)
       } else {
@@ -408,6 +484,8 @@ try {
       console.log('PASS ' + provider)
     }
 
+    const { testReasoning } = await import('./provider-reasoning.mjs')
+    await testReasoning({ evaluate, send, type, click, hasText, pageText, waitForButton })
     await evaluate('localStorage.setItem("test-provider", "custom-legacy")')
     await send('Page.reload')
     await type('确认旧中转兼容')
@@ -604,6 +682,11 @@ try {
     assert.equal(diaries[0].day, '2026-11-18')
     assert.equal(diaries[0].text, '用量测试 claude-relay-diary')
     console.log('PASS nightly diary retries once after a temporary provider failure and saves one copy')
+    await evaluate("localStorage.setItem('test-provider', 'custom')")
+    await send('Page.reload')
+    await waitFor(() => evaluate('!!window.mockBodies && !window.diaryResults && !!document.querySelector("textarea")'))
+    const { testReplyStreams } = await import('./reply-streams.mjs')
+    await testReplyStreams({ evaluate, click, type, hasText, waitForButton })
   } catch (error) {
     console.error(await pageText(), JSON.stringify(diagnostics).slice(0, 1600))
     throw error

@@ -1,3 +1,4 @@
+import { monitorProxy } from './network.js';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -101,6 +102,7 @@ export async function startLocalGateway({ config, identity } = {}) {
     if (error.code !== 'EADDRINUSE' || !await localGatewayOnline(resolved)) { throw error; }
     console.log('Singula Gateway 已在运行，保留当前连接。');
   }
+  if (service) service.server.once('close', monitorProxy(service.gateway));
   await ensureCLIProxy();
   return service;
 }

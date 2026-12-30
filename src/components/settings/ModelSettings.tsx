@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
+import { IconPhotoOutline16, IconSettingsOutline16, IconThinkOutline16 } from '../base/icons.js'
+import { SettingsList, SettingsRow } from './SettingsList.js'
 import {
   imageProviders, isGatewayImage, isPinnedImage, qwenImageModels, validImageModel, validQwenWorkspaceId,
   type ImageProvider, type QwenImageRegion,
@@ -26,17 +28,43 @@ import {
   setSelectedModel,
   useSettings,
 } from '../../services/settings.js'
-import { useChatStore } from '../../services/chat/store.js'
 import { Button } from '../base/Button.js'
 import styles from './ModelSettings.module.css'
 
-export const ModelSettings = () => {
+export type ModelPage = 'chat' | 'sampling' | 'image'
+
+export const ModelSettings = ({ page, open }: {
+  page?: ModelPage
+  open: (page: ModelPage, title: TranslationKey) => void
+}) => {
   const t = useTranslate()
-  const current = useSettings((state) => state.selectedModel)
-  const folderId = useChatStore((state) => state.activeFolderId)
+  const current = useSettings(state => state.selectedModel)
+  const image = useSettings(state => state.imageGeneration)
+  const configured = useSettings(state => !!getProviderKey(state, current.provider))
+  if (!page) {
+    return (
+      <SettingsList>
+        <SettingsRow icon={<IconThinkOutline16 />} title={t('settingsChatModel')}
+          subtitle={configured ? current.model : t('settingsKeyHint')}
+          onClick={() => open('chat', 'settingsChatModel')} />
+        <SettingsRow icon={<IconSettingsOutline16 />} title={t('modelSamplingTitle')}
+          subtitle={t('settingsSamplingHint')} onClick={() => open('sampling', 'modelSamplingTitle')} />
+        <SettingsRow icon={<IconPhotoOutline16 />} title={t('settingsImageModel')}
+          subtitle={image?.model || t('memoryStatusOff')} onClick={() => open('image', 'settingsImageModel')} />
+      </SettingsList>
+    )
+  }
+  return <div className={styles.form}>
+    {page === 'chat' ? <ChatModelSettings /> : page === 'sampling' ? <SamplingSettingsSection /> : <ImageModelSettings />}
+  </div>
+}
+
+const ChatModelSettings = () => {
+  const t = useTranslate()
+  const current = useSettings(state => state.selectedModel)
   const [provider, selectProvider] = useState(current.provider)
   return (
-    <div className={styles.form}>
+    <>
       <label>
         {t('modelProvider')}
         <select
@@ -50,14 +78,11 @@ export const ModelSettings = () => {
           ))}
         </select>
       </label>
-      <ProviderSettings key={`${folderId}:${provider}`} provider={provider} />
+      <ProviderSettings key={provider} provider={provider} />
       <p>{t('modelSharingNotice')}</p>
-      <SamplingSettingsSection key={`sampling:${folderId}`} />
-      <ImageModelSettings key={folderId} />
-    </div>
+    </>
   )
 }
-
 const SamplingSettingsSection = () => {
   const t = useTranslate()
   const sampling = useSettings((state) => state.sampling)
@@ -620,7 +645,7 @@ const ProviderSettings = ({ provider }: { provider: ProviderId }) => {
               models,
               model: model.trim(),
               ...(provider === 'custom-anthropic' ? { anthropicAuth } : {}),
-              ...(provider === 'custom' && profile?.base === validBase && profile?.reasoning
+              ...((profile?.base ?? providers[provider].base) === validBase && profile?.reasoning
                 ? { reasoning: profile.reasoning } : {}),
             })
             setSelectedModel({ provider, model: model.trim() })
