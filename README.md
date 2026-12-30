@@ -21,9 +21,11 @@
 
 | Component | What It Does | Form / Path |
 | :--- | :--- | :--- |
-| **Singula Code** `v0.1.8` | Mobile coding workbench that controls all 5 local CLI coding harnesses on your PC | Standalone Android App (`local.singula.code`) · [`singula-code/`](singula-code/) |
-| **Singula Chat** `v0.2.5` | Native AI companion: 11 cloud providers + PC subscription tunnel + multimodal RAG + Orb / OCR / Camera / Diary | Standalone Android App (`local.deepseek.chat`) · [`src/`](src/) |
+| **Singula Code** `v0.1.11` | Mobile coding workbench that controls all 5 local CLI coding harnesses on your PC | Standalone Android App (`local.singula.code`) · [`singula-code/`](singula-code/) |
+| **Singula Chat** `v0.2.6` | Native AI companion: 11 cloud providers + PC subscription tunnel + multimodal RAG + Orb / OCR / Camera / Diary | Standalone Android App (`local.deepseek.chat`) · [`src/`](src/) |
 | **Singula Gateway** | Zero-config E2EE PC daemon that powers both Singula Code and Singula Chat over one pairing | Local Node.js 24+ daemon · [`gateway/`](gateway/) |
+
+**Upgrading Singula Chat** · Back up important conversations outside the app, then install the signed APK over your existing copy. Leave the app open during the first migration. Uninstalling or clearing app data also removes local snapshots. [Upgrade and recovery guide (Chinese)](docs/local-history-recovery.md)
 
 > **Coexistence**: Singula Code and Singula Chat ship with distinct application IDs and launcher icons, so both install side-by-side on the same phone and share one Singula Gateway.
 

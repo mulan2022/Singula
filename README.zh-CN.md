@@ -21,9 +21,11 @@
 
 | 组件 | 定位 | 形态 / 路径 |
 | :--- | :--- | :--- |
-| **Singula Code** `v0.1.8` | 手机端统一编程工作台，随时接管电脑上的 5 大 AI Coding Harness | 独立 Android App（`local.singula.code`）· [`singula-code/`](singula-code/) |
-| **Singula Chat** `v0.2.5` | 原生 AI 伴侣：多厂商 API + 电脑订阅额度直连 + 图文 RAG + 悬浮球 / OCR / 相机 / 日记 | 独立 Android App（`local.deepseek.chat`）· [`src/`](src/) |
+| **Singula Code** `v0.1.11` | 手机端统一编程工作台，随时接管电脑上的 5 大 AI Coding Harness | 独立 Android App（`local.singula.code`）· [`singula-code/`](singula-code/) |
+| **Singula Chat** `v0.2.6` | 原生 AI 伴侣：多厂商 API + 电脑订阅额度直连 + 图文 RAG + 悬浮球 / OCR / 相机 / 日记 | 独立 Android App（`local.deepseek.chat`）· [`src/`](src/) |
 | **Singula Gateway** | 电脑端端到端加密中枢，无需公网 IP，一套配对同时驱动 Code 与 Chat | 本机 Node.js 24+ 服务 · [`gateway/`](gateway/) |
+
+**已有 Singula Chat 的用户**请先把重要对话另存到应用外，再直接覆盖安装。首次迁移时保持应用打开。卸载或清除数据也会删除本机快照。[升级与恢复说明](docs/local-history-recovery.md)
 
 > **双开共存**：Singula Code 与 Singula Chat 使用不同包名与独立桌面图标，可同时装在同一部手机上，共用同一台电脑的 Singula Gateway。
 
