@@ -25,6 +25,8 @@ try {
     Invoke-CodeTool .\aapt2.exe @('link','-I','android.jar','--manifest','AndroidManifest.xml','--java','generated','-o','unsigned.apk','resources.zip')
     $sources = @(Get-ChildItem "$PSScriptRoot\android",'.\generated' -Filter '*.java' -File -Recurse | ForEach-Object FullName)
     $sources += "$shared\android\src\local\deepseek\chat\CodeSecrets.java"
+    $sources += "$shared\android\src\local\deepseek\chat\GatewayLanBridge.java"
+    $sources += "$shared\android\src\local\deepseek\chat\LanTransport.java"
     Invoke-CodeTool "$jdk\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-classpath','android.jar','-d','classes') + $sources)
     $classes = @(Get-ChildItem '.\classes' -Filter '*.class' -Recurse -File | ForEach-Object FullName)
     Invoke-CodeTool "$jdk\bin\java.exe" (@('-cp',"$tools\lib\d8.jar",'com.android.tools.r8.D8','--min-api','26','--lib','android.jar','--output','dex') + $classes)

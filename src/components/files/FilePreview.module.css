@@ -1,0 +1,75 @@
+.reader.reader {
+  width: min(980px, 98vw);
+  height: 94dvh;
+  max-width: calc(100vw - 12px);
+  padding: 16px 14px;
+  background: var(--dsw-alias-bg-base, #f7f8fa);
+}
+[data-ds-dark-theme] .reader.reader { background: #202127; }
+.name {
+  max-width: min(830px, calc(100vw - 90px));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.name small, .main small, .scrub {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.main {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 10px;
+  color: var(--dsw-alias-label-primary);
+  background: rgb(128 128 128 / 8%);
+  user-select: text;
+}
+.pane iframe { display: block; border: none; width: 100%; height: 100%; background: white; }
+.pane pre, .pane > p { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; margin: 0; }
+.page { display: block; max-width: none; height: auto; }
+.markdown, .paper { padding: clamp(16px, 4vw, 48px); overflow-wrap: anywhere; }
+.paper {
+  background: white;
+  color: #202127;
+  white-space: pre-wrap;
+  font: 16px/1.65 system-ui, sans-serif;
+  min-height: 100%;
+}
+.paper h1 { font-size: 1.6em; line-height: 1.3; }
+.paper h2 { font-size: 1.24em; }
+.paper p { margin: 0.5em 0; min-height: 1em; }
+.paper table { border-collapse: collapse; width: 100%; }
+.paper td { padding: 4px 8px; border: 1px solid #ccd1d8; }
+.paper img, .scrub input { max-width: 100%; width: 100%; }
+.toolbar {
+  width: 100%;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.toolbar button { min-width: 30px; padding-inline: 10px; }
+.toolbar button:last-child { margin-left: auto; }
+.toolbar input {
+  width: 4ch;
+  text-align: center;
+  padding: 5px;
+  border: none;
+  background: rgb(128 128 128 / 12%);
+  border-radius: 6px;
+  color: inherit;
+}
+.toolbar input::-webkit-inner-spin-button { appearance: none; }

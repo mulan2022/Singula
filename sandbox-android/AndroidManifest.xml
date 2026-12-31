@@ -1,0 +1,31 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.deepseek.sandbox" android:versionCode="4" android:versionName="0.1.3">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
+    <permission android:name="local.deepseek.sandbox.RUN" android:protectionLevel="signature" />
+    <queries><package android:name="local.deepseek.chat" /></queries>
+    <application android:label="Singula 手机沙箱"
+        android:allowBackup="false" android:fullBackupContent="false"
+        android:extractNativeLibs="true" android:usesCleartextTraffic="false"
+        android:debuggable="false" android:hasCode="true">
+        <service android:name=".WorkspaceService" android:exported="true"
+            android:permission="local.deepseek.sandbox.RUN" />
+        <provider android:name=".SelfTestStatus" android:exported="true"
+            android:authorities="local.deepseek.sandbox.status" android:grantUriPermissions="false"
+            android:permission="android.permission.DUMP" />
+        <activity android:name=".WakeActivity" android:exported="true"
+            android:permission="local.deepseek.sandbox.RUN" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".SelfTestActivity" android:exported="true"
+            android:excludeFromRecents="true" android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".WorkspaceHome" android:exported="true" android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

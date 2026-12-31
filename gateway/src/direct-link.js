@@ -27,7 +27,16 @@ export class DirectLink {
   }
 
   control(id, kind, value) {
+    if (this.detached) return;
     this.relay(JSON.stringify({ type: 'direct/v1', id, kind, value }));
+  }
+
+  // Both switch markers must have passed before we can outlive signaling.
+  // A new relay would be a different authenticated session. Never replay there.
+  detach(onLost) {
+    if (this.closed || this.attempt?.phase !== 'active') return false;
+    this.detached ??= onLost;
+    return true;
   }
 
   begin(id, wan) {
@@ -104,7 +113,7 @@ export class DirectLink {
   // Called only for fully reassembled messages from the protected Relay.
   receive(data) {
     if (typeof data !== 'string' || !data.startsWith(PREFIX)) return false;
-    if (this.closed) return true;
+    if (this.closed || this.detached) return true;
     let message;
     try { message = JSON.parse(data); } catch { return true; }
     const { id, kind, value } = message;
@@ -167,6 +176,12 @@ export class DirectLink {
     const a = this.attempt;
     if (!a) return;
     this.disposeAttempt();
+    if (this.detached) {
+      const lost = this.detached;
+      this.close();
+      lost();
+      return;
+    }
     // Only retransmit on this same authenticated connection, keeping the
     // original sequence. An ACK lost after execution must never repeat it.
     if (this.mode !== 'fixed') {
@@ -193,6 +208,7 @@ export class DirectLink {
 
   close() {
     this.closed = true;
+    this.detached = undefined;
     clearTimeout(this.retry);
     this.disposeAttempt();
     this.received.clear();

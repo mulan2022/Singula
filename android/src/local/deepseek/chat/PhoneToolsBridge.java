@@ -204,7 +204,9 @@ public final class PhoneToolsBridge {
         SharedPreferences targetSettings = prefs(context, to);
         SharedPreferences.Editor copy = targetSettings.edit().clear();
         for (Map.Entry<String, ?> entry : sourceSettings.getAll().entrySet()) {
-            if (!"camera".equals(entry.getKey())) put(copy, entry.getKey(), entry.getValue());
+            if (!"camera".equals(entry.getKey()) && !"sandbox".equals(entry.getKey())) {
+                put(copy, entry.getKey(), entry.getValue());
+            }
         }
         copy.apply();
         if (targetSettings.getBoolean("heartbeat", false)) HeartbeatJob.enqueue(context, to);

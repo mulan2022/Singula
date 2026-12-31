@@ -34,8 +34,10 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
   return crc >>> 0
 })
 
-const readFileSlice = async (file: Blob, start: number, end: number) => {
+export type ArchiveSource = Blob | { size: number; read: (start: number, end: number) => Promise<Uint8Array> }
+const readFileSlice = async (file: ArchiveSource, start: number, end: number) => {
   try {
+    if (!(file instanceof Blob)) { return await file.read(start, end) }
     return new Uint8Array(await file.slice(start, end).arrayBuffer())
   } catch {
     throw new BackupError('backupFileUnreadable')
@@ -43,7 +45,7 @@ const readFileSlice = async (file: Blob, start: number, end: number) => {
 }
 
 // 连续的 ZIP 元数据和压缩数据共享同一小块缓冲，减少 WebView 对文件提供方的读取。
-const createReader = (file: Blob) => {
+const createReader = (file: ArchiveSource) => {
   let windowStart = 0
   let bytes: Uint8Array = new Uint8Array()
   return async (start: number, length: number) => {
@@ -328,7 +330,7 @@ async function* readArchiveEntries(
 }
 
 /** Parse the ZIP directory once for callers that read several independent sets of entries. */
-export const openArchive = async (file: Blob) => {
+export const openArchive = async (file: ArchiveSource) => {
   const readBytes = createReader(file)
   const directory = await readDirectory(file.size, readBytes)
   return (include?: (path: string) => boolean) => readArchiveEntries(readBytes, directory, include)
@@ -339,7 +341,7 @@ export const openArchive = async (file: Blob) => {
  * 指定 include 时，只读取符合条件的条目内容。
  * 调用方必须消费完当前条目的数据，再请求下一个条目。
  */
-export async function* readArchive(file: Blob, include?: (path: string) => boolean): AsyncGenerator<ArchiveEntry> {
+export async function* readArchive(file: ArchiveSource, include?: (path: string) => boolean): AsyncGenerator<ArchiveEntry> {
   const entries = await openArchive(file)
   yield* entries(include)
 }

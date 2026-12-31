@@ -40,7 +40,7 @@ const SlowReply = ({ message }: { message: AssistantMessageType }) => {
     const timer = window.setTimeout(() => setDelayed(message), message.blocks.length ? 15_000 : 3_000)
     return () => window.clearTimeout(timer)
   }, [message])
-  if (delayed !== message || message.toolActivities?.some(tool => tool.status === 'running')) {
+  if (stage !== 'replyReconnecting' && (delayed !== message || message.toolActivities?.some(tool => tool.status === 'running'))) {
     return null
   }
   return <div className={styles.slowReply} role="status">
@@ -81,6 +81,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const refused = message.stopReason === 'refusal'
   // 即使上游中途截断（refusal），也始终保留并展示已下发的思考、工具调用、正文和附件。
   const answer = view.answer
+  const documents = message.files?.filter(file => !file.isImage)
   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
@@ -105,19 +106,24 @@ export const AssistantMessage = memo(function AssistantMessage({
       {!compact && message.toolActivities?.length ? (
         <ToolActivityTray items={message.toolActivities} streaming={streaming} />
       ) : null}
-      {answer ? (
+      {view.parts.map((part, index) => 'file' in part ? (
+        <div key={part.key} className={styles.artifacts}>
+          <MessageFile file={part.file} folderId={folderId} onRetry={null} generated />
+        </div>
+      ) : (
         <Markdown
+          key={part.key}
           className="ds-assistant-message-main-content"
-          content={answer.markdown}
-          loading={streaming}
-          cacheKey={message.id}
+          content={part.markdown}
+          loading={streaming && index === view.parts.length - 1}
+          cacheKey={message.id + '-' + part.key}
           disableLink={false}
           sources={view.sources}
         />
-      ) : null}
-      {message.files?.length ? (
+      ))}
+      {documents?.length ? (
         <div className={styles.artifacts}>
-          {message.files.map((file) => (
+          {documents.map((file) => (
             <MessageFile key={file.id} file={file} folderId={folderId} onRetry={null} generated />
           ))}
         </div>

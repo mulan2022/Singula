@@ -28,26 +28,35 @@ export class ModelApi {
   #dispatched = new Set();
   #closed = false;
 
-  constructor(send, request = fetch) {
+  constructor(send, request = fetch, streams) {
     this.send = send;
     this.request = request;
+    this.streams = streams;
   }
 
   close() {
     this.#closed = true;
-    for (const controller of this.#pending.values()) controller.abort();
+    this.streams?.detach(this.send);
+    for (const { controller, retained } of this.#pending.values()) {
+      if (!retained) controller.abort();
+    }
     this.#pending.clear();
     this.#blocks.clear();
     this.#dispatched.clear();
   }
 
-  async handle({ type, requestId, operation, key, body, delta }) {
+  async handle({ type, requestId, operation, key, body, delta, resumeToken, after }) {
     if (this.#closed) return;
-    if (type === 'model/cancel') {
-      this.#pending.get(requestId)?.abort();
+    if (type === 'model/resume' || type === 'model/ack' || (type === 'model/cancel' && resumeToken)) {
+      this.streams?.control({ type, requestId, resumeToken, after }, this.send);
       return;
     }
-    const send = (fields) => {
+    if (type === 'model/cancel') {
+      const active = this.#pending.get(requestId);
+      if (active && !active.retained) active.controller.abort();
+      return;
+    }
+    let send = (fields) => {
       if (!this.#closed) this.send({ type: 'model/reply', requestId, ...fields });
     };
     if (this.#pending.has(requestId) || this.#dispatched.has(requestId)) return;
@@ -82,7 +91,12 @@ export class ModelApi {
     this.#dispatched.add(requestId);
     if (this.#dispatched.size > 2048) this.#dispatched.delete(this.#dispatched.values().next().value);
     const controller = new AbortController();
-    this.#pending.set(requestId, controller);
+    const retained = !!this.streams && operation !== 'models' && resumeToken !== undefined;
+    if (retained) {
+      send = this.streams.open(requestId, resumeToken, controller, this.send);
+      if (!send) return;
+    }
+    this.#pending.set(requestId, { controller, retained });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(operation === 'models' ? 15_000 : 600_000)]);
     try {
       const response = await this.request(base + routes.get(route), {

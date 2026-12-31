@@ -41,6 +41,8 @@ type Settings = {
   ttsVoice: TtsVoice
   thinking: boolean
   search: boolean
+  toolSearch: boolean
+  codeMode: boolean
   siderCollapsed: boolean
   compact: CompactSettings
 }
@@ -58,6 +60,8 @@ const KEYS = {
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
+  toolSearch: 'chat-demo:tool-search',
+  codeMode: 'chat-demo:code-mode',
   siderCollapsed: 'chat-demo:sider-collapsed',
   compact: 'chat-demo:compact',
 } as const
@@ -276,7 +280,7 @@ export const setImageGeneration = (settings: ImageGenerationSettings | null, ent
 }
 
 type FolderSettings = Pick<Settings,
-  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'dreamModel' | 'providerProfiles' | 'sampling' | 'thinking' | 'search' | 'compact'>
+  'apiKey' | 'imageGeneration' | 'imageProfiles' | 'selectedModel' | 'dreamModel' | 'providerProfiles' | 'sampling' | 'thinking' | 'search' | 'toolSearch' | 'codeMode' | 'compact'>
 
 export const readFolderSettings = (folderId: string): FolderSettings => {
   const selectedModel = readModel(folderId)
@@ -294,6 +298,8 @@ export const readFolderSettings = (folderId: string): FolderSettings => {
     sampling: readSampling(folderId),
     thinking: readFolderValue(folderId, KEYS.thinking) === 'true',
     search: readFolderValue(folderId, KEYS.search) === 'true',
+    toolSearch: readFolderValue(folderId, KEYS.toolSearch) !== 'false',
+    codeMode: readFolderValue(folderId, KEYS.codeMode) !== 'false',
     compact: readCompact(folderId),
   }
 }
@@ -382,6 +388,16 @@ export const setThinking = (thinking: boolean) => {
 export const setSearch = (search: boolean) => {
   writeFolderValue(getActiveFolderId(), KEYS.search, String(search))
   useSettings.setState({ search })
+}
+
+export const setToolSearch = (toolSearch: boolean) => {
+  writeFolderValue(getActiveFolderId(), KEYS.toolSearch, String(toolSearch))
+  useSettings.setState({ toolSearch })
+}
+
+export const setCodeMode = (codeMode: boolean) => {
+  writeFolderValue(getActiveFolderId(), KEYS.codeMode, String(codeMode))
+  useSettings.setState({ codeMode })
 }
 
 export const setCompactSettings = (update: Partial<CompactSettings>) => {

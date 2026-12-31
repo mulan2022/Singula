@@ -101,7 +101,7 @@ try {
             Copy-Item -LiteralPath (Join-Path $recoveryRoot "res/$locale/recovery.xml") -Destination (Join-Path $staging "res/$locale")
         }
         $ns = 'http://schemas.android.com/apk/res/android'
-        $main = $application.activity
+        $main = $application.SelectSingleNode('activity[intent-filter]')
         $entry = $main.CloneNode($true)
         $entry.SetAttribute('name', $ns, '.RecoveryActivity') | Out-Null
         $main.SetAttribute('exported', $ns, 'false') | Out-Null

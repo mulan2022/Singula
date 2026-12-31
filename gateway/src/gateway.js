@@ -12,6 +12,7 @@ import { getGitDiff, getGitStatus } from './git.js';
 import { KimiHistory } from './kimi-history.js';
 import { listKimiModels } from './kimi-web.js';
 import { ModelApi } from './model-api.js';
+import { ModelStreams } from './model-streams.js';
 import { Embeddings } from './embedding.js';
 import { RecallLibrary } from './recall.js';
 import { toolActivities } from './tool-activity.js';
@@ -157,6 +158,7 @@ function sessionCreateError(error, agent) {
  * injected with scripted runtimes for tests; production uses defaultRuntimes.
  */
 export class Gateway {
+  #streams = new ModelStreams();
   #embeddings = new Embeddings();
   #recall;
   #clients = new Set();
@@ -241,7 +243,7 @@ export class Gateway {
     }
 
     const client = { socket, authenticated: false, queue: Promise.resolve() };
-    client.models = new ModelApi((reply) => this.#send(client, reply));
+    client.models = new ModelApi((reply) => this.#send(client, reply), fetch, this.#streams);
     this.#clients.add(client);
 
     socket.on('message', (data) => {
@@ -294,6 +296,7 @@ export class Gateway {
       this.#idleSweep = null;
     }
     for (const client of this.#clients) client.models.close();
+    this.#streams.close();
     this.#embeddings.close();
     this.#recall.close();
     this.#clients.clear();
@@ -356,6 +359,8 @@ export class Gateway {
         else this.#embeddings.request(client, message, reply => this.#send(client, reply));
         break;
       case 'model/request':
+      case 'model/resume':
+      case 'model/ack':
       case 'model/cancel':
         if (!scope.requestId) fail('invalid_request', 'Missing model request id.');
         // Keep the socket queue available for cancellation and Code operations.
@@ -660,7 +665,7 @@ export class Gateway {
     this.#send(client, {
       type: 'gateway/config/result', sessionIdleMs: this.#sessionIdleMs,
       ...(client.lazyImages ? { lazyImages: 1 } : {}),
-      ...(message.protocol === 2 ? { modelDelta: 1, continuity: 1, projectRecall: 1, memoryTools: 1, toolActivity: 1, externalSessions: 1 } : {}),
+      ...(message.protocol === 2 ? { modelDelta: 1, modelResume: 1, continuity: 1, projectRecall: 1, memoryTools: 1, toolActivity: 1, externalSessions: 1 } : {}),
       ...(direct ? { direct } : {}),
       ...(message.protocol === 2 ? { protocol: 2 } : {}),
       subscriptionQuotas: true, subscriptionQuotaAgents: SUBSCRIPTION_AGENTS,

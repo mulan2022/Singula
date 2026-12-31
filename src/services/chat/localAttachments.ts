@@ -118,6 +118,7 @@ export const prepareLocalAttachments = async (
   let remaining = PDF_PREVIEW_CHARACTERS
   let imageBytes = 0
   for (const file of current.files) {
+    if (file.workspace) { continue }
     const mime = localAttachmentType(selection, file.name)
     if (!mime) {
       throw new ApiError('protocol', { key: 'localAttachmentUnsupported' })
@@ -167,6 +168,7 @@ export const prepareLocalAttachments = async (
   for (const message of [...previous].reverse()) {
     const references: LocalAttachmentBlock[] = []
     for (const file of message.files) {
+      if (file.workspace) { continue }
       const mime = localAttachmentType(selection, file.name)
       if (mime === 'application/pdf') {
         pdfs.set(file.id, file)

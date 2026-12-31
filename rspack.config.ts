@@ -115,6 +115,8 @@ export const createConfig = ({
     new rspack.CopyRspackPlugin({
       patterns: [
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
+        ...(codeRoot ? [] : [{ from: path.resolve(root, 'node_modules/@jitl/quickjs-singlefile-browser-release-sync/LICENSE'),
+          to: 'static/quickjs/LICENSE', toType: 'file' as const }]),
         // Android's local asset handler serves bundled dependencies under /static/.
         ...(codeRoot ? [] : [
           ['legacy/build/pdf.min.mjs', 'pdf.js'],

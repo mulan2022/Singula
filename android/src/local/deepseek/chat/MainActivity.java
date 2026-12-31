@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private static final int OVERLAY_PERMISSION = 4;
     private static final int FLOATING_MICROPHONE = 5;
     private static final int TRANSFER_CAMERA = 6;
+    static final int START_SANDBOX = 207;
     private PermissionRequest scanRequest;
 
     final LocalFiles localFiles = new LocalFiles();
@@ -418,6 +419,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == START_SANDBOX) {
+            if (result == RESULT_OK && data != null) chat.sandboxStarted(data.getStringExtra("job"));
+            return;
+        }
         chat.phoneTools.onActivityResult(code, result, data);
         if (code == OVERLAY_PERMISSION) {
             if (Settings.canDrawOverlays(this)) openAfterPermission = true;

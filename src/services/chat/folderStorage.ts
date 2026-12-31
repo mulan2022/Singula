@@ -16,6 +16,8 @@ const FOLDER_SETTINGS_KEYS = [
   LEGACY_CREDENTIALS,
   'chat-demo:thinking',
   'chat-demo:search',
+  'chat-demo:tool-search',
+  'chat-demo:code-mode',
   'chat-demo:compact',
   'chat-demo:phone-tools',
 ] as const

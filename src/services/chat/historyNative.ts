@@ -2,6 +2,8 @@
 declare global {
   interface Window {
     AndroidHistory?: {
+      inspectVideo?(token: string, key: string, ms: number): string
+      videoResult?(token: string, id: string): string
       event?(token: string, stage: number, count: number, reason: number): void
       call(token: string, operation: string, table: string, key: string, argument: string, part: number): string
     }
@@ -117,6 +119,35 @@ export const base64 = (bytes: Uint8Array) => {
   return btoa(text)
 }
 
+const unbase64 = (data: string) => {
+  const text = atob(data)
+  const bytes = new Uint8Array(text.length)
+  for (let i = 0; i < bytes.length; i++) { bytes[i] = text.charCodeAt(i) }
+  return bytes
+}
+
+/** A files row has exactly one blob, preceded by the small JSON envelope in encode(). */
+export const readFileSlice = async (folderId: string, id: string, size: number, start: number, end: number) => {
+  const key = JSON.stringify([folderId, id])
+  const chunk = (part: number) => unbase64(nativeCall('read', 'files', key, '', part).slice(1))
+  const first = chunk(0)
+  const header = 4 + new DataView(first.buffer).getUint32(0)
+  const row = JSON.parse(new TextDecoder().decode(first.subarray(4, header)))
+  if (header > first.length || row.id !== id || row.folderId !== folderId ||
+      row.blob?.[marker]?.[0] !== 0 || row.blob[marker][1] !== size) { throw Error('Invalid attachment') }
+  const result = new Uint8Array(end - start)
+  for (let pos = start; pos < end;) {
+    const part = Math.floor((header + pos) / partSize)
+    const offset = (header + pos) % partSize
+    const data = (part ? chunk(part) : first).subarray(offset, offset + end - pos)
+    if (!data.length) { throw Error('Incomplete attachment') }
+    result.set(data, pos - start)
+    pos += data.length
+    if (part % 16 === 15) { await new Promise(resolve => setTimeout(resolve, 0)) }
+  }
+  return result
+}
+
 const readEncoded = async (table: string, key: string) => {
   const chunks: BlobPart[] = []
   for (let part = 0; ; part++) {
@@ -125,10 +156,8 @@ const readEncoded = async (table: string, key: string) => {
       if (part > 0) { throw new Error('Truncated history') }
       return undefined
     }
-    const text = atob(data.slice(1))
-    const bytes = new Uint8Array(text.length)
-    for (let i = 0; i < text.length; i++) { bytes[i] = text.charCodeAt(i) }
-    chunks.push(bytes)
+    chunks.push(unbase64(data.slice(1)))
+    if (chunks.length >= 64) { chunks.splice(0, chunks.length, new Blob(chunks)) }
     if (data[0] === '.') { return new Blob(chunks) }
     if (part % 16 === 15) { await new Promise(resolve => setTimeout(resolve, 0)) }
   }

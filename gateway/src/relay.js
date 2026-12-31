@@ -175,6 +175,9 @@ class RelayClientSocket {
 
   emit(event, ...args) {
     if (event === 'close' || event === 'error') {
+      if (this.ended) return;
+      this.ended = true;
+      this.readyState = 3;
       this.direct?.close();
       this.direct = undefined;
     }
@@ -192,26 +195,37 @@ class RelayClientSocket {
     return mode;
   }
 
+  transportLost() {
+    if (this.ended || this.detached) return;
+    this.reassembler.clear();
+    if (this.direct?.detach(() => this.emit('close'))) {
+      this.detached = true;
+      this.channel = null;
+      this.transport = null;
+      this.rawSocket = null;
+      return;
+    }
+    this.emit('close');
+  }
+
   events() {
     return {
-      onopen: () => { this.readyState = 1; },
+      onopen: () => { if (!this.ended) this.readyState = 1; },
       onmessage: (data) => {
+        if (this.detached || this.ended) return;
         const full = this.reassembler.push(data);
         if (full === null || this.direct?.receive(full)) return;
         if (this.fixed && !this.direct && !full.startsWith('{"type":"gateway/config",')) return;
         if (!this.fixed || !this.direct) this.emit('message', full);
       },
-      onclose: () => {
-        this.readyState = 3;
-        this.reassembler.clear();
-        this.emit('close');
-      },
-      onerror: (error) => this.emit('error', error),
+      onclose: () => this.transportLost(),
+      onerror: () => this.transportLost(),
     };
   }
 
   send(data) {
     if (this.direct?.send(data)) return;
+    if (this.ended || this.detached) return;
     if (!this.fixed || data.startsWith('{"type":"gateway/config/result",') || data.startsWith('{"type":"welcome",')) {
       this.sendRelay(data);
     }
@@ -229,6 +243,7 @@ class RelayClientSocket {
       const frame = frames[idx];
       this.sendQueue = this.sendQueue
         .then(async () => {
+          if (this.ended || this.detached) return;
           if (frames.length > 1 && idx > 0 && this.rawSocket && this.rawSocket.bufferedAmount > 256 * 1024) {
             while (this.rawSocket.readyState === WebSocket.OPEN && this.rawSocket.bufferedAmount > 256 * 1024) {
               await new Promise((resolve) => setTimeout(resolve, 15));
@@ -236,11 +251,12 @@ class RelayClientSocket {
           }
           await channel.send(frame);
         })
-        .catch((error) => this.emit('error', error));
+        .catch(() => this.transportLost());
     }
   }
 
   attach(channel) {
+    if (this.ended) { channel.close(); return; }
     this.channel = channel;
     const pending = this.pending;
     this.pending = [];
@@ -248,11 +264,41 @@ class RelayClientSocket {
   }
 
   close(code = 1000, reason = '') {
-    this.direct?.close();
-    this.readyState = 3;
+    this.emit('close');
     if (this.channel) this.channel.close(code, reason);
     else this.transport?.close(code, reason);
   }
+}
+
+// Local and relayed transports use the same pinned host key and encrypted
+// handshake. The existing plaintext loopback endpoint is never exposed to LAN.
+export function acceptProtected(gateway, identity, transport, mode = 'off', socket) {
+  const client = new RelayClientSocket(mode);
+  client.transport = transport;
+  client.rawSocket = socket;
+  const channel = openDaemonSecureChannel(transport, {
+    daemonKeyPair: identity.keyPair, minimumMode: 'protected', events: client.events(),
+  });
+  gateway.handleConnection(client);
+  channel.then(opened => client.attach(opened)).catch(() => client.close(1011, 'Handshake failed'));
+  return client;
+}
+
+// A sleeping laptop can keep an ESTABLISHED socket long after its path died.
+export function watchRelay(socket, interval = 30_000) {
+  let missed = 0;
+  const tick = setInterval(() => {
+    if (missed >= 2) {
+      clearInterval(tick);
+      socket.terminate();
+    } else if (socket.readyState === WebSocket.OPEN) {
+      missed++;
+      socket.ping();
+    }
+  }, interval);
+  tick.unref?.();
+  socket.on('pong', () => { missed = 0; });
+  socket.once('close', () => clearInterval(tick));
 }
 
 /** Maintains an outbound host connection and one secure data channel per phone. */
@@ -271,7 +317,8 @@ export class RelayHost {
 
   start() {
     if (this.closed || this.control) return;
-    const control = new WebSocket(relayUrl(this.endpoint, this.identity, 'server'));
+    const control = new WebSocket(relayUrl(this.endpoint, this.identity, 'server'), { handshakeTimeout: 15_000 });
+    watchRelay(control);
     this.control = control;
     control.on('open', () => { this.attempt = 0; });
     control.on('message', (data) => {
@@ -289,7 +336,8 @@ export class RelayHost {
     control.on('close', () => {
       if (this.control !== control) return;
       this.control = null;
-      for (const record of this.records.values()) record.socket.close();
+      // Existing data sockets have their own keepalive. Losing the control
+      // socket only affects discovery of new connections.
       this.scheduleRetry();
     });
   }
@@ -307,27 +355,23 @@ export class RelayHost {
 
   openData(connectionId) {
     if (this.closed || this.records.has(connectionId)) return;
-    const socket = new WebSocket(relayUrl(this.endpoint, this.identity, 'server', connectionId));
+    const socket = new WebSocket(relayUrl(this.endpoint, this.identity, 'server', connectionId), { handshakeTimeout: 15_000 });
+    watchRelay(socket);
     const record = { socket, client: null };
     this.records.set(connectionId, record);
     socket.on('error', () => {});
     socket.on('close', () => {
-      record.client?.direct?.close();
-      if (this.records.get(connectionId) === record) this.records.delete(connectionId);
+      record.client?.transportLost();
+      if (!record.client && this.records.get(connectionId) === record) this.records.delete(connectionId);
     });
     socket.on('open', () => {
       const transport = transportFor(socket);
-      const client = new RelayClientSocket(this.directMode);
-      client.transport = transport;
-      client.rawSocket = socket;
+      const client = acceptProtected(this.gateway, this.identity, transport, this.directMode, socket);
       record.client = client;
-      const channel = openDaemonSecureChannel(transport, {
-        daemonKeyPair: this.identity.keyPair,
-        minimumMode: 'protected',
-        events: client.events(),
+      client.on('close', () => {
+        if (this.records.get(connectionId) === record) this.records.delete(connectionId);
+        if (socket.readyState === WebSocket.OPEN) socket.close();
       });
-      this.gateway.handleConnection(client);
-      channel.then((opened) => { client.attach(opened); }).catch(() => client.close(1011, 'Handshake failed'));
     });
   }
 

@@ -87,8 +87,24 @@ const { gateway } = await startTestGateway({ after: (callback) => cleanup.push(c
 const router = new WebSocketServer({ host: '127.0.0.1', port: 0 })
 await once(router, 'listening')
 const route = process.env.SINGULA_TEST_ROUTE || 'relay'
+if (process.env.SINGULA_TEST_RESUME && route === 'relay') {
+  // The fixture pipes data only. Simulate loss of both ends of the data
+  // socket, leaving the relay control connection available for reconnect.
+  const peers = new Map()
+  router.on('connection', (socket, req) => {
+    const id = new URL(req.url, 'ws://localhost').searchParams.get('connectionId')
+    if (!id) return
+    const other = peers.get(id)
+    if (!other) { peers.set(id, socket); return }
+    peers.delete(id)
+    socket.once('close', () => other.terminate())
+    other.once('close', () => socket.terminate())
+  })
+}
 const modelTest = process.env.SINGULA_TEST_MODELS === '1' ? await import('./model-api-browser.mjs') : null
-modelTest?.stubModelApi(gateway)
+modelTest?.stubModelApi(gateway, route === 'detach' ? () => {
+  for (const client of router.clients) client.terminate()
+} : undefined)
 const directRoute = actual => ['lan', 'ipv6', 'p2p', 'direct'].includes(actual)
 const expectDirect = ['lan', 'break', 'wan'].includes(route)
 let relayBytes = 0
@@ -97,7 +113,7 @@ routeTestRelay(router)
 const endpoint = `ws://127.0.0.1:${router.address().port}`
 const identity = await loadRelayIdentity({ cwd: fixture })
 const host = new RelayHost({ gateway, identity, endpoint, direct: route === 'relay' ? 'off' : 'auto' })
-host.start()
+if (route !== 'native') host.start()
 const offer = createPairingOffer({ token: TEST_TOKEN, identity })
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
@@ -123,7 +139,7 @@ const browser = spawn(process.env.BROWSER_BIN || 'C:/Program Files (x86)/Microso
 let socket
 
 async function waitFor(check, label) {
-  for (let attempt = 0; attempt < (modelTest ? 38 : Number(process.env.SINGULA_TEST_ATTEMPTS || 600)); attempt++) {
+  for (let attempt = 0; attempt < (modelTest ? 80 : Number(process.env.SINGULA_TEST_ATTEMPTS || 600)); attempt++) {
     const result = await check()
     if (result) return result
     await pause(150)
@@ -188,6 +204,7 @@ try {
     if (${process.env.SINGULA_TEST_COLD_LAN === '1'}) localStorage.setItem('singula.code.route-policy.v1', 'fixed')
     localStorage.setItem('chat-demo:folder:default:chat-demo:api-key', 'fixture-api-key')
     const BrowserWebSocket = window.WebSocket
+    window.relayAttempts = 0
     window.WebSocket = class extends BrowserWebSocket {
       send(data) {
         if (window.dropOutgoing) { window.droppedOutgoing++; return }
@@ -195,6 +212,7 @@ try {
       }
       constructor(url, protocols) {
         const target = new URL(url)
+        if (target.host === 'relay.paseo.sh') window.relayAttempts++
         super(target.host === 'relay.paseo.sh' ? ${JSON.stringify(endpoint)} + target.pathname + target.search : url, protocols)
       }
     }
@@ -205,6 +223,16 @@ try {
       window.AndroidCodeHost = { hide() {}, gatewayRelaySave() {} }
     }
     const route = ${JSON.stringify(route)}
+    if (route === 'fallback') {
+      window.lanAttempts = 0
+      window.AndroidGatewayLan = {
+        discover(id) {
+          window.lanAttempts++
+          setTimeout(() => window.dispatchEvent(new CustomEvent('singula-lan',{detail:[id,'close','']})),20)
+        },
+        close(){}, buffered(){return 0}, write(){throw Error('failed discovery cannot send')}
+      }
+    }
     if (route === 'unsupported') window.RTCPeerConnection = undefined
     else {
       const PC = window.RTCPeerConnection
@@ -321,6 +349,10 @@ try {
       cancel() { parts = [] },
     }
   ` })
+  if (route === 'native') {
+    const { installLan } = await import('./lan-browser.mjs')
+    await installLan({gateway,identity,token:TEST_TOKEN,fixture,send,socket,cleanup})
+  }
   await send('Page.navigate', { url: origin })
   try {
     await runGatewayChecks()
@@ -343,6 +375,17 @@ try {
     }
     await setValue('#code-relay-offer', offer)
     await clickText('连接')
+    if (route === 'native') {
+      await waitFor(() => evaluate('!!document.querySelector("#gateway-agent option[value=codex]")'), 'local agents')
+      await setValue('#gateway-agent', 'codex')
+      await setValue('#gateway-cwd', fixture)
+      await clickText('加载')
+      await clickSelector('#gateway-prompt')
+      await waitFor(() => evaluate('document.querySelector("[data-testid=gateway-route]")?.dataset.route === "lan"'), 'private LAN')
+      assert.equal(await evaluate('window.relayAttempts'), 0)
+      console.log('PASS Code discovers paired Gateway and starts a session on LAN without a public socket')
+      return
+    }
     await setValue('#gateway-agent', 'claude')
     await clickText('订阅额度')
     const quotaText = (agent, expected) => waitFor(async () => {

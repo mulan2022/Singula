@@ -20,6 +20,28 @@ final class HistoryBridge {
     private volatile boolean closed;
     private ScheduledFuture<?> scheduled;
     private long lastBackup;
+    private java.util.concurrent.Future<String> video;
+    private String videoId;
+
+    @JavascriptInterface public synchronized String inspectVideo(String capability, String key, double ms) {
+        if (!authorized(capability) || key == null || key.length() > 2048 ||
+                !Double.isFinite(ms) || ms < -1 || ms > Long.MAX_VALUE / 1000L ||
+                (video != null && !video.isDone())) return "";
+        videoId = UUID.randomUUID().toString();
+        video = worker.submit(() -> {
+            if (!authorized(capability) || vault.guarded()) return "";
+            return WorkspaceVideo.inspect(vault.files.active, key, (long)ms);
+        });
+        return videoId;
+    }
+
+    @JavascriptInterface public synchronized String videoResult(String capability, String id) {
+        if (!authorized(capability) || video == null || !videoId.equals(id)) return "";
+        if (!video.isDone()) return "pending";
+        try { return video.get(); }
+        catch (Exception failed) { return ""; }
+        finally { video = null; }
+    }
 
     HistoryBridge(Context context, WebView view) {
         this.view = view;

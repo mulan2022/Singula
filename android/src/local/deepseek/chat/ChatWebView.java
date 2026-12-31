@@ -37,6 +37,9 @@ public final class ChatWebView {
     private final MutableContextWrapper viewContext;
     private final ProviderApi providerApi = new ProviderApi();
     private final HistoryBridge history;
+    private final HtmlPlayerBridge htmlPlayer;
+    private final SandboxBridge sandbox;
+    private final GatewayLanBridge lan;
     final PhoneTransfer transfer;
     private final String cameraCapability = java.util.UUID.randomUUID().toString();
     private volatile MainActivity activity;
@@ -71,9 +74,13 @@ public final class ChatWebView {
         phoneTools = new PhoneToolsBridge(context, this::notifyIntentResult, this::notifyCameraResult, cameraCapability);
         view.setWebViewClient(new LocalContent());
         history = new HistoryBridge(context, view);
+        sandbox = new SandboxBridge(context, this);
+        view.addJavascriptInterface(sandbox, "AndroidSandbox");
         transfer = new PhoneTransfer(this, history);
         view.addJavascriptInterface(transfer, "AndroidChatTransfer");
         view.addJavascriptInterface(history, "AndroidHistory");
+        htmlPlayer = new HtmlPlayerBridge(this, history);
+        view.addJavascriptInterface(htmlPlayer, "AndroidHtmlPlayer");
         view.addJavascriptInterface(new ReplyTransfer(), "AndroidReplyTransfer");
         view.addJavascriptInterface(providerApi, "AndroidProviderApi");
         view.addJavascriptInterface(phoneTools, "AndroidPhoneTools");
@@ -82,6 +89,7 @@ public final class ChatWebView {
         view.addJavascriptInterface(new FloatingChat(), "AndroidFloatingChat");
         view.addJavascriptInterface(new ComposerVoice(), "AndroidVoiceRecording");
         view.addJavascriptInterface(new ModelGatewayPairing(context), "AndroidModelGateway");
+        lan = new GatewayLanBridge(view);
         view.loadUrl(ORIGIN + "/index.html");
     }
 
@@ -114,6 +122,8 @@ public final class ChatWebView {
     MainActivity activity() {
         return activity;
     }
+
+    void sandboxStarted(String id) { sandbox.onStarted(id); }
 
     void attach(MainActivity next) {
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
@@ -336,7 +346,10 @@ public final class ChatWebView {
         if (current != this || activity != null || runningHeartbeat || observing || !replies.isEmpty()) return;
         current = null;
         history.close();
+        htmlPlayer.reset();
+        sandbox.reset();
         providerApi.close();
+        lan.release();
         view.destroy();
     }
 
@@ -378,6 +391,8 @@ public final class ChatWebView {
             ReplyTransferService.finishIfIdle();
             transfer.stop();
             history.resetPage();
+            htmlPlayer.reset();
+            sandbox.reset();
         }
 
         @Override public void onPageFinished(WebView finishedView, String url) {
@@ -386,6 +401,7 @@ public final class ChatWebView {
                 // JavascriptInterface is visible to subframes. Only the trusted top page receives this capability.
                 finishedView.evaluateJavascript("window.__singulaCameraCapability=" + JSONObject.quote(cameraCapability), null);
                 finishedView.evaluateJavascript("window.__singulaHistory=" + JSONObject.quote(history.authorizeMainPage()), null);
+                finishedView.evaluateJavascript("window.__singulaSandbox=" + JSONObject.quote(sandbox.authorize()), null);
             }
         }
 

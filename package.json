@@ -1,6 +1,6 @@
 {
   "name": "singula",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Singula — Local-first all-in-one AI assistant for Android & Web with multi-model chat, cross-chat memory, native phone tools, and remote coding agents.",
   "license": "MIT",
   "private": true,
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@getpaseo/relay": "0.17.4",
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
     "@types/katex": "^0.16.5",
     "@types/mdast": "~4.0.3",
     "@types/prismjs": "^1.26.1",
@@ -36,6 +37,7 @@
     "micromark-extension-llm-math": "3.1.0",
     "pdfjs-dist": "6.5.438",
     "prismjs": "1.30.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "uqr": "0.1.2",

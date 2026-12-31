@@ -2,7 +2,7 @@
 
 # Singula
 
-**One end-to-end encrypted PC hub that turns your Android phone into both a 5-agent coding workbench (Singula Code) and an embodied native AI companion (Singula Chat).**
+**Chat directly with model APIs on Android. Add the optional phone sandbox to run scripts locally or connect Gateway to use your computer remotely.**
 
 **English** · [简体中文](README.zh-CN.md) · [Singula Code Docs](singula-code/README.md) · [Gateway Model Tunnel](docs/gateway-model-api.md) · [Multimodal RAG](docs/semantic-recall.md)
 
@@ -17,12 +17,15 @@
 
 ---
 
-## One Hub, Two Standalone Android Apps
+## Which downloads do I need?
+
+**For chat, just install [Singula-0.2.7.apk](https://github.com/mulan2022/Singula/releases/download/v0.2.7/Singula-0.2.7.apk).** File previews, interactive HTML and direct API access work without a sandbox or a PC.
 
 | Component | What It Does | Form / Path |
 | :--- | :--- | :--- |
-| **Singula Code** `v0.1.11` | Mobile coding workbench that controls all 5 local CLI coding harnesses on your PC | Standalone Android App (`local.singula.code`) · [`singula-code/`](singula-code/) |
-| **Singula Chat** `v0.2.6` | Native AI companion: 11 cloud providers + PC subscription tunnel + multimodal RAG + Orb / OCR / Camera / Diary | Standalone Android App (`local.deepseek.chat`) · [`src/`](src/) |
+| **Singula Code** `v0.1.12` | Mobile coding workbench that controls all 5 local CLI coding harnesses on your PC | Standalone Android App (`local.singula.code`) · [`singula-code/`](singula-code/) |
+| **Singula Chat** `v0.2.7` | Native AI companion: 11 cloud providers + PC subscription tunnel + multimodal RAG + Orb / OCR / Camera / Diary | Standalone Android App (`local.deepseek.chat`) · [`src/`](src/) |
+| **[Singula Sandbox](https://github.com/mulan2022/Singula/releases/download/v0.2.7/Singula-Sandbox-0.1.3.apk) (optional)** `v0.1.3` | Run Python, Node.js and shell scripts on your phone with per-chat workspaces. No Gateway required. | Android 11+, ARM64 · [Setup and build guide](sandbox-android/) |
 | **Singula Gateway** | Zero-config E2EE PC daemon that powers both Singula Code and Singula Chat over one pairing | Local Node.js 24+ daemon · [`gateway/`](gateway/) |
 
 **Upgrading Singula Chat** · Back up important conversations outside the app, then install the signed APK over your existing copy. Leave the app open during the first migration. Uninstalling or clearing app data also removes local snapshots. [Upgrade and recovery guide (Chinese)](docs/local-history-recovery.md)
@@ -79,9 +82,9 @@
 
 ## Quick Start
 
-1. **Start the PC Hub**: Run `gateway/start-gateway.cmd` (requires Node.js 24+) to get your pairing QR code.
-2. **Install the APK(s)**: Download **Singula Code** and/or **Singula Chat** from [GitHub Releases](https://github.com/mulan2022/Singula/releases).
-3. **Scan & Go**: Pair once to control all 5 coding harnesses remotely and unlock subscription models + multimodal RAG in Singula Chat.
+1. **Chat on your phone.** Install Chat and configure your provider and API key in model settings. Direct API access requires internet access and works without PC pairing.
+2. **Optional local scripts.** Install Sandbox from [the same release](https://github.com/mulan2022/Singula/releases/tag/v0.2.7), open it once, then enable it and run the self-test under Settings → Phone tools in Chat. Use a model that supports tool calls. Script output goes to the model. Sandbox networking is off by default and can be enabled per folder.
+3. **Optional PC connection.** For Singula Code, PC model subscriptions or vector retrieval, install Node.js 24+ on your computer, run `gateway/start-singula.cmd` or `bash gateway/start-singula.sh` and follow the pairing instructions.
 
 ### Build From Source
 

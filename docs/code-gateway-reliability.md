@@ -1,5 +1,26 @@
 # Code 会话恢复与文件传输
 
+## Singula Code 0.1.12 和 Chat 0.2.7
+
+配对码沿用原值。手机在同一 Wi-Fi 的私有 IPv4 网段用 UDP 47877 发现已配对的电脑，双方用随机数和配对密钥验证发现消息。电脑只为通过验证的来源地址短暂开放一次性 TCP 端口。手机仍校验配对公钥，应用数据沿用加密通道。电脑的本地 WebSocket 继续只监听原来的地址。
+
+自动模式在发现失败时尝试原来的加密中继和 WebRTC。仅中转跳过局域网发现。仅局域网仍可借助中继协商局域网 WebRTC，业务数据必须走内网。已完成切换的 WebRTC 直连可以独立收发，直连和中继都断开时需要重新建立连接，传输层不会跨连接重发未确认的命令。
+
+以下联调在仓库根目录运行，需要构建好的前端、私有 IPv4 网卡、JDK 和浏览器。使用模拟模型和本地测试中继，不能代替真机 Wi-Fi 及手机省电策略测试。
+
+```powershell
+$env:SINGULA_TEST_MODELS = '1'
+foreach ($route in 'native','fallback','detach','relay') {
+  $env:SINGULA_TEST_ROUTE = $route
+  node scripts/tests/gateway-apk-download-browser.mjs dist
+  if ($LASTEXITCODE -ne 0) { throw $route }
+}
+Remove-Item Env:SINGULA_TEST_MODELS
+$env:SINGULA_TEST_ROUTE = 'native'
+node scripts/tests/gateway-apk-download-browser.mjs singula-code/dist
+Remove-Item Env:SINGULA_TEST_ROUTE
+```
+
 ## Singula Code 0.1.10 代理与线路显示
 
 Gateway 仅给 DSH 进程的代理例外列表追加 `api.deepseek.com`，覆盖启动探测、授权查询、模型列表和会话。Codex 原有代理环境不变。启动后每 15 秒检测代理 TCP 端口，向已配对的新客户端同步可用性，不传输代理地址或凭据。

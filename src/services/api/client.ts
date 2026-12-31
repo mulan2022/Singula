@@ -2,6 +2,7 @@ import { cameraPhotoToolName } from './phoneBridge.js'
 import { translate, type TranslationMessage } from '../../i18n/index.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
+import { isRecovering, linkRecovery } from './streamRecovery.js'
 import { captureRequest } from './requestCapture.js'
 import type {
   ApiErrorBody,
@@ -80,7 +81,12 @@ const openStream = async (url: string, init: RequestInit, transport: (url: strin
   const abort = () => controller.abort(init.signal?.reason)
   init.signal?.throwIfAborted()
   init.signal?.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(() => controller.abort(), STREAM_IDLE_MS)
+  linkRecovery(init.signal, controller.signal)
+  const expire = () => {
+    if (isRecovering(controller.signal)) { timer = setTimeout(expire, 1000) }
+    else { controller.abort() }
+  }
+  let timer = setTimeout(expire, STREAM_IDLE_MS)
   try {
     return await transport(url, { ...init, signal: controller.signal })
   } catch (error) {
@@ -263,7 +269,10 @@ export async function* readModelEvents(body: ReadableStream<Uint8Array>, signal:
   let finishing = false
   const expire = () => {
     const remaining = deadline - Date.now()
-    if (remaining > 0) {
+    if (isRecovering(signal)) {
+      deadline = Date.now() + (finishing ? STREAM_TRAILER_MS : STREAM_IDLE_MS)
+      timer = setTimeout(expire, 1000)
+    } else if (remaining > 0) {
       timer = setTimeout(expire, remaining)
     } else {
       controller.abort()

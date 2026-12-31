@@ -130,6 +130,10 @@ async function seed(){
 async function check(){
   const s=await api.loadSession('default','a')
   const photo=await api.loadFile('default','img')
+  for (const [start,end] of [[0,4],[98001,99999],[523403,1205678],[2199990,2200001]]) {
+    const slice=await api.loadFileRange('default','img',2200001,start,end)
+    if(slice.length!==end-start || !slice.every((b,i)=>b===(i+start)%239))throw Error('file range')
+  }
   const fav=await api.loadFavoriteSnapshot('fav')
   const bytes=new Uint8Array(await photo.arrayBuffer())
   return [s.title,s.messages.length,s.messages[0].selectedChildId,photo.type,bytes.length,

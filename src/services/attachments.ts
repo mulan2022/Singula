@@ -65,12 +65,11 @@ export const localAttachmentType = (selection: ModelSelection, name: string) => 
   }
 }
 
-export const acceptsChatAttachment = (selection: ModelSelection, name: string) =>
-  usesDeepSeekWebTools(selection) || (supportsLocalAttachments(selection) && !!localAttachmentType(selection, name))
-
-export const localAttachmentAccept = ({ provider }: ModelSelection) =>
-  ['pdf', 'docx', 'xlsx', 'py', ...LOCAL_TEXT_EXTS, 'jpg', 'jpeg', 'png', ...(supportsWebP(provider) ? ['webp'] : [])]
-    .map((ext) => `.${ext}`).join(',')
+export const inlineImage = (selection: ModelSelection, file: File) =>
+  file.size <= 8 * 1024 * 1024 && isAcceptedExt(file.name) &&
+  isImage(resolveMimeType(file)) && (usesDeepSeekWebTools(selection)
+    ? ['png', 'jpg', 'jpeg', 'webp'].includes(getFileExt(file.name))
+    : supportsLocalAttachments(selection) && !!localAttachmentType(selection, file.name)?.startsWith('image/'))
 
 /** 需要服务端做版面解析的文档；其余非图片文件（纯文本、代码、表格、电子书）无需解析 */
 const LAYOUT_RECOGNITION_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx'])

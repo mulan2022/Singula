@@ -168,6 +168,7 @@ try {
     const testCase = localStorage.getItem('test-provider') || 'kimi'
     const provider = ({
       'custom-legacy': 'custom', 'custom-summary': 'custom', 'claude-tool-toggles': 'claude',
+      'custom-sandbox-failure': 'custom',
       'openai-summary': 'openai', 'openai-reject': 'openai', 'openai-hidden': 'openai',
       'openai-legacy': 'openai',
       'claude-relay-image': 'custom-anthropic', 'claude-relay-diary': 'custom-anthropic',
@@ -189,6 +190,7 @@ try {
     if (testCase === 'claude-relay-diary') {
       window.diaryResults = []
       window.AndroidHeartbeat = {
+        isHeadless: () => false,
         configureDiary: () => true,
         pending: () => JSON.stringify(window.diaryWake ?? null),
         complete(id, state) {
@@ -235,6 +237,25 @@ try {
       }
       window.rawBodies.push(options.body)
       window.mockBodies.push({ url, ...body })
+      if (window.discoverTool) {
+        window.discoverTool = false
+        const name = 'tool_search', id = 'lookup', input = { query: '查日记' }
+        const args = JSON.stringify(input)
+        const frames = provider === 'claude' || provider === 'custom-anthropic' ? [
+          { type: 'message_start', message: {} },
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id, name, input } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+          { type: 'message_stop' },
+        ] : provider === 'openai' ? [
+          { type: 'response.completed', response: { output: [{ type: 'function_call', name, arguments: args, call_id: id }] } },
+        ] : [
+          { choices: [{ delta: { tool_calls: [{ id, index: 0, type: 'function', function: { name, arguments: args } }] }, finish_reason: 'tool_calls' }] },
+        ]
+        return new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
       if (testCase === 'openai-reject' && body.reasoning?.summary) {
         return Response.json({error:{message:"Unsupported parameter: 'reasoning.summary'"}},{status:400})
       }
@@ -281,6 +302,12 @@ try {
       if (testCase === 'custom-legacy') {
         const field = ['stream_options', 'include_reasoning', 'reasoning_effort'].find(key => key in body)
         if (field) return Response.json({ error: { message: 'Unknown field ' + field } }, { status: 400 })
+      }
+      if (testCase === 'custom-sandbox-failure' && window.mockBodies.length === 1) {
+        const fn = { name:'linux_run', arguments:JSON.stringify({lang:'python',code:'print(1)'}) }
+        const tool_calls = [{ id:'failed-linux',index:0,type:'function',function:fn }]
+        const event = {choices:[{delta:{tool_calls}, finish_reason:'tool_calls'}]}
+        return new Response('data: ' + JSON.stringify(event) + '\n\n', {headers:{'content-type':'text/event-stream'}})
       }
       if (testCase === 'custom-summary' && window.mockBodies.length === 1) {
         const frames = [
@@ -381,7 +408,7 @@ try {
       photos.files = transfer.files
       photos.dispatchEvent(new Event('change', { bubbles: true }))
       photos.dispatchEvent(new Event('cancel', { bubbles: true }))
-      return [photos.accept, photos.multiple, photos.files.length, files.accept.includes('.pdf'), files.multiple]
+      return [photos.accept, photos.multiple, photos.files.length, files.accept === '*/*', files.multiple]
     })()`)
     assert.deepEqual(pickers, ['image/*', true, 0, true, true])
     await waitFor(() => evaluate(`['album-a.png','album-b.png'].every(name =>
@@ -519,6 +546,26 @@ try {
     assert.equal(afterTool.messages.at(-2).reasoning_content, '工具前摘要')
     assert.equal(afterTool.messages.at(-1).tool_call_id, 'summary-tool')
     console.log('PASS custom reasoning settings persist through tool execution and preserve the prefix')
+
+    await evaluate('localStorage.setItem("test-provider", "custom-sandbox-failure")')
+    await send('Page.reload')
+    await type('请检查一次沙箱断开')
+    await evaluate(`window.__singulaSandbox='fixture'
+      window.AndroidSandbox = {
+        state:()=>'on', networkState:()=>'on', begin:()=> 'one', run:()=>true,
+        poll:()=>JSON.stringify({status:'disconnected'}), finish:()=>{}
+      };true`)
+    await click('发送')
+    await hasText('用量测试 custom-sandbox-failure')
+    const [initial, failed] = await evaluate('window.mockBodies')
+    assert(initial.tools.some(tool=>tool.function.name==='linux_run' && tool.function.description.includes('WebSocket')))
+    assert(!failed.tools.some(tool=>tool.function.name==='linux_run'))
+    assert(failed.tools.some(tool=>tool.function.name==='chat_files_list'))
+    assert.deepEqual(failed.messages.slice(0,initial.messages.length),initial.messages)
+    assert.deepEqual(failed.messages.slice(initial.messages.length).map(m=>m.role),['assistant','tool'])
+    assert.equal(failed.messages.at(-1).tool_call_id,'failed-linux')
+    assert.match(failed.messages.at(-1).content,/Tool error.*disconnected/)
+    console.log('PASS custom sandbox failure adds one tool error with no new user message and keeps unrelated tools')
 
     const scoped = 'chat-demo:folder:default:chat-demo:'
     await evaluate(`localStorage.setItem('test-provider', 'claude-tool-toggles');
@@ -682,6 +729,51 @@ try {
     assert.equal(diaries[0].day, '2026-11-18')
     assert.equal(diaries[0].text, '用量测试 claude-relay-diary')
     console.log('PASS nightly diary retries once after a temporary provider failure and saves one copy')
+    for (const provider of ['openai', 'custom', 'custom-anthropic', 'claude']) {
+      await evaluate('localStorage.setItem("test-provider",' + JSON.stringify(provider) + ')')
+      await send('Page.reload')
+      await waitForButton('开启新对话')
+      await click('开启新对话')
+      await evaluate('window.discoverTool = true')
+      await type('检索可用的日记工具')
+      await click('发送')
+      await waitFor(() => evaluate('window.mockBodies.length === 2'))
+      await hasText('用量测试 ' + provider)
+      const [first, next] = await evaluate('window.mockBodies')
+      const names = body => body.tools.map(t => t.name ?? t.function.name)
+      assert(names(first).includes('tool_search'))
+      if (provider === 'claude') {
+        assert(first.messages.at(-1).content.some(b => b.tool?.definition?.name === 'code_mode'))
+      } else {
+        assert(names(first).includes('code_mode'))
+      }
+      assert(!names(first).includes('diary_search'))
+      if (provider === 'claude') {
+        assert.deepEqual(next.tools, first.tools)
+        assert.deepEqual(first.messages, next.messages.slice(0, first.messages.length))
+        assert(next.messages.at(-1).content.some(b => b.tool?.definition?.name === 'diary_search'))
+      } else {
+        assert.deepEqual(next.tools.slice(0, first.tools.length), first.tools)
+        assert(names(next).includes('diary_search'))
+      }
+      await type('这条不再检索')
+      await click('发送')
+      await waitFor(() => evaluate('window.mockBodies.length === 3'))
+      const last = await evaluate('window.mockBodies[2]')
+      assert.deepEqual(last.tools, first.tools)
+      if (provider === 'claude') assert(!JSON.stringify(last.messages).includes('"name":"diary_search"'))
+      console.log('PASS lazy discovery and reset', provider)
+    }
+    await evaluate(`localStorage.setItem('${scoped}tool-search','false');localStorage.setItem('${scoped}code-mode','false');localStorage.setItem('test-provider','openai')`)
+    await send('Page.reload')
+    await type('使用完整工具列表')
+    await click('发送')
+    await waitFor(() => evaluate('window.mockBodies.length === 1'))
+    const full = await evaluate('window.mockBodies[0].tools.map(t => t.name)')
+    assert(full.includes('diary_search') && !full.includes('tool_search'))
+    assert(!full.includes('code_mode'))
+    await evaluate(`localStorage.removeItem('${scoped}tool-search');localStorage.removeItem('${scoped}code-mode')`)
+    console.log('PASS full catalog setting')
     await evaluate("localStorage.setItem('test-provider', 'custom')")
     await send('Page.reload')
     await waitFor(() => evaluate('!!window.mockBodies && !window.diaryResults && !!document.querySelector("textarea")'))

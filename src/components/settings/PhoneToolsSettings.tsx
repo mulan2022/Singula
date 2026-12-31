@@ -18,6 +18,10 @@ import {
   type PhoneToolsState,
 } from '../../services/api/phoneBridge.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { checkSandbox, enableSandbox, enableSandboxNetwork, runSandbox, sandboxNetwork, sandboxState, sandboxTool } from '../../services/chat/sandbox.js'
+import { runCodeMode } from '../../services/chat/codeMode.js'
+import { sandboxDiagnostics } from '../../services/chat/sandboxDiagnostics.js'
+import { setCodeMode, setToolSearch, useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import { openCapturePreview } from './CapturePreview.js'
 import { BackgroundReplyGuide } from './BackgroundReplyGuide.js'
@@ -26,6 +30,9 @@ import settings from './Settings.module.css'
 import styles from './PhoneToolsSettings.module.css'
 
 const paths = {
+  code: 'm7 7-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',
+  discovery: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+  sandbox: 'M3 4h18v16H3Z M7 9l3 3-3 3 M13 15h4',
   floating: 'M5 18l-2 3 6-1a9 9 0 1 0-4-2Z M8 11h.1m4 0h.1m4 0h.1',
   background: 'M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8 M10 20q2 3 4 0',
   camera: 'M3 7h4l2-3h6l2 3h4v13H3Z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
@@ -50,12 +57,43 @@ const ToolIcon = ({ name }: { name: keyof typeof paths }) => (
   </svg>
 )
 
+async function checkCombination(folderId: string, signal: AbortSignal) {
+  const code = 'const r = await tools.linux_run({lang:"python",code:"print(6*7)"}); return Number(r.output)+1'
+  const test = await runCodeMode({ type: 'tool_use', name: 'code_mode', id: 'test', input: { code } },
+    [sandboxTool], async (call) => {
+      const { receipt } = await runSandbox(call, { folderId, sessionId: '', messages: [], load: async () => undefined, signal })
+      return { type: 'tool_result', tool_use_id: call.id, content: receipt }
+    }, signal)
+  return !test.is_error && test.content === '43'
+}
+
 export const PhoneToolsSettings = () => {
   const t = useTranslate()
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
   const bridge = getPhoneBridge()
   const [state, setState] = useState(readPhoneTools)
+  const [sandbox, setSandbox] = useState(sandboxState)
+  const [network, setNetwork] = useState(sandboxNetwork)
+  const [diagnosis, setDiagnosis] = useState<string[]>([])
+  const toolSearch = useSettings((state) => state.toolSearch)
+  const codeMode = useSettings((state) => state.codeMode)
+  const folderId = useChatStore((state) => state.activeFolderId)
+  useEffect(() => { setDiagnosis([]) }, [folderId])
+  const [check, setCheck] = useState<'running' | 'passed' | 'failed' | 'combining' | 'combined' | 'combineFailed' | null>(null)
+  const testing = check === 'running' || check === 'combining'
+  useEffect(() => {
+    if (check !== 'running' && check !== 'combining') { return }
+    const controller = new AbortController()
+    const complete = (ok: boolean) => {
+      if (controller.signal.aborted) { return }
+      if (check === 'combining') { setCheck(ok ? 'combined' : 'combineFailed') }
+      else { setCheck(ok ? 'passed' : 'failed') }
+    }
+    const run = check === 'combining' ? checkCombination : checkSandbox
+    void run(folderId, controller.signal).then(complete, () => complete(false))
+    return () => controller.abort()
+  }, [check, folderId])
   const [draft, setDraft] = useState<HeartbeatSchedule | null>(null)
   const [feedback, setFeedback] = useState('')
   const [guide, setGuide] = useState(false)
@@ -69,7 +107,11 @@ export const PhoneToolsSettings = () => {
   const usesSeconds = isHeartbeatDuration(schedule.mode)
 
   useEffect(() => {
-    const refresh = () => setState(readPhoneTools())
+    const refresh = () => {
+      setState(readPhoneTools())
+      setSandbox(sandboxState())
+      setNetwork(sandboxNetwork())
+    }
     const timer = bridge ? window.setInterval(refresh, 1_500) : undefined
     window.addEventListener(phoneSettingsChangeEvent, refresh)
     window.addEventListener('storage', refresh)
@@ -146,6 +188,90 @@ export const PhoneToolsSettings = () => {
       {!bridge && <p>{t('phoneBrowserSettingsNote')}</p>}
       <h3>{t('phoneAccess')}</h3>
       <SettingsList>
+        <section>
+          <label className={styles.feature}>
+            <ToolIcon name="discovery" />
+            <span>
+              {t('toolSearchSetting')}
+              <small>{t('toolSearchHint')}</small>
+            </span>
+            <input className={settings.compactSwitch} type="checkbox" aria-label={t('toolSearchSetting')}
+              checked={toolSearch} onChange={(e) => setToolSearch(e.target.checked)} />
+          </label>
+        </section>
+        <section>
+          <label className={styles.feature}>
+            <ToolIcon name="code" />
+            <span>
+              {t('codeModeSetting')}
+              <small>{t('codeModeHint')}</small>
+            </span>
+            <input className={settings.compactSwitch} type="checkbox" aria-label={t('codeModeSetting')}
+              checked={codeMode} onChange={(e) => { setCheck(null); setCodeMode(e.target.checked) }} />
+          </label>
+        </section>
+        {window.AndroidSandbox && (
+          <section>
+            <label className={styles.feature}>
+              <ToolIcon name="sandbox" />
+              <span>
+                {t('phoneSandbox')}
+                <small>{t(sandbox === 'missing' ? 'phoneSandboxMissing' : 'phoneSandboxDescription')}</small>
+              </span>
+              <input
+                className={settings.compactSwitch}
+                type="checkbox"
+                aria-label={t('phoneSandbox')}
+                checked={sandbox === 'on'}
+                disabled={sandbox === 'missing'}
+                onChange={(e) => {
+                  setFeedback(enableSandbox(e.target.checked) ? '' : t('phoneSettingsSaveFailed'))
+                  setCheck(null)
+                  setSandbox(sandboxState())
+                  setNetwork(sandboxNetwork())
+                }}
+              />
+            </label>
+            {sandbox === 'on' && (
+              <label className={styles.feature}>
+                <ToolIcon name="sandbox" />
+                <span>
+                  {t('sandboxNetwork')}
+                  <small>{t(network === 'missing' ? 'sandboxUpdate' : 'sandboxNetworkDescription')}</small>
+                </span>
+                <input className={settings.compactSwitch} type="checkbox" aria-label={t('sandboxNetwork')}
+                  checked={network === 'on'} disabled={network === 'missing' || testing}
+                  onChange={event => {
+                    setFeedback(enableSandboxNetwork(event.target.checked) ? '' : t('phoneSettingsSaveFailed'))
+                    setNetwork(sandboxNetwork())
+                    setCheck(null)
+                  }} />
+              </label>
+            )}
+            {sandbox === 'on' && (
+              <div className={styles.actions}>
+                <Button variant="outlined" size="s" onClick={() => setCheck(testing ? null : 'running')}>
+                  {t(testing ? 'sandboxStop' : 'sandboxTest')}
+                </Button>
+                {codeMode && !testing && (
+                  <Button variant="outlined" size="s" onClick={() => setCheck('combining')}>{t('codeModeTest')}</Button>
+                )}
+                {!testing && <Button variant="outlined" size="s" onClick={async () => {
+                  setDiagnosis([t('sandboxInspectLoading')])
+                  try {
+                    const rows = await sandboxDiagnostics(folderId, sessions)
+                    if (useChatStore.getState().activeFolderId === folderId) { setDiagnosis(rows) }
+                  } catch { setDiagnosis([t('chatFilesLoadError')]) }
+                }}>{t('sandboxInspect')}</Button>}
+                {diagnosis.map((line, index) => <span role="status" key={index} style={{ whiteSpace: 'pre-line' }}>{line}</span>)}
+                {check && <span role="status">{t(check === 'running' ? 'sandboxRunning'
+                  : check === 'combining' ? 'codeModeRunning' : check === 'combined' ? 'codeModePassed'
+                  : check === 'combineFailed' ? 'codeModeFailed'
+                  : check === 'passed' ? 'sandboxPassed' : 'sandboxFailed')}</span>}
+              </div>
+            )}
+          </section>
+        )}
         {bridge?.requestCameraPermission && (
           <section>
             {feature('camera', t('phoneCamera'), t('phoneCameraDescription'))}

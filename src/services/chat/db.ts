@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { runHistory, type HistoryTable, type HistoryTx, type HistoryMode } from './historyStorage.js'
+import { hasNativeHistory, readFileSlice } from './historyNative.js'
 import {
   DEFAULT_FOLDER_ID,
   DEFAULT_FOLDER_NAME,
@@ -494,6 +495,18 @@ export const saveFiles = (folderId: string, files: Omit<StoredFile, 'folderId'>[
 export const loadFile = async (folderId: string, id: string): Promise<Blob | undefined> =>
   (await history(['files'], 'read', tx => tx.objectStore('files').get([folderId, id])))?.blob
 
+export const loadFileRange = async (folderId: string, id: string, size: number, start: number, end: number) => {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > size) {
+    throw Error('Invalid attachment range')
+  }
+  if (hasNativeHistory()) {
+    return history(['files'], 'read', () => readFileSlice(folderId, id, size, start, end))
+  }
+  const blob = await loadFile(folderId, id)
+  if (!blob || blob.size !== size) { throw Error('Missing attachment') }
+  return new Uint8Array(await blob.slice(start, end).arrayBuffer())
+}
+
 export const loadFavorites = async (): Promise<FavoriteSummary[]> => {
   return history(['favorites', 'favoriteSnapshots'], 'read', async tx => {
     const snapshots = tx.objectStore('favoriteSnapshots')
@@ -519,6 +532,9 @@ export const loadFavorites = async (): Promise<FavoriteSummary[]> => {
 
 export const loadFavoriteSnapshot = async (id: string): Promise<FavoriteSnapshot | undefined> =>
   history(['favoriteSnapshots'], 'read', tx => tx.objectStore('favoriteSnapshots').get(id))
+
+export const loadRequestPayload = (folderId: string, id: string) =>
+  history(['requestPayloads'], 'read', tx => tx.objectStore('requestPayloads').get([folderId, id]))
 
 export const loadRequestJournal = async (folderId: string, id: string): Promise<RequestJournal | undefined> =>
   history(['requestJournals'], 'read', tx => tx.objectStore('requestJournals').get([folderId, id]))

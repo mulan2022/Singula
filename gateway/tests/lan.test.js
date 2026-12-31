@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomBytes } from 'node:crypto';
+import dgram from 'node:dgram';
+import { once } from 'node:events';
+import net from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { generateKeyPair } from '@getpaseo/relay/e2ee';
+import { startLan } from '../src/lan.js';
+
+test('fresh paired discovery opens a single-use LAN listener and rejects plaintext', async t => {
+  const token = randomBytes(32).toString('hex');
+  const mac = text => createHmac('sha256', token).update(text).digest('hex');
+  const messages = [];
+  const address = '127.0.0.1';
+  const server = startLan({ identity: { keyPair: generateKeyPair() }, token,
+    gateway: { handleConnection(client) { client.on('message', m => messages.push(m)); } },
+    discoveryPort: 0, addressFor: ip => ip === address ? address : undefined });
+  const udp = dgram.createSocket('udp4');
+  t.after(() => { server.close(); udp.close(); });
+  await once(server.udp, 'listening');
+  const send = payload => udp.send(payload, server.udp.address().port, address);
+  const replies = [];
+  udp.on('message', b => replies.push(b.toString()));
+  const nonce = randomBytes(16).toString('hex');
+  const query = 'SGL1 ' + nonce;
+  send(query + ' ' + '0'.repeat(64));
+  await delay(60);
+  assert.equal(replies.length, 0);
+  const received = once(udp, 'message', { signal: AbortSignal.timeout(2000) });
+  send(query + ' ' + mac(query));
+  await received;
+  const [type, echoed, peer, port, proof] = replies[0].split(' ');
+  assert.deepEqual([type, echoed, peer], ['SGL1-OK', nonce, address]);
+  assert.equal(proof, mac([type, echoed, peer, port].join(' ')));
+  assert(!replies[0].includes(token));
+  send(query + ' ' + mac(query));
+  const socket = net.connect(Number(port), peer);
+  t.after(() => socket.destroy());
+  await once(socket, 'connect');
+  const data = Buffer.from(JSON.stringify({ type: 'hello', token }));
+  const header = Buffer.alloc(4);
+  header.writeInt32BE(data.length);
+  socket.write(Buffer.concat([header, data]));
+  socket.write(Buffer.from([127, 255, 255, 255]));
+  await once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+  assert.equal(messages.length, 0);
+  const second = net.connect(Number(port), peer);
+  t.after(() => second.destroy());
+  assert.equal((await once(second, 'error', { signal: AbortSignal.timeout(4000) }))[0].code, 'ECONNREFUSED');
+  assert.equal(replies.length, 1);
+});

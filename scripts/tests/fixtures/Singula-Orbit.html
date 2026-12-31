@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小小星环</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f7faff;background:radial-gradient(ellipse at 50% 42%,#192956,#080e24 67%);font-family:system-ui,sans-serif;text-align:center;touch-action:manipulation;user-select:none}
+main{min-height:100dvh;display:flex;align-items:center;justify-content:center;flex-direction:column;padding:14px;gap:2vh}
+header{display:flex;justify-content:space-between;align-items:center;width:min(92vw,500px);font-weight:650}
+small{color:#b9cedd;letter-spacing:.12em}b{color:#77f5d1}canvas{width:min(94vw,57dvh,500px);aspect-ratio:1}
+button{background:#87f3d1;border:none;border-radius:28px;min-width:200px;padding:15px 28px;color:#0e3549;font:700 17px system-ui;box-shadow:0 6px 26px #57fcca24}
+button:active{transform:scale(.96)}p{margin:0;color:#d7ddff;min-height:24px;font-size:15px}
+@media(orientation:landscape) and (max-height:520px){main{display:grid;grid-template-columns:45vw 45vw;grid-template-rows:repeat(3,1fr);justify-items:center}canvas{grid-column:1;grid-row:1/4;width:min(44vw,90dvh)}header{width:90%}button{min-width:130px}}
+</style>
+<main><header>小小星环 <small>最高分 <b id="best">0</b></small></header>
+<canvas width="800" height="800" aria-label="当小星球经过青色区域时点击"></canvas>
+<p id="hint">星球转进绿色弧线时，点一下！</p><button id="tap">开始挑战</button>
+</main>
+<script>
+const c=document.querySelector('canvas'),g=c.getContext('2d'),btn=document.getElementById('tap'),hint=document.getElementById('hint'),best=document.getElementById('best')
+const tau=Math.PI*2
+let angle=0,target=1,width=.62,score=0,active=false,prev=0
+try{best.textContent=Number(localStorage.orbit||0)}catch{}
+const stars=Array.from({length:90},()=>[Math.random()*800,Math.random()*800,Math.random()*2+1])
+function arc(x,y,r,a,b,color,w){g.beginPath();g.strokeStyle=color;g.lineWidth=w;g.arc(x,y,r,a,b);g.stroke()}
+function draw(t){
+  angle=(angle+Math.min(50,t-prev)*(active?1.45+score*.17:.48)*.001)%tau;prev=t
+  g.clearRect(0,0,800,800);g.lineCap='round'
+  for(const [x,y,r] of stars)arc(x,y,r,0,tau,'#8fa6eb75',1.7)
+  arc(400,400,298,0,tau,'#6174a938',2)
+  arc(400,400,262,0,tau,'#51649e55',21)
+  arc(400,400,262,target-width,target+width,'#79f4ce',23)
+  g.shadowBlur=28;g.shadowColor='#ffbb54';arc(400+Math.cos(angle)*262,400+Math.sin(angle)*262,12,0,tau,'#ffe19b',24);g.shadowBlur=0
+  g.textAlign='center';g.fillStyle='#fff';g.font='700 138px system-ui';g.fillText(score,400,438)
+  g.fillStyle='#a8bfe8';g.font='500 26px system-ui';g.fillText('S C O R E',400,500)
+  requestAnimationFrame(draw)
+}
+function play(){
+ if(!active){score=0;active=true;target=angle+1.5;width=.72;btn.textContent='捕获星球';hint.textContent='看准绿色区域，点击捕获';return}
+ if(Math.cos(angle-target)<Math.cos(width)){active=false;btn.textContent='再来一局';hint.textContent='这次捕获了 '+score+' 颗星球';return}
+ score++;target=angle+1.5+Math.random()*3;width=Math.max(.28,width*.95);hint.textContent='捕获成功！继续追星'
+ best.textContent=Math.max(score,Number(best.textContent))
+ try{localStorage.orbit=best.textContent}catch{}
+}
+btn.onclick=play;c.onclick=play
+if(['AndroidHistory','AndroidSandbox','AndroidHtmlPlayer','AndroidPhoneTools','AndroidProviderApi','__singulaHistory'].some(k=>k in window)||window.parent!==window){throw Error('Unexpected host')}
+requestAnimationFrame(draw)
+</script></html>

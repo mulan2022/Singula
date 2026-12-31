@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import path from 'node:path';
@@ -16,7 +17,28 @@ import {
   RelayChunkReassembler,
   RelayHost,
   splitRelayChunks,
+  watchRelay,
 } from '../src/relay.js';
+
+test('idle relay answers keepalives, two unanswered pings end a stale connection', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const socket = new EventEmitter();
+  let sent = 0;
+  let closed = 0;
+  socket.readyState = WebSocket.OPEN;
+  socket.ping = () => sent++;
+  socket.terminate = () => { closed++; socket.emit('close'); };
+  watchRelay(socket);
+  t.mock.timers.tick(30_000);
+  socket.emit('pong');
+  t.mock.timers.tick(60_000);
+  assert.equal(closed, 0);
+  assert.equal(sent, 3);
+  t.mock.timers.tick(30_000);
+  assert.equal(closed, 1);
+  t.mock.timers.tick(120_000);
+  assert.equal(closed, 1);
+});
 
 function transportFor(socket) {
   const transport = {

@@ -17,6 +17,10 @@ import type {
  * serverId 是 Files API 返回的 file_id，导入的数据或尚未上传成功的文件为 null，发送前补传。
  */
 export type FileAttachment = {
+  /** Stored locally. Only the directory entry and explicitly requested excerpts go to the model. */
+  workspace?: boolean
+  /** Number of reply blocks already received when an image was attached. */
+  afterBlock?: number
   id: string
   serverId: string | null
   name: string

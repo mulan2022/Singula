@@ -402,6 +402,8 @@ const ModelGatewaySettings = () => {
         <strong>{t('modelGatewayComputer')}</strong>
         <span role="status" data-testid="gateway-route" data-route={route}>
           {t(online ? route === 'lan' ? 'gatewayRouteLan' : route === 'p2p' ? 'gatewayRouteP2p'
+            : route === 'ipv6' ? 'gatewayRouteIpv6' : route === 'direct' ? 'gatewayRouteDirect'
+            : route === 'turn' ? 'gatewayRouteTurn'
             : route === 'relay' ? 'gatewayRouteRelay' : 'gatewayRouteTrying'
             : connecting ? 'codeConnecting' : saved ? 'modelGatewayDisconnected' : 'modelGatewayUnpaired')}
         </span>

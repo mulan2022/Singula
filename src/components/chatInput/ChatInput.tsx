@@ -34,7 +34,7 @@ import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey, openSettings } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
-import { ACCEPT, acceptsChatAttachment, localAttachmentAccept, useUploads } from '../../services/attachments.js'
+import { useUploads } from '../../services/attachments.js'
 import { ChatFilesDialog } from './ChatFilesDialog.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useVoiceInput } from './useVoiceInput.js'
@@ -131,7 +131,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
   const profile = useSettings((state) => state.providerProfiles[model.provider])
   const reasoning = reasoningOptions(model) && profile
   const deepseekTools = usesDeepSeekWebTools(model)
-  const attachmentsAvailable = deepseekTools || supportsLocalAttachments(model)
+  const attachmentsAvailable = supportsProviderTools(model)
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks, deepseekTools) !== null)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
@@ -165,18 +165,14 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
     const settings = useSettings.getState()
     const selection = settings.selectedModel
     const cloudFiles = usesDeepSeekWebTools(selection)
-    if (!cloudFiles && !supportsLocalAttachments(selection)) {
+    if (!supportsProviderTools(selection)) {
       showToast({ key: 'modelAttachmentsUnavailable', type: 'error' })
-      return false
-    }
-    if (files.some(({ name }) => !acceptsChatAttachment(selection, name))) {
-      showToast({ key: 'localAttachmentUnsupported', type: 'error' })
       return false
     }
     if (!ensureApiKey()) {
       return false
     }
-    const error = addDraftFiles(sessionId, files, cloudFiles ? getProviderKey(settings, 'deepseek') : undefined)
+    const error = addDraftFiles(sessionId, files, selection, cloudFiles ? getProviderKey(settings, 'deepseek') : undefined)
     if (error) {
       showToast(error)
       return false
@@ -265,7 +261,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
 
   const send = () => {
     const selection = useSettings.getState().selectedModel
-    if (getDraft(sessionId).attachments.some(({ file }) => !acceptsChatAttachment(selection, file.name))) {
+    if (getDraft(sessionId).attachments.length && !supportsProviderTools(selection)) {
       showToast({
         key: supportsLocalAttachments(selection) ? 'localAttachmentUnsupported' : 'modelAttachmentsUnavailable',
         type: 'error',
@@ -428,7 +424,7 @@ const Input = ({ folderId, sessionId, compact }: { folderId: string; sessionId: 
             type="file"
             multiple
             hidden
-            accept={deepseekTools ? ACCEPT : localAttachmentAccept(model)}
+            accept="*/*"
             onChange={(event) => onFilesPicked(event.currentTarget)}
           />
           <input

@@ -13,6 +13,7 @@ import java.io.*;
 import java.net.URLConnection;
 import java.util.Collections;
 import local.deepseek.chat.CodeSecrets;
+import local.deepseek.chat.GatewayLanBridge;
 
 public final class MainActivity extends Activity {
     private static final int PICK_FILE = 1, SAVE_FILE = 2;
@@ -20,6 +21,7 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> picker;
     private WebView web;
     private CodeSecrets secrets;
+    private GatewayLanBridge lan;
     private static final String CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         + "img-src 'self' blob: data:; font-src 'self' data:; frame-src 'self'; base-uri 'none'; "
         + "connect-src 'self' wss://relay.paseo.sh; worker-src 'self' blob:; form-action 'none'";
@@ -55,6 +57,7 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new CodeHost(), "AndroidCodeHost");
+        lan = new GatewayLanBridge(web);
         web.addJavascriptInterface(files, "AndroidLocalFiles");
         web.loadUrl("https://localhost/index.html");
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -91,6 +94,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (picker != null) picker.onReceiveValue(null);
+        lan.release();
         web.destroy();
         super.onDestroy();
     }

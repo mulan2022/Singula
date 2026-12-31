@@ -6,9 +6,14 @@ const api = 'http://127.0.0.1:8317/v1/'
 const requests = []
 const wire = []
 const commands = []
+const recoveryTest = process.env.SINGULA_TEST_RESUME === '1'
+const stopOffline = process.env.SINGULA_TEST_STOP_OFFLINE === '1'
+let stopped = false
+const requestIds = new Set()
+let dropPhone
 const imageModel = process.env.SINGULA_TEST_IMAGE
 const imageCalls = []
-export function stubModelApi(gateway) {
+export function stubModelApi(gateway, breakRelay) {
   // Evict the test host's cache once before turn three. The real phone
   // transport should supply the missing chunks without duplicating a turn.
   const assemble = ModelBlocks.prototype.assemble
@@ -36,6 +41,11 @@ export function stubModelApi(gateway) {
       }
       if (msg.type === 'gateway/config') assert.equal(msg.sessionIdleMs, undefined)
       if (msg.type === 'model/request' && msg.operation === 'chat') {
+        if (recoveryTest) {
+          assert.ok(msg.resumeToken)
+          requestIds.add(msg.requestId)
+          dropPhone = () => socket.close()
+        }
         wire.push({ size: Buffer.byteLength(bytes), delta: !!msg.delta, chunks: msg.delta?.chunks.length })
       }
     })
@@ -66,6 +76,54 @@ export function stubModelApi(gateway) {
     }
     assert.equal(url, api + 'chat/completions')
     requests.push(data)
+    if (recoveryTest) {
+      const turn = requests.length
+      assert.notEqual(data.tool_choice, 'none')
+      assert.equal(data.messages.filter(m => m.role === 'tool').length, turn - 1)
+      const event = (delta, finish_reason = null) =>
+        'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+      const end = 'data: [DONE]\n\n'
+      const headers = { 'content-type': 'text/event-stream' }
+      if (turn === 1 || turn === 13) {
+        const drop = dropPhone
+        return new Response(new ReadableStream({
+          async start(c) {
+            const emit = text => c.enqueue(new TextEncoder().encode(text))
+            emit(event({content: turn === 1 ? '前半段' : '第十三轮'}))
+            await new Promise(resolve => setTimeout(resolve, 240))
+            drop()
+            if (stopOffline) {
+              init.signal.addEventListener('abort', () => { stopped = true; c.close() }, { once:true })
+              return
+            }
+            await new Promise(resolve => setTimeout(resolve, turn === 1 ? 120 : 2200))
+            assert(!init.signal.aborted, 'phone disconnect must not cancel generation')
+            if (turn === 1) {
+              emit(event({content:'后半段'}))
+              emit(toolCall())
+            } else {
+              for (const char of '再次连接后完整收到这段超过十六帧的回答，检查是否重复。') emit(event({content:char}))
+              emit(event({content:'续传成功'}, 'stop'))
+            }
+            emit(end)
+            c.close()
+          },
+        }), { headers })
+      }
+      function toolCall() {
+        if (turn === 5) {
+          // Complete the model turn, then lose the socket during a local tool.
+          // A following request may only be dispatched once the new peer is ready.
+          setTimeout(dropPhone, 80)
+          return event({tool_calls:[{id:'read-5',index:0,type:'function',function:{
+            name:'code_mode', arguments:JSON.stringify({code:'const t=Date.now(); while(Date.now()-t<230){}; return "local-result-5"'}),
+          }}]}, 'tool_calls')
+        }
+        return event({ tool_calls: [{id:'read-' + turn, index:0, type:'function',
+          function:{name:'chat_files_list', arguments:'{"scope":"current"}'}}]}, 'tool_calls')
+      }
+      return new Response(toolCall() + end, { headers })
+    }
     if (imageModel && requests.length === 1) {
       const choice = { delta: { tool_calls: [{
         id: 'generate-boat', index: 0, type: 'function',
@@ -92,6 +150,20 @@ export function stubModelApi(gateway) {
     if (requests.length < 5) lines.push('data: ' + JSON.stringify({ choices: [], usage: {
       prompt_tokens: 100, completion_tokens: 40, completion_tokens_details: { reasoning_tokens: requests.length === 4 ? 0 : 33 },
     } }) + '\n\n')
+    if (breakRelay && requests.length === 1) {
+      const encoder = new TextEncoder()
+      return new Response(new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encoder.encode(lines.splice(0,2).join('')))
+          await new Promise(resolve => setTimeout(resolve, 300))
+          breakRelay()
+          await new Promise(resolve => setTimeout(resolve, 700))
+          assert(!init.signal.aborted, 'lost relay cancelled an active WebRTC request')
+          controller.enqueue(encoder.encode(lines.join('') + 'data: [DONE]\n\n'))
+          controller.close()
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } })
+    }
     return new Response(lines.join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
   }
 }
@@ -108,8 +180,14 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   await setValue('#model-gateway-pairing', offer)
   await clickText('连接')
   const connected = () => waitFor(() => evaluate(route === 'relay'
-    ? '!!document.querySelector("[data-route=relay]")' : 'window.testDirect?.readyState === "open"'), route)
+    ? '!!document.querySelector("[data-route=relay]")' : route === 'native'
+      ? '!!document.querySelector("[data-route=lan]") && window.relayAttempts === 0'
+      : 'window.testDirect?.readyState === "open" && !!document.querySelector("[data-route=lan],[data-route=direct],[data-route=p2p],[data-route=ipv6]")'), route)
   await connected()
+  if (route === 'fallback') {
+    assert.equal(await evaluate('window.lanAttempts'), 1)
+    assert.equal(await evaluate('window.relayAttempts'), 1)
+  }
   assert.equal(await evaluate('JSON.stringify(localStorage).includes("sgr1.")'), false)
   await clickText('断开连接')
   await has('已断开')
@@ -201,6 +279,29 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   const history = '普通对话测试🌙'.repeat(1200)
   await setValue('textarea:not(#gateway-prompt)', history)
   await clickText('发送')
+  if (recoveryTest) {
+    if (stopOffline) {
+      await has('正在重连电脑')
+      await clickSelector('button[aria-label="停止生成"]')
+      await waitFor(() => stopped, 'cancel delivered on reconnect')
+      assert.equal(commands.filter(c => c === 'model/resume').length, 0)
+      assert.equal(commands.filter(c => c === 'model/cancel').length, 1)
+      assert.equal(requests.length, 1)
+      console.log('PASS offline stop cancels on reconnect without resuming or resubmitting')
+      return
+    }
+    await has('第十三轮再次连接后完整收到这段超过十六帧的回答，检查是否重复。续传成功')
+    assert.equal(requests.length, 13)
+    assert.equal(commands.filter(c => c === 'model/resume').length, 2)
+    assert.equal(requestIds.size, 13)
+    assert.equal(wire.length, 14, 'turn three repairs an intentionally evicted block before dispatch')
+    assert.equal(requests[1].messages.find(m => m.tool_calls)?.content, '前半段后半段')
+    const last = requests.at(-1).messages.filter(m=>m.role==='tool')
+    assert.equal(last[4].content, 'local-result-5')
+    assert.deepEqual(last.map(m=>m.tool_call_id), Array.from({length:12},(_,i)=>'read-'+(i+1)))
+    console.log('PASS 12 tool rounds, 3 disconnects (completed, between turns, active), exactly 13 upstream dispatches')
+    return
+  }
   await has('网关直通成功')
   assert.equal(requests.length, 1)
   assert.equal(requests[0].model, channels ? 'antigravity/claude-shared' : 'gpt-6.3-astra')
@@ -214,6 +315,13 @@ export async function checkModels({offer, clickText, clickSelector, setValue, wa
   await clickText('发送')
   await has('网关增量成功')
   assert.equal(requests.length, 2)
+  if (route === 'detach') {
+    assert.equal(await evaluate('window.testDirect?.readyState'), 'open')
+    assert.equal(await evaluate('window.relayAttempts'), 2, 'no reconnect during reply or follow-up')
+    assert.equal(commands.filter(command => command === 'hello').length, 2)
+    console.log('PASS mid-stream relay disconnect, original WebRTC channel delivers final text and a second turn')
+    return
+  }
   assert.equal(requests[1].include_reasoning, true)
   assert.equal(requests[1].reasoning_effort, 'xhigh')
   assert.deepEqual(requests[1].tools, requests[0].tools)

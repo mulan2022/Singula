@@ -1,4 +1,4 @@
-import { openArchive } from './history/zipReader.js'
+import { openArchive, type ArchiveSource } from './history/zipReader.js'
 import { MAX_OFFICE_XML_BYTES, readOfficeXml } from './officeXml.js'
 
 type Archive = Awaited<ReturnType<typeof openArchive>>
@@ -103,7 +103,7 @@ const readCell = (cell: Element, strings: Element[], formats: ReturnType<typeof 
   return { value, formula: expression, hasFormula: !!formula, format }
 }
 
-export const readSpreadsheetText = async (file: Blob, limit: number, signal: AbortSignal) => {
+export const readSpreadsheetText = async (file: ArchiveSource, limit: number, signal: AbortSignal) => {
   const archive = await openArchive(file)
   const packageRels = relationships(await xmlAt(archive, '_rels/.rels', signal), '')
   const main = [...packageRels.values()].find(({ type }) => type === 'officeDocument')

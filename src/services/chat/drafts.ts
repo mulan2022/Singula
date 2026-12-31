@@ -3,13 +3,14 @@ import type { TranslationMessage } from '../../i18n/index.js'
 import { createId } from '../../utils/id.js'
 import {
   cancelUpload,
-  isImage,
+  inlineImage,
   resolveMimeType,
   uploadAttachment,
   validateFiles,
   type UploadTask,
 } from '../attachments.js'
 import type { FileAttachment } from './types.js'
+import type { ModelSelection } from '../api/providers.js'
 import { getActiveFolderId } from './folderStorage.js'
 
 export type DraftAttachment = {
@@ -19,6 +20,7 @@ export type DraftAttachment = {
   isImage: boolean
   previewUrl: string | null
   local: boolean
+  workspace: boolean
 }
 
 type Draft = { text: string; attachments: DraftAttachment[] }
@@ -68,28 +70,31 @@ const upload = (attachment: DraftAttachment, apiKey: string) => {
 export const addDraftFiles = (
   sessionId: string | null,
   files: File[],
+  selection: ModelSelection,
   apiKey?: string
 ): TranslationMessage | null => {
   if (files.length === 0) {
     return null
   }
-  const error = validateFiles(files, getDraft(sessionId).attachments.length)
+  const images = new Set(files.filter(file => inlineImage(selection, file)))
+  const error = validateFiles([...images], getDraft(sessionId).attachments.length + files.length - images.size)
   if (error) {
     return error
   }
   const added = files.map((file): DraftAttachment => {
-    const image = isImage(resolveMimeType(file))
+    const image = images.has(file)
     return {
       id: createId(),
       file,
       isImage: image,
       previewUrl: image ? URL.createObjectURL(file) : null,
-      local: apiKey === undefined,
+      workspace: !image,
+      local: !image || apiKey === undefined,
     }
   })
   updateDraft(sessionId, (draft) => ({ ...draft, attachments: [...draft.attachments, ...added] }))
   if (apiKey !== undefined) {
-    added.forEach((attachment) => upload(attachment, apiKey))
+    added.filter(item => !item.workspace).forEach((attachment) => upload(attachment, apiKey))
   }
   return null
 }
@@ -100,7 +105,7 @@ export const retryDraftAttachment = (
   apiKey: string
 ) => {
   const attachment = getDraft(sessionId).attachments.find((item) => item.id === attachmentId)
-  if (attachment) {
+  if (attachment && !attachment.workspace) {
     upload(attachment, apiKey)
   }
 }
@@ -121,6 +126,7 @@ export const prepareDraftMessage = (draft: Draft, tasks: Record<string, UploadTa
       id: attachment.id,
       serverId: useCloudFiles && task?.status === 'done' ? task.serverId : null,
       name: attachment.file.name,
+      workspace: attachment.workspace,
       size: attachment.file.size,
       isImage: attachment.isImage,
       mimeType: resolveMimeType(attachment.file),

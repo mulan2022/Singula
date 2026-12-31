@@ -1,6 +1,7 @@
 import { parseTools, type ToolSnapshot } from './sessionTimeline.js'
 import { openClientSecureChannel, type SecureChannel, type Transport } from '@getpaseo/relay/e2ee'
 import { parseRelayPairing, relayClientUrl, type RelayPairing } from './relayPairing.js'
+import { LanSocket } from './lanSocket.js'
 import { DirectLink, createRtcPeer, type Route } from '../../../gateway/src/direct-link.js'
 import type { ModelDelta } from '../../../gateway/src/model-delta.js'
 import type { ToolSummary } from '../../../gateway/src/tool-summary.js'
@@ -123,7 +124,8 @@ export type AgentAccess = { type: 'agent/access/result'; requestId: string; agen
 export type GatewayMessage =
   | AgentAccess
   | { type: 'recall/result'; requestId: string; result: unknown }
-  | { type: 'model/reply'; requestId: string } & (
+  | { type: 'model/reply'; requestId: string; seq?: number } & (
+    | { kind: 'resumed' }
     | { kind: 'missing'; ids: string[] }
     | { kind: 'head'; status: number; sse: boolean }
     | { kind: 'data'; text: string }
@@ -175,8 +177,9 @@ export type GatewayMessage =
   | { type: 'gateway/close'; code?: number; reason?: string; message?: string }
 
 export type GatewayCommand =
-  | { type: 'model/request'; requestId: string; operation: 'models' | 'chat' | 'image'; key: string; body?: string; delta?: ModelDelta }
-  | { type: 'model/cancel'; requestId: string }
+  | { type: 'model/request'; requestId: string; operation: 'models' | 'chat' | 'image'; key: string; body?: string; delta?: ModelDelta; resumeToken?: string }
+  | { type: 'model/cancel'; requestId: string; resumeToken?: string }
+  | { type: 'model/resume' | 'model/ack'; requestId: string; resumeToken: string; after: number }
   | { type: 'recall/request'; requestId: string; library: string; action: string; data: unknown }
   | { type: 'embedding/cancel'; requestId: string }
   | { type: 'agents/list' }
@@ -211,7 +214,8 @@ let relayOffer = ''
 let relayWanted = false
 let modelOnly = false
 export const modelRelayRequested = () => relayWanted && modelOnly
-let relaySocket: WebSocket | null = null
+let relaySocket: WebSocket | LanSocket | null = null
+let directOnly: WebSocket | LanSocket | null = null
 let relayChannel: SecureChannel | null = null
 let relayGeneration = 0
 let relayRetry: number | undefined
@@ -232,9 +236,10 @@ try {
 export const gatewayRoutePolicy = () => preference
 const fixedLan = () => !modelOnly && preference === 'fixed'
 export const gatewayRoute = () => route
-export const pairedGatewayReady = () => relayWanted && !!relayChannel?.isOpen() && (!fixedLan() || route === 'lan')
+export const pairedGatewayReady = () => relayWanted && (!!directOnly || !!relayChannel?.isOpen()) && (!fixedLan() || route === 'lan')
 export const embeddingPeer = () => pairedGatewayReady() && modelOnly ? relayPairing?.publicKey : undefined
-let modelDelta: { known: Set<string> } | undefined
+export const modelGatewayPeer = () => modelRelayRequested() ? relayPairing?.publicKey : undefined
+let modelDelta: { known: Set<string>; resume: boolean } | undefined
 export const gatewayDeltaCache = () => modelDelta
 export const subscribeGatewayRoute = (notify: () => void) => {
   window.addEventListener('singula-code-route', notify)
@@ -246,6 +251,7 @@ const updateRoute = (next: Route | 'offline') => {
   window.dispatchEvent(new Event('singula-code-route'))
 }
 const stopDirect = () => {
+  directOnly = null
   modelDelta = undefined
   direct?.close()
   direct = null
@@ -393,28 +399,31 @@ const relayClosed = (generation: number, code?: number, reason?: string) => {
   }
 }
 
-const openRelay = (generation: number) => {
+const openRelay = (generation: number, skipLan = false) => {
   const pairing = relayPairing
-  if (!pairing || !relayWanted || generation !== relayGeneration) { return }
+  if (!pairing || !relayWanted || generation !== relayGeneration || directOnly || relaySocket) { return }
   const connectionId = crypto.randomUUID()
-  const socket = new WebSocket(relayClientUrl(pairing, connectionId))
+  const lan = !skipLan && !!window.AndroidGatewayLan && (modelOnly || preference !== 'relay')
+  const socket = lan ? new LanSocket(pairing.token) : new WebSocket(relayClientUrl(pairing, connectionId))
+  let established = false
   socket.binaryType = 'arraybuffer'
   relaySocket = socket
   const current = () => generation === relayGeneration && socket === relaySocket && relayWanted
+  const currentSession = () => current() || (directOnly === socket && generation === relayGeneration && relayWanted)
   const deliver = (detail: string) => {
-    if (!current()) { return }
+    if (!currentSession()) { return }
     if (detail.startsWith('{"type":"gateway/config/result",')) {
       try {
         const config = JSON.parse(detail)
         if (config.protocol === 2 && config.modelDelta === 1) {
-          modelDelta ??= { known: new Set() }
+          modelDelta ??= { known: new Set(), resume: config.modelResume === 1 }
         }
       } catch { /* Ignore malformed advertisements. */ }
     }
     window.dispatchEvent(new CustomEvent('android-gateway-event', { detail }))
   }
   const negotiate = (message: string) => {
-    if (direct || typeof RTCPeerConnection !== 'function' || !relayChannel ||
+    if (lan || direct || typeof RTCPeerConnection !== 'function' || !relayChannel ||
         !message.startsWith('{"type":"gateway/config/result",')) { return }
     let config
     try { config = JSON.parse(message) } catch { return }
@@ -429,7 +438,7 @@ const openRelay = (generation: number) => {
       relay: data => { if (current()) { sendOnRelayChannel(channel, data) } },
       deliver,
       changed(next) {
-        if (!current()) { return }
+        if (!currentSession()) { return }
         if (!fixedLan()) { updateRoute(next); return }
         const wasReady = route === 'lan'
         updateRoute(next === 'lan' ? 'lan' : 'waiting-lan')
@@ -445,11 +454,26 @@ const openRelay = (generation: number) => {
     direct.start()
   }
   const handshake = window.setTimeout(() => {
-    if (current() && !relayChannel?.isOpen()) { restartRelay() }
-  }, 20_000)
+    if (current() && !established) { lost(); socket.close() }
+  }, lan ? 3500 : 20_000)
   const lost = (code?: number, reason?: string) => {
     window.clearTimeout(handshake)
-    if (current()) { relayClosed(generation, code, reason) }
+    if (!current()) { return }
+    if (lan && !established) {
+      relaySocket = null
+      relayChannel = null
+      openRelay(generation, true)
+      return
+    }
+    if (direct?.detach(() => relayClosed(generation, code, reason))) {
+      directOnly = socket
+      relaySocket = null
+      relayChannel = null
+      relayChunkBuffers.clear()
+      relaySendQueue = Promise.resolve()
+      return
+    }
+    relayClosed(generation, code, reason)
   }
   const pendingWire: Array<string | ArrayBuffer> = []
   let socketOpen = false
@@ -466,13 +490,13 @@ const openRelay = (generation: number) => {
     socketOpen = true
     for (const data of pendingWire.splice(0)) { socket.send(data) }
   }
-  socket.onmessage = (event) => {
+  socket.onmessage = (event: MessageEvent) => {
     const isBinary = event.data instanceof ArrayBuffer
     if (typeof event.data === 'string' || isBinary) {
       transport.onmessage?.({ data: event.data as string | ArrayBuffer, isBinary })
     }
   }
-  socket.onclose = (event) => {
+  socket.onclose = (event: CloseEvent) => {
     transport.onclose?.(event.code, event.reason)
     lost(event.code, event.reason)
   }
@@ -485,8 +509,9 @@ const openRelay = (generation: number) => {
       onopen: () => {
         if (!current()) { return }
         window.clearTimeout(handshake)
+        established = true
         relayAttempt = 0
-        if (fixedLan()) {
+        if (fixedLan() && !lan) {
           updateRoute('waiting-lan')
           if (relayChannel) {
             sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'hello', token: pairing.token, lanOnly: 1 }))
@@ -494,7 +519,7 @@ const openRelay = (generation: number) => {
           }
           return
         }
-        updateRoute('relay')
+        updateRoute(lan ? 'lan' : 'relay')
         if (relayChannel) {
           sendOnRelayChannel(relayChannel, JSON.stringify({ type: 'hello', token: pairing.token }))
           if (modelOnly) {
@@ -514,7 +539,7 @@ const openRelay = (generation: number) => {
           const assembled = reassembleRelayMessage(data)
           if (assembled !== null && !direct?.receive(assembled)) {
             negotiate(assembled)
-            if (fixedLan() && !assembled.startsWith('{"type":"gateway/config/result",') &&
+            if (!lan && fixedLan() && !assembled.startsWith('{"type":"gateway/config/result",') &&
               !assembled.startsWith('{"type":"error",')) { return }
             deliver(assembled)
           }
@@ -541,7 +566,7 @@ export const restartRelay = () => {
 
 const ensureRelayAliveNow = () => {
   if (!relayWanted || !relayPairing || document.visibilityState !== 'visible') { return }
-  if (relayChannel?.isOpen()) { return } // Preserve DirectLink's retry delay on focus/visibility changes.
+  if (directOnly || relayChannel?.isOpen()) { return } // Preserve an active direct session.
   if (relayRetry !== undefined) {
     window.clearTimeout(relayRetry)
     relayRetry = undefined
@@ -587,7 +612,7 @@ export const selectGatewayRoute = (next: string) => {
   if (!relayWanted || modelOnly) { return }
   // Auto and relay share an authenticated session. LAN-only changes the handshake
   // and must never drain pending data into a relay after the policy change.
-  if (previous !== 'fixed' && next !== 'fixed' && relayChannel?.isOpen()) {
+  if (previous !== 'fixed' && next !== 'fixed' && !(relaySocket instanceof LanSocket) && relayChannel?.isOpen()) {
     if (next === 'relay') {
       direct?.useRelay()
       updateRoute('relay')
@@ -621,15 +646,20 @@ export const sendGatewayCommand = (
   if ((command.type === 'recall/request' || command.type === 'embedding/cancel') && !embeddingPeer()) {
     throw new DownloadInterrupted()
   }
-  if ((command.type === 'model/request' || command.type === 'model/cancel') && !pairedGatewayReady()) {
+  if (command.type.startsWith('model/') && !pairedGatewayReady()) {
     throw new DownloadInterrupted()
   }
-  const json = JSON.stringify(relayWanted && (modelOnly || preference !== 'relay') && command.type === 'gateway/config' &&
+  const nativeLan = relaySocket instanceof LanSocket
+  const json = JSON.stringify(relayWanted && !nativeLan && (modelOnly || preference !== 'relay') && command.type === 'gateway/config' &&
     command.protocol === 2 && typeof RTCPeerConnection === 'function' ? { ...command, direct: 1 } : command)
   if (relayWanted) {
+    if (directOnly) {
+      if (direct?.send(json)) { return }
+      throw new DownloadInterrupted()
+    }
     // The protected relay is for pairing and WebRTC negotiation only in LAN lock.
     // Never enqueue a prompt or retry an unconfirmed command through another route.
-    if (fixedLan()) {
+    if (fixedLan() && !nativeLan) {
       if (route === 'lan' && direct?.send(json)) { return }
       if (command.type === 'agents/list' || command.type === 'sessions/active') { return }
       throw new DownloadInterrupted()
@@ -669,17 +699,19 @@ export const parseGatewayMessage = (detail: string): GatewayMessage | null => {
     if (type === 'model/reply') {
       const { requestId, kind, status, sse, text, code } = value
       if (typeof requestId !== 'string') { return null }
+      const seq = typeof value.seq === 'number' && Number.isSafeInteger(value.seq) && value.seq > 0 ? value.seq : undefined
+      if (kind === 'resumed') { return { type, requestId, kind } }
       if (kind === 'missing' && Array.isArray(value.ids) && value.ids.length > 0 && value.ids.length <= 8192 &&
           value.ids.every(id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id))) {
         return { type, requestId, kind, ids: value.ids }
       }
       if (kind === 'head' && typeof status === 'number' && Number.isInteger(status) &&
           status >= 200 && status <= 599 && typeof sse === 'boolean') {
-        return { type, requestId, kind, status, sse }
+        return { type, requestId, kind, status, sse, seq }
       }
-      if (kind === 'data' && typeof text === 'string') { return { type, requestId, kind, text } }
-      if (kind === 'end') { return { type, requestId, kind } }
-      if (kind === 'error' && typeof code === 'string') { return { type, requestId, kind, code } }
+      if (kind === 'data' && typeof text === 'string') { return { type, requestId, kind, text, seq } }
+      if (kind === 'end') { return { type, requestId, kind, seq } }
+      if (kind === 'error' && typeof code === 'string') { return { type, requestId, kind, code, seq } }
       return null
     }
     if (type === 'gateway/proxy' && typeof value.unavailable === 'boolean') { return { type, unavailable: value.unavailable } }
@@ -995,7 +1027,7 @@ const requestBlock = (
     }
   }
   // Wait for a new authenticated connection without queuing a stale request after cancellation.
-  let waiting = relayWanted && !relayChannel?.isOpen()
+  let waiting = relayWanted && !pairedGatewayReady()
   const unsubscribe = subscribeGatewayMessages((message) => {
     if (message.type === 'gateway/close') {
       if (relayWanted && !waiting) {

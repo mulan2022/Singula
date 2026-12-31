@@ -21,6 +21,7 @@ export declare class DirectLink {
     changed(route: Route): void
   })
   start(): void
+  detach(onLost: () => void): boolean
   useRelay(): void
   receive(data: string): boolean
   send(data: string): boolean

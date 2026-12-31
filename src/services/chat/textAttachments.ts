@@ -1,5 +1,5 @@
 import { DOCX_MIME, PYTHON_MIME, XLSX_MIME, type LocalTextMime } from '../attachments.js'
-import { readArchive } from './history/zipReader.js'
+import { readArchive, type ArchiveSource } from './history/zipReader.js'
 import { decodeText, readOfficeXml } from './officeXml.js'
 import { readSpreadsheetText } from './spreadsheetAttachments.js'
 
@@ -59,14 +59,14 @@ const excerpt = (text: string, limit: number, partial = false) => ({
   truncated: partial || text.length > limit,
 })
 
-const readWordBody = async (file: Blob, signal: AbortSignal) => {
+export const readWordBody = async (file: ArchiveSource, signal: AbortSignal) => {
   for await (const entry of readArchive(file, (path) => path === DOCX_BODY)) {
     return readOfficeXml(entry, signal)
   }
   throw new Error('Word document body is missing')
 }
 
-const readWordText = async (file: Blob, limit: number, signal: AbortSignal) => {
+const readWordText = async (file: ArchiveSource, limit: number, signal: AbortSignal) => {
   const root = await readWordBody(file, signal)
   const namespace = root.namespaceURI ?? ''
   const body = root.getElementsByTagNameNS(namespace, 'body')[0]
@@ -98,7 +98,7 @@ const readWordText = async (file: Blob, limit: number, signal: AbortSignal) => {
   return excerpt(parts.join(''), limit)
 }
 
-export const readTextAttachment = async (file: Blob, mime: LocalTextMime, limit: number, signal: AbortSignal) => {
+export const readTextAttachment = async (file: ArchiveSource, mime: LocalTextMime, limit: number, signal: AbortSignal) => {
   signal.throwIfAborted()
   if (limit <= 0) {
     return { text: '', truncated: file.size > 0 }
@@ -109,7 +109,8 @@ export const readTextAttachment = async (file: Blob, mime: LocalTextMime, limit:
   if (mime === XLSX_MIME) {
     return readSpreadsheetText(file, limit, signal)
   }
-  const bytes = new Uint8Array(await file.slice(0, limit * 4 + 4).arrayBuffer())
+  const end = Math.min(file.size, limit * 4 + 4)
+  const bytes = file instanceof Blob ? new Uint8Array(await file.slice(0, end).arrayBuffer()) : await file.read(0, end)
   signal.throwIfAborted()
   const partial = bytes.length < file.size
   const text = mime === PYTHON_MIME ? decodePythonText(bytes, partial) : decodeText(bytes, partial)

@@ -2,7 +2,7 @@
 
 # Singula
 
-**一部手机连上自己电脑的端到端加密中枢，同时掌控五大 CLI 编程助手（Singula Code）与全能原生 AI 伴侣（Singula Chat）。**
+**用 Singula Chat 在手机上直连模型 API。需要本地运行代码时加装手机沙箱，需要远程使用电脑时再连接 Gateway。**
 
 [English](README.md) · **简体中文** · [Singula Code 文档](singula-code/README.md) · [模型隧道文档](docs/gateway-model-api.md) · [图文 RAG 文档](docs/semantic-recall.md)
 
@@ -17,12 +17,15 @@
 
 ---
 
-## 一套中枢，两大独立 App
+## 选哪些安装包？
+
+**只聊天，下载 [Singula-0.2.7.apk](https://github.com/mulan2022/Singula/releases/download/v0.2.7/Singula-0.2.7.apk) 即可。** 文件预览、交互式 HTML 和直连模型 API 都不需要沙箱或电脑。
 
 | 组件 | 定位 | 形态 / 路径 |
 | :--- | :--- | :--- |
-| **Singula Code** `v0.1.11` | 手机端统一编程工作台，随时接管电脑上的 5 大 AI Coding Harness | 独立 Android App（`local.singula.code`）· [`singula-code/`](singula-code/) |
-| **Singula Chat** `v0.2.6` | 原生 AI 伴侣：多厂商 API + 电脑订阅额度直连 + 图文 RAG + 悬浮球 / OCR / 相机 / 日记 | 独立 Android App（`local.deepseek.chat`）· [`src/`](src/) |
+| **Singula Code** `v0.1.12` | 手机端统一编程工作台，随时接管电脑上的 5 大 AI Coding Harness | 独立 Android App（`local.singula.code`）· [`singula-code/`](singula-code/) |
+| **Singula Chat** `v0.2.7` | 原生 AI 伴侣：多厂商 API + 电脑订阅额度直连 + 图文 RAG + 悬浮球 / OCR / 相机 / 日记 | 独立 Android App（`local.deepseek.chat`）· [`src/`](src/) |
+| **[Singula 手机沙箱](https://github.com/mulan2022/Singula/releases/download/v0.2.7/Singula-Sandbox-0.1.3.apk)（可选）** `v0.1.3` | 在手机本地运行 Python、Node.js 和 Shell，按对话保留工作文件，无需 Gateway | Android 11+、ARM64 · [使用与构建说明](sandbox-android/) |
 | **Singula Gateway** | 电脑端端到端加密中枢，无需公网 IP，一套配对同时驱动 Code 与 Chat | 本机 Node.js 24+ 服务 · [`gateway/`](gateway/) |
 
 **已有 Singula Chat 的用户**请先把重要对话另存到应用外，再直接覆盖安装。首次迁移时保持应用打开。卸载或清除数据也会删除本机快照。[升级与恢复说明](docs/local-history-recovery.md)
@@ -79,9 +82,9 @@
 
 ## 快速开始
 
-1. **启动电脑端中枢**：在电脑上运行 `gateway/start-gateway.cmd`（需 Node.js 24+），终端会显示配对码与二维码。
-2. **安装手机 App**：从 [GitHub Releases](https://github.com/mulan2022/Singula/releases) 安装 **Singula Code** 和/或 **Singula Chat**。
-3. **扫码配对**：在 App 中扫码或输入配对码，即可立即远程控制五大编程助手，并在 Chat 中启用订阅模型与图文 RAG。
+1. **用手机聊天**。安装 Chat，在「设置 → 模型与 API」选择服务商并配置 API Key。直连模式需要网络，无需配对电脑。
+2. **可选，运行本地脚本**。从[同一版本发布页](https://github.com/mulan2022/Singula/releases/tag/v0.2.7)加装沙箱，打开一次，回到 Chat 的「设置 → 手机工具」开启「手机沙箱」并点「本机自检」。选择支持工具调用的模型。脚本输出会交给模型，沙箱联网默认关闭，按文件夹单独开启。
+3. **可选，连接电脑**。使用 Singula Code、电脑订阅通道或向量检索时，在电脑安装 Node.js 24+，运行 `gateway/start-singula.cmd` 或 `bash gateway/start-singula.sh`，按提示配对。
 
 ### 本地构建
 

@@ -1,0 +1,20 @@
+Singula Sandbox 0.1.3 adapts Astra Offline Workspace 0.1.1 for Singula, with a distinct package, service caller, signing identity and launcher.
+
+Astra Offline Workspace 0.1.0
+
+This project builds a local, personal-use Android package. Its archive embeds unmodified
+ARM64 PRoot, talloc, PRoot loader, mikarun, and the Alpine 3.22.7 packages and Python
+wheels from Mika revision e128399ef411c67ed0a79c518dbc8e9e2469c94b.
+Upstream https://github.com/wangzan101/Mika/tree/e128399ef411c67ed0a79c518dbc8e9e2469c94b
+Mika is licensed under Apache 2.0. The Java integration adapts the launcher arguments
+and /proc fallback configuration described by ProcRunner.kt and RootfsInstaller.kt.
+Changes include a different streaming image layout, optional networking, separate app
+identity, signed Core IPC, restricted file transfers and a new per-space root lifecycle.
+
+Component licenses are separate. The APK's assets/notices folder includes the upstream
+LICENSE, GPL/LGPL license texts, THIRD_PARTY_NOTICES.md, native launcher source,
+Alpine package manifest and pinned source and wheel manifests. The upstream project
+also includes tools/sandbox and its PRoot patches, build recipes, runtime source tooling,
+and license information. The supplied manifests and URLs are not a full source release.
+Before distributing binaries externally, prepare the corresponding source archives,
+licenses and build instructions for the exact binaries under their respective terms.

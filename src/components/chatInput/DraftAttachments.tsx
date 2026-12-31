@@ -1,5 +1,8 @@
 import clsx from 'clsx'
-import { memo } from 'react'
+import { memo, useMemo, useState } from 'react'
+import { isHtmlFile } from '../../services/chat/htmlPlayer.js'
+import { getActiveFolderId } from '../../services/chat/folderStorage.js'
+import { FilePreview } from '../files/FilePreview.js'
 import { useTranslate } from '../../i18n/index.js'
 import { useUploads, type UploadTask } from '../../services/attachments.js'
 import type { DraftAttachment } from '../../services/chat/drafts.js'
@@ -53,6 +56,10 @@ const AttachmentItem = ({
   onRemove: () => void
 }) => {
   const t = useTranslate()
+  const [preview, setPreview] = useState(false)
+  const html = useMemo(() => isHtmlFile(item.file.name) ? {
+    id: item.id, name: item.file.name, size: item.file.size, mimeType: 'text/html', isImage: false, serverId: null,
+  } : null, [item])
   const task = useUploads((state) => useCloudFiles && !item.local ? state.tasks[item.id] ?? UPLOADING : undefined)
   const status = task?.status ?? 'done'
   const error = task?.status === 'error' ? t(task.error.key, task.error.params) : undefined
@@ -92,13 +99,18 @@ const AttachmentItem = ({
       </button>
     </div>
   ) : (
-    <FileCard
-      name={item.file.name}
-      size={item.file.size}
-      status={status}
-      error={error}
-      onRetry={retry}
-      onRemove={onRemove}
-    />
+    <>
+      <FileCard
+        name={item.workspace ? t('workspaceFile') + item.file.name : item.file.name}
+        size={item.file.size}
+        status={status}
+        error={error}
+        onRetry={retry}
+        onRemove={onRemove}
+        onOpen={html ? () => setPreview(true) : undefined}
+      />
+      {preview && html && <FilePreview folder={getActiveFolderId()} file={html} draftHtml={item.file}
+        onClose={() => setPreview(false)} />}
+    </>
   )
 }

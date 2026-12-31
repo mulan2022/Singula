@@ -737,11 +737,18 @@ export async function* streamProviderMessage(
     if (client?.claudeBaseTools?.length && client.execute && supportsClaudeToolChanges(selection, base) &&
       messages.some(({ role }) => role === 'claude_tool_context')) {
       const baseTools = client.claudeBaseTools
+      let visibleCount = client.tools.length
       const toolHistory = messages.flatMap<MessageParam>((message) => message.role === 'claude_tool_context' ? [message]
         : providerMessages([message]).map(({ role, content }) => role === 'assistant'
           ? { role, content: [{ type: 'text', text: content }] }
           : { role, content: typeof content === 'string' ? [{ type: 'text', text: content }] : content }))
       const stream = async function* (next: MessageParam[], allowTools: boolean) {
+        // Keep the user-turn snapshot immutable. Inline additions belong after the
+        // search result, never before the model call that requested discovery.
+        if (client.tools.length > visibleCount) {
+          next.push({ role: 'claude_tool_context', content: { instructions: client.instructions, tools: [...client.tools] } })
+          visibleCount = client.tools.length
+        }
         const response = await providerRequest(selection, apiKey, base, {
           messages: applyClaudeToolChanges(next, baseTools, allowTools),
           tools: baseTools,
@@ -852,12 +859,12 @@ async function* streamCompatibleTools(
   const compatible = compatibleHistory(history, selection.provider)
   const conversation: unknown[] = selection.provider === 'openai'
     ? [...compatible] : [{ role: 'system', content: instructions }, ...compatible]
-  const definitions = tools.map(({ name, description, input_schema: parameters }) => {
-    const definition = { name, description, parameters }
-    return responses ? { type: 'function', strict: false, ...definition } : { type: 'function', function: definition }
-  })
   for (let step = 0; ; step += 1) {
     rounds?.beforeRequest()
+    const definitions = tools.map(({ name, description, input_schema: parameters }) => {
+      const definition = { name, description, parameters }
+      return responses ? { type: 'function', strict: false, ...definition } : { type: 'function', function: definition }
+    })
     const allowTools = step < (rounds?.max ?? 4)
     const turn: CompatibleTurn = { text: '', reasoning: '', calls: new Map(), output: [], toolStop: false }
     const payload = responses
@@ -903,6 +910,11 @@ async function* streamCompatibleTools(
         throw new ApiError('protocol', { key: 'providerInvalidStream' })
       }
       const result: ToolResultBlock = await execute({ type: 'tool_use', id, name, input: toolInput(args) })
+      // Chat Completions and Responses lack the Messages API's is_error field.
+      // Keep failures in the tool output, never append the original user text as a retry.
+      if (result.is_error && typeof result.content === 'string') {
+        result.content = 'Tool error (' + name + '): ' + result.content
+      }
       if (grok || !responses) {
         const parts = typeof result.content === 'string' ? [] : result.content
         const withImages = parts.some((part) => part.type === 'image')

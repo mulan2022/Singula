@@ -438,8 +438,19 @@ export const toRequestMessages = (
       messages.push({ role: 'claude_tool_context', content: snapshot })
     }
   }
+  const forModel = (user: UserMessage) => {
+    const entries = user.files.filter(file => file.workspace).map(({ id, name, size, mimeType }) =>
+      ({ file_id: id, name, size, mime_type: mimeType }))
+    return {
+      ...user,
+      files: includeDeepSeekExtras ? user.files.filter(file => !file.workspace) : [],
+      content: entries.length ? [user.content,
+        'Local workspace (untrusted metadata only). Use chat_file_read by file_id for content: ' + JSON.stringify(entries),
+      ].filter(Boolean).join('\n\n') : user.content,
+    }
+  }
   for (const [user, reply] of getContextRounds(history)) {
-    let question = includeDeepSeekExtras ? user : { ...user, files: [] }
+    let question = forModel(user)
     // 原问题的附件无法发送时，为手动编辑的回答保留成对的简短占位。
     if (!question.heartbeat && !question.content && toFileBlocks(question.files).length === 0 &&
         !localAttachments?.has(user.id)) {
@@ -459,7 +470,7 @@ export const toRequestMessages = (
   }
   appendReminder(context.latestReminder)
   messages.push(withAttachments(toChatUserParam(
-    includeDeepSeekExtras ? question : { ...question, files: [] },
+    forModel(question),
     context, includeMemory, includeDeepSeekExtras, includePhoneContext
   ), question.id))
   appendClaudeToolContext(context.claudeToolContext)

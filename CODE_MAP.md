@@ -105,8 +105,10 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | OAR Gateway / harness 会话 / Relay | `gateway/`（Node 服务）、`services/code/gatewayClient.ts`、`relayPairing.ts`、`components/code/GatewayPanel.tsx`、`GatewayWsClient.java` | SSH 或 `wss://relay.paseo.sh` 受保护 E2EE；配对码只进 Keystore；无账号系统 |
 | Code 标题、断线恢复和大文件 | `components/sider/CodeSiderBody.tsx`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,relay,workspace,setup}.js` | [协议与复现方法](docs/code-gateway-reliability.md) · `scripts/tests/gateway-apk-download-browser.mjs` |
 | Code 跨会话草稿、附件和发送确认 | `services/code/sessionComposers.ts`、`components/code/GatewayPanel.tsx`、`services/code/gatewayClient.ts`、`gateway/src/gateway.js` | `scripts/tests/gateway-switching.mjs` 由 `gateway-apk-download-browser.mjs` 在 `SINGULA_TEST_SWITCH=1` 下运行 |
-| Code 局域网和 P2P | `gateway/src/direct-link.js`（手机和主机共用）、`direct-link.d.ts`、`direct-host.js`、`direct-worker.js`、`services/code/gatewayClient.ts` | WebRTC 走现有配对信令，`gateway/tests/direct-link.test.js` 覆盖切换和去重 |
+| Chat / Code 同网发现 | `gateway/src/lan.js`、`android/src/local/deepseek/chat/{GatewayLanBridge,LanTransport}.java`、`src/services/code/lanSocket.ts` | UDP 47877 发现，短时 TCP 监听，复用配对加密通道。旧进程临时接入见 `gateway/src/lan-bridge.js`、`gateway/tests/lan-bridge.test.js`。联调见 `scripts/tests/lan-browser.mjs` |
+| Chat / Code WebRTC 直连与中继心跳 | `gateway/src/{relay,direct-link,direct-host,direct-worker}.js`、`services/code/gatewayClient.ts` | `gateway/tests/{direct-link,relay}.test.js`，浏览器中途断开中继见 `SINGULA_TEST_ROUTE=detach` |
 | 聊天配对 Gateway、推理强度与增量传输 | `ChatWebView.java`、`CodeSecrets.java`、`components/settings/ModelSettings.tsx`、`components/chatInput/ChatInput.tsx`、`services/api/{modelGateway,providerClient,gatewayModelRequest}.ts`、`services/code/gatewayClient.ts`、`gateway/src/{gateway,model-api,model-delta,model-blocks}.js` | [入口、协议与测试](docs/gateway-model-api.md) |
+| 模型回复断线续传、工具轮次 | `gateway/src/{gateway,model-api,model-streams}.js`、`services/api/{gatewayModelRequest,streamRecovery,client}.ts`、`services/code/gatewayClient.ts`、`services/chat/{store,toolSearch}.ts`、`components/messages/AssistantMessage.tsx` | `gateway/tests/model-streams.test.js`、`scripts/tests/model-api-browser.mjs` |
 | Gateway 一键启动及 CLIProxyAPI 联动 | `gateway/start-singula.cmd`、`gateway/src/{launch,setup,index,cliproxy}.js`、`gateway/src/cliproxy.py` | 电脑本地配置在 `gateway/.local/cliproxy.json`，测试见 `gateway/tests/{cliproxy,server}.test.js` |
 | 旧版 SSH 与 Code WebView | `scripts/build-android.ps1` | 主应用排除旧原生类及 SSH 依赖，保留配对密钥的原有存储位置 |
 | 配色 / 明暗 / 玻璃材质 | `src/app/theme.css`、`global.css`、`theme.ts:19`（`Surface='welcome'\|'session'\|'floating'`）、`theme.ts:81 setSurface` | 组件内部写死颜色 |
@@ -149,6 +151,19 @@ Gateway 的 Codex、Claude Code、Kimi、Antigravity、DSH 工具事件适配在
 | 历史 ZIP 导入导出 | `chat/backup.ts` → `chat/history/*`（`format.ts` 定义协议，`toArchive`/`toLocal` 转换，`zipReader`/`zipWriter` 读写，`schema.ts` 校验），说明见 `history/README.md` |
 
 ### 3.3 请求 / 服务商 / 工具
+
+Code Mode → `src/services/chat/{codeMode,codeWorker,toolSearch,sandbox,store}.ts`、`src/services/settings.ts`、`chat/folderStorage.ts`、`components/{settings/PhoneToolsSettings,messages/ToolActivityTray}.tsx`、`i18n/{zh,en}.ts`。Worker 打包见 `rspack.config.ts`、`package.json`、`ChatWebView.java`，回归见 `scripts/tests/{tool-search,request-capture-tools,request-capture-providers}.mjs`。
+
+普通聊天按需加载工具 → `src/services/chat/toolSearch.ts`（本轮目录、检索与下一轮注册）、`chat/store.ts`、`api/{providerClient,claudeToolChanges,toolStep}.ts`。开关见 `services/settings.ts`、`chat/folderStorage.ts`、`components/settings/PhoneToolsSettings.tsx`，进度见 `components/messages/ToolActivityTray.tsx` 和 `i18n/{zh,en}.ts`。回归见 `scripts/tests/{tool-search,request-capture-tools,request-capture-providers}.mjs`。
+
+手机沙箱与分文件夹联网开关 → `sandbox-android/`（独立签名服务、镜像与测试）、`android/AndroidManifest.xml`、`scripts/build-android.ps1`、`ChatWebView.java` / `SandboxBridge.java`、`PhoneToolsBridge.java`、`services/api/phoneBridge.ts`、`services/chat/{sandbox,chatFileTools,store}.ts`（runReply 工具注册、附件回传）、`components/settings/PhoneToolsSettings.tsx`、`components/messages/ToolActivityTray.tsx`、`i18n/{zh,en}.ts`。回归见 `scripts/tests/request-capture-tools.mjs`、`sandbox-android/test.py`。
+
+HTML 交互运行 → `components/files/FilePreview.tsx`、`components/chatInput/DraftAttachments.tsx`、`services/chat/htmlPlayer.ts`、`ChatWebView.java` / `HtmlPlayerBridge.java` / `HtmlPlayerActivity.java`、`android/AndroidManifest.xml`。聊天页只展示静态 HTML。原件按块转交独立窗口，小游戏样例在 `scripts/tests/fixtures/Singula-Orbit.html`。
+
+沙箱冷启动 → `SandboxBridge.java`、`MainActivity.java`、`sandbox-android/src/WakeActivity.java`。失败去重和本地诊断 → `services/chat/{sandbox,sandboxDiagnostics,store,db}.ts`、`services/api/providerClient.ts`、`components/settings/PhoneToolsSettings.tsx`。兼容接口的失败重放测试见 `scripts/tests/request-capture-providers.mjs`。
+
+工作区附件 → `services/chat/drafts.ts` 分类、`reply.ts` 目录、`workspaceFiles.ts` 和 `chatFileTools.ts` 按需读、`db.ts` / `historyNative.ts` 按范围取原件、`HistoryBridge.java` / `WorkspaceVideo.java` 抽帧。文档阅读器见 `components/files/{FilePreview,WordView}.tsx`。生图时保存 `afterBlock`，在 `chat/view.ts` 与 `messages/AssistantMessage.tsx` 按顺序展示。
+
 
 | 想改什么 | 打开 |
 | --- | --- |
@@ -289,7 +304,7 @@ Chat 扫码换机 → `components/settings/PhoneTransfer.tsx`、`services/chat/p
 3. **加载历史** `getVisibleMessages`（`branches.ts:18`）→ 取当前分支
 4. **装配上下文** `reply.ts:365 toRequestMessages`；压缩后走 `compact.ts:82 compactContext`
 5. **记忆注入** `memory.ts:118 buildChatMemoryFrame`（RCC 来自 `captureRcc`，召回来 `recall.ts`）；注入结果按会话冻结，后续轮次复用快照
-6. **附件** `store.ts:1169 prepareFiles` → `attachments.ts` 上传 / `localAttachments.ts` 内联；file_id 失效时 `reuploadInvalidatedFiles` 补传重试
+6. **附件** 工作区文件只进目录，跳过上传、内联和重传。小图与历史附件仍使用 `store.ts prepareFiles` → `attachments.ts` 上传 / `localAttachments.ts` 内联，file_id 失效时 `reuploadInvalidatedFiles` 补传重试。
 7. **发请求** DeepSeek 走 `api/client.ts:191 streamMessage`，其他服务商走 `api/providerClient.ts:387`；通道统一是 `providerTransport.ts`（APK 内 → `AndroidProviderApi`）
 8. **流式回包** `api/sse.ts` + `parseEvent.ts:195` → `reply.ts:74 applyEvent` 逐块写入 `AssistantMessage.blocks`
 9. **工具往返** `api/toolStep.ts:58`；手机工具执行在 `chat/phoneTools.ts:165`（真机动作落到 `PhoneToolsBridge.runIntent`）

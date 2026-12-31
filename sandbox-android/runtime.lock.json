@@ -1,0 +1,75 @@
+{
+  "commit": "e128399ef411c67ed0a79c518dbc8e9e2469c94b",
+  "artifacts": {
+    "LICENSE": {
+      "path": "LICENSE",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "packages.json": {
+      "path": "app/src/main/assets/runtime/packages.json",
+      "bytes": 24091,
+      "sha256": "20cd45fda0a8a15e58ce18b1ec69c3705f3dc35b02d1e6cd407ecfaaa38e6651"
+    },
+    "rootfs.tar.xz": {
+      "path": "app/src/main/assets/runtime/rootfs.tar.xz",
+      "bytes": 60659132,
+      "sha256": "7b1a5d5e336142c87098e4664a2f4a5babb2a860e5299ed0025581d2c7dbd866"
+    },
+    "mikarun.c": {
+      "path": "app/src/main/cpp/mikarun/mikarun.c",
+      "bytes": 30758,
+      "sha256": "a4bb835a13b7dd7701370f72f076746ab34d43bcbf4cb3116caf8a4ba5e251ad"
+    },
+    "libmikarun.so": {
+      "path": "app/src/main/jniLibs/arm64-v8a/libmikarun.so",
+      "bytes": 20312,
+      "sha256": "3daa38a1543aed7c93e605f6df585c3e2d169d56f00c556d8726a93eadab477a"
+    },
+    "libproot.so": {
+      "path": "app/src/main/jniLibs/arm64-v8a/libproot.so",
+      "bytes": 181824,
+      "sha256": "3184f54e363b560f128ce888c69d434fa6bfe80293c9fff47108456e79e48fe2"
+    },
+    "libproot_loader.so": {
+      "path": "app/src/main/jniLibs/arm64-v8a/libproot_loader.so",
+      "bytes": 17672,
+      "sha256": "a73384d2f78b535936401ddee33909ae91966812e56437a16486934e0faa588c"
+    },
+    "GPL-2.0.txt": {
+      "path": "licenses/GPL-2.0.txt",
+      "bytes": 18092,
+      "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    },
+    "GPL-3.0.txt": {
+      "path": "licenses/GPL-3.0.txt",
+      "bytes": 35147,
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    "LGPL-3.0.txt": {
+      "path": "licenses/LGPL-3.0.txt",
+      "bytes": 7651,
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "path": "licenses/THIRD_PARTY_NOTICES.md",
+      "bytes": 33527,
+      "sha256": "e74a09439c2ab4d2207b1d9b032a09046d5854b1cd05ee6f3c7a29d13546c4dc"
+    },
+    "runtime-pip-requires.lock": {
+      "path": "tools/sandbox/runtime/pip-requires.lock",
+      "bytes": 9729,
+      "sha256": "9f5181fcebd274bb871dba2f1417c30271de5eb889e263506a2528dcacadffd1"
+    },
+    "runtime-sources.lock": {
+      "path": "tools/sandbox/runtime/sources.lock",
+      "bytes": 11164,
+      "sha256": "f486ee8491e2914a4efe3e6d440384ca90662a9f4298645273044eeab93ccba5"
+    },
+    "sources.lock": {
+      "path": "tools/sandbox/sources.lock",
+      "bytes": 301,
+      "sha256": "64dd8e679444f6d41c7524750c8ad4bb1c43e93f04bc09c2ce1df6c79a0525e5"
+    }
+  }
+}

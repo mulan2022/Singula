@@ -39,6 +39,23 @@ function pair(t, mode = 'lan') {
   return { left, right, flush, connect };
 }
 
+test('active direct connection survives signaling loss without replaying onto a new session', t => {
+  const { left, right, connect } = pair(t);
+  let lost = 0;
+  assert.equal(left.link.detach(() => lost++), false);
+  connect();
+  for (const side of [left, right]) assert(side.link.detach(() => lost++));
+  right.link.send('stream tail');
+  left.callbacks.packet(right.direct.shift());
+  right.callbacks.packet(left.direct.shift());
+  assert.deepEqual(left.incoming, ['stream tail']);
+  left.link.send('unconfirmed turn');
+  left.callbacks.fail();
+  assert.equal(lost, 1);
+  assert.equal(left.relay.length, 0);
+  assert.equal(left.link.send('stale'), false);
+});
+
 test('direct handoff drains the relay first and ignores stale channels', t => {
   const { left, right, flush } = pair(t);
   left.link.start();

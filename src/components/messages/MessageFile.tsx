@@ -9,12 +9,14 @@ import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { showToast } from '../base/toastState.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
+import { FilePreview } from '../files/FilePreview.js'
 import styles from './MessageFile.module.css'
 
 /** 原件从 IndexedDB 读出并生成本地地址；undefined 表示加载中，null 表示原件缺失。 */
-const useFileUrl = (folderId: string, id: string) => {
+const useFileUrl = (folderId: string, id: string, lazy: boolean) => {
   const [fileUrl, setFileUrl] = useState<{ folderId: string; id: string; url: string | null } | null>(null)
   useEffect(() => {
+    if (lazy) { return }
     let objectUrl: string | null = null
     let cancelled = false
     loadFile(folderId, id).then((blob) => {
@@ -29,7 +31,7 @@ const useFileUrl = (folderId: string, id: string) => {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [folderId, id])
+  }, [folderId, id, lazy])
   return fileUrl?.folderId === folderId && fileUrl.id === id ? fileUrl.url : undefined
 }
 
@@ -65,7 +67,8 @@ export const MessageFile = ({
   download?: boolean
 }) => {
   const t = useTranslate()
-  const url = useFileUrl(folderId, file.id)
+  const url = useFileUrl(folderId, file.id, !file.isImage)
+  const [reading, setReading] = useState(false)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const upload = useUploadState(file)
   const uploading = upload?.status === 'uploading'
@@ -75,7 +78,7 @@ export const MessageFile = ({
 
   const retry = retryable ? onRetry : null
   const openFile = () => {
-    if (generated || download || isAndroidApp()) {
+    if (file.workspace || generated || download || isAndroidApp()) {
       void loadFile(folderId, file.id)
         .then((blob) => blob && saveLocalFile(file.name, blob))
         .catch((error: unknown) => showToast(error instanceof Error ? error.message : String(error)))
@@ -176,13 +179,16 @@ export const MessageFile = ({
   }
 
   return (
+    <>
     <FileCard
-      name={file.name}
+      name={file.workspace ? t('workspaceFile') + file.name : file.name}
       size={file.size}
       status={uploading ? 'uploading' : failed ? 'error' : 'done'}
       error={errorText}
       onRetry={retry ?? undefined}
-      onOpen={url && !upload ? openFile : undefined}
+      onOpen={!upload ? () => setReading(true) : undefined}
     />
+    {reading && <FilePreview folder={folderId} file={file} onClose={() => setReading(false)} />}
+    </>
   )
 }

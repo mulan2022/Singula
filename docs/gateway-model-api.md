@@ -6,7 +6,40 @@ Windows 上双击 Gateway 目录的 `start-singula.cmd`。已配置 `.local/clip
 
 手机进入「设置 → 模型与 API → 自定义 / OpenAI 兼容 → 使用已配对的 Gateway」。第一次使用时粘贴电脑生成的 `sgr1.` 配对码并点「连接」。从旧版升级会沿用主应用的加密配对。手动断开后再次点「连接」即可恢复。填写电脑控制台中的 sk-local- 密钥，获取模型，选择聊天模型并保存。配对的电脑会收到密钥和完整对话，请只连接受信任的电脑。
 
-主应用独立建立与电脑的加密连接，无需运行 Singula Code。聊天连接不查询编程助手或代码会话，也不改动编程任务的超时时间。数据可走局域网、P2P 或加密中继。仅向本机 127.0.0.1:8317 转发模型列表、聊天和生图请求。常规 HTTPS 服务商不经此通道。
+主应用独立建立与电脑的加密连接，无需运行 Singula Code。聊天连接不查询编程助手或代码会话，也不改动编程任务的超时时间。仅向本机 127.0.0.1:8317 转发模型列表、聊天和生图请求。常规 HTTPS 服务商不经此通道。
+
+Chat 0.2.7 和 Code 0.1.12 配合新版 Gateway 可复用已有配对，通过 Wi-Fi 所在私有 IPv4 网段直接连接电脑。手机发出带随机数和认证标签的发现请求，电脑只向验证通过的来源开放短时连接。路由器隔离、VPN 或防火墙拦截 UDP 47877 或动态 TCP 端口时，自动模式改用原有加密中继并尝试 WebRTC 直连。设置页「Gateway 电脑」旁会显示实际线路。公网中继不可达时，本地连接仍可使用，在线模型仍需电脑能访问模型服务。
+
+WebRTC 直连建立后，中继掉线不会主动取消正在生成的回复。若直连也失败，客户端重新连接，不会将未确认的请求自动发到新会话。电脑重启 Gateway 仍会断开现有连接。
+
+如果旧 Gateway 仍在运行，更新磁盘上的代码不会自动启用原生局域网入口。WebRTC 的内网连接和原生 TCP 连接都可能显示「内网地址直连」。可以在电脑上检查 UDP 47877 的监听进程是否与手机 Wi-Fi 地址建立了 TCP 连接。
+
+旧服务不方便重启时，可在 `gateway/` 下临时运行 `node src/lan-bridge.js`，仅适用于已配对、本机 Gateway 监听 127.0.0.1、UDP 47877 空闲的情况。手机在空闲时断开再连接即可使用。临时进程沿用加密配对和原有 Gateway 的身份校验，不重放请求。终端退出会中断临时直连，旧服务关闭时临时进程也会释放端口。正常启动新版 Gateway 已内置此功能，无需再运行临时进程。
+
+排查中断时请区分提示语。「连接 Gateway 电脑后重试」表示连接未就绪、断开或发送失败。「Gateway 请求超时」对应 Gateway 模型请求的期限。Code Mode 的脚本执行和工具组合时限只用于单次工具执行。
+
+## 断线续传
+
+手机安装 `build/Singula-0.2.7-resume.apk` 并使用支持 `modelResume: 1` 的 Gateway。普通聊天由模型结束或用户停止，不再限制外层工具轮数。定时任务、Dream、单个工具的执行时限与单次 Code Mode 的子调用限制保持原样。多轮任务可能产生更多用量。
+
+已配对的手机发起聊天或生图时为每次请求创建独立的随机续传凭据。Gateway 给响应头、数据和结束状态编号，最多连续发 16 帧，手机每收到 8 帧和结束状态时确认。已确认内容立即释放。临时掉线时，电脑继续请求上游，保留尚未确认的输出。手机连回同一台 Gateway 后，使用原请求 ID、凭据和已收到的序号请求补传。补传不重新提交模型请求或重做本地工具。工具在离线期间完成时，手机会等到重连再首次提交下一轮。离线点停止会在重连时尝试取消，断线超过保留期后电脑自行清理。
+
+缓存只在 Gateway 进程内，单次掉线最多等待 120 秒，最多保留 24 项，响应帧总预算 64 MiB。已完成但未确认的回复也会过期。手机被系统终止、Gateway 重启、电脑到上游的请求失败、缓存超限、原请求到期，均可能无法接续。此功能不把请求排到另一台电脑，不自动重发结果未知的调用。连接旧版 Gateway 时沿用原有行为。
+
+在项目根目录运行以下本地模拟测试。原生路线需要 JDK 21 和可用的私有 IPv4 网卡。两条路线各跑 12 轮工具调用，在生成后、工具执行期间、生成中各断开一次。另测掉线时手动停止。
+
+```powershell
+node --test gateway/tests/model-streams.test.js
+$env:SINGULA_TEST_MODELS = '1'
+$env:SINGULA_TEST_RESUME = '1'
+foreach ($route in 'native','relay') {
+    $env:SINGULA_TEST_ROUTE = $route
+    node scripts/tests/gateway-apk-download-browser.mjs dist package.json
+}
+$env:SINGULA_TEST_STOP_OFFLINE = '1'
+node scripts/tests/gateway-apk-download-browser.mjs dist package.json
+Remove-Item Env:SINGULA_TEST_STOP_OFFLINE, Env:SINGULA_TEST_RESUME, Env:SINGULA_TEST_ROUTE, Env:SINGULA_TEST_MODELS
+```
 
 ## 通过已配对的 Gateway 生图
 

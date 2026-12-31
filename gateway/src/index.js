@@ -8,6 +8,7 @@ import { ensureCLIProxy, localGatewayOnline } from './cliproxy.js';
 import { Gateway } from './gateway.js';
 import { loadAiMemory } from './ai-memory.js';
 import { DEFAULT_RELAY_ENDPOINT, loadRelayIdentity, RelayHost } from './relay.js';
+import { startLan } from './lan.js';
 
 function json(response, status, body) {
   response.writeHead(status, {
@@ -57,6 +58,7 @@ export async function startGatewayServer({ config, identity } = {}) {
   const port = typeof address === 'object' && address !== null ? address.port : resolvedConfig.port;
 
   let relay = null;
+  let lan = null;
   try {
     if (process.env.SINGULA_RELAY_DISABLED !== '1') {
       const resolvedIdentity = identity ?? await loadRelayIdentity();
@@ -66,6 +68,9 @@ export async function startGatewayServer({ config, identity } = {}) {
         endpoint: process.env.SINGULA_RELAY_ENDPOINT || DEFAULT_RELAY_ENDPOINT,
       });
       relay.start();
+      if (process.env.SINGULA_LAN_DISABLED !== '1' && process.env.SINGULA_P2P !== 'off') {
+        lan = startLan({ gateway, identity: resolvedIdentity, token: resolvedConfig.token });
+      }
     }
   } catch (error) {
     relay?.close();
@@ -82,6 +87,7 @@ export async function startGatewayServer({ config, identity } = {}) {
     const closed = new Promise((resolve) => server.close(resolve));
     for (const socket of sockets.clients) socket.terminate();
     relay?.close();
+    lan?.close();
     await gateway.close();
     await new Promise((resolve) => sockets.close(resolve));
     await closed;
